@@ -32,11 +32,17 @@
 
 ## 限制
 
-- launchd 的 PATH 只有系統預設：`uv`、`claude` 要用絕對路徑。安裝時偵測，寫進產生的 plist（`claude` 由主機以子程序呼叫，PATH 要包含它所在的目錄）。
+- launchd 的 PATH 只有系統預設：Python（`host/.venv`）、`claude` 都要用絕對路徑。安裝時偵測，寫進產生的 plist（`claude` 由主機以子程序呼叫，PATH 要包含它所在的目錄）。
 - 開機時 Tailscale 可能還沒拿到位址，主機綁不到就結束：靠 `KeepAlive`＋`ThrottleInterval`（幾秒）重試，不另外寫等待邏輯。
 - 要用 GPU（KittenTTS／Whisper）與 Tailscale App 的登入工作階段，所以是 LaunchAgent，不是 LaunchDaemon。
 - 公司 M3 不能裝 Tailscale，從這台連不到 M6；M6 的部分由使用者回家後照步驟腳本執行。
 - 會耗 Claude 額度的動作（真實模式的首次驗證）照 `docs/home-mac-setup.md` 第 8 節，先決定次數再做。
+- **依賴 PR #45**：keep-alive 30 秒（連線狀態不跳）是常駐穩定的前提，簽章團隊 `NFJKB548U7` 也只在 #45 上（main 仍是 `83H7BFDF44`）。這張票從 main 切出，#45 合併後 rebase；出門前 #45 必須已合併。
+- **M3 是公司電腦**：家裡主機的步驟腳本在 M3 上只能用唯讀的 `--check` 模式跑，不得改動任何系統設定。
+
+## 風險
+
+- 上限只算在單次啟動裡：如果某個錯誤固定發生在 Claude 呼叫之後、讓主機結束，launchd 每重啟一次上限就歸零，實際上等於沒有上限。usage credits 已關，最壞是吃掉 Pro 額度，不會多付錢；`ThrottleInterval` 取大一點（例如 10 秒）放慢這種循環。使用者已接受（方案 A），真的發生再做方案 C。
 
 ## 考慮過的做法
 
@@ -57,14 +63,15 @@
 ### 服務腳本（`scripts/host-service.sh`）
 
 - 子命令：`install`、`uninstall`、`restart`、`status`、`logs`。
-- `install`：偵測 repo 路徑、`uv`、`claude` 的絕對路徑，由 `host/deploy/` 的範本產生 `~/Library/LaunchAgents/<label>.plist`，`plutil -lint` 通過才 `launchctl bootstrap gui/$UID`。`KeepAlive` 為真、`RunAtLoad` 為真、`ThrottleInterval` 數秒、`WorkingDirectory` 為 `host/`，stdout／stderr 寫到 `~/.buddy-host/logs/`。
-- 安裝前檢查：`~/.buddy-host/config.toml` 存在且 `listen_host` 不是 loopback（正式安裝），`claude-token` 非空（只檢查長度，不印內容）。
+- `install`：偵測 repo 路徑與 `claude` 的絕對路徑，由 `host/deploy/` 的範本產生 `~/Library/LaunchAgents/<label>.plist`，`plutil -lint` 通過才 `launchctl bootstrap gui/$UID`。`KeepAlive` 為真、`RunAtLoad` 為真、`ThrottleInterval` 約 10 秒、`WorkingDirectory` 為 `host/`，stdout／stderr 寫到 `~/.buddy-host/logs/`。
+- 啟動指令直接用 `host/.venv/bin/python -m buddy_host …`，不用 `uv run`：開機時網路可能還沒好，`uv run` 可能去 resolve／sync。相依套件由使用者照 `docs/home-mac-setup.md` 先 `uv sync --group speech`，安裝時檢查 `.venv` 存在。
+- 安裝前檢查：`~/.buddy-host/config.toml` 存在且 `listen_host` 不是 loopback（正式安裝）；`claude-token` 非空（只檢查長度，不印內容）；用 plist 裡同一份環境跑一次 `env -i HOME="$HOME" PATH=<plist 的 PATH> <claude 絕對路徑> --version`，確認 launchd 底下找得到 `claude`（例如它若是 node 腳本，PATH 要含 node）。這一步不耗額度。
 - `uninstall`：`launchctl bootout`、刪 plist；log 留著。
 - 為了在 M3 上驗證，腳本要能指定 label、主機家目錄（`BUDDY_HOST_HOME`）與重播模式，正式安裝用預設值。
 
 ### 家裡主機的步驟腳本（`scripts/setup-home-host.sh`）
 
-每一步先檢查，做過就顯示「已完成」跳過；只能人做的步驟講清楚在哪裡點、等使用者按 Enter 後再驗證：
+每一步先檢查，做過就顯示「已完成」跳過；只能人做的步驟講清楚在哪裡點、等使用者按 Enter 後再驗證。`--check` 模式只列出每一步的狀態：完全不呼叫 `sudo`、`fdesetup disable`、`pmset` 的寫入、`sysadminctl`、`launchctl bootstrap`，也不等使用者輸入。
 
 1. Tailscale App 已安裝、已登入、取得 `100.x` 位址，且與 `config.toml` 的 `listen_host` 一致；Tailscale 設為登入時啟動。
 2. 關 FileVault（`fdesetup status` 檢查；關閉要使用者在系統設定操作，解密在背景跑一段時間）。
@@ -77,7 +84,7 @@
 
 在開發筆電上跑：
 
-1. 簽章團隊是 `NFJKB548U7`（使用者個人付費帳號）；沒有有效憑證時，提示在 Xcode 登入帳號，由自動簽章產生。
+1. 從 `project.pbxproj` 讀 `DEVELOPMENT_TEAM`（不寫死），確認 Xcode 裡那個團隊 `isFreeProvisioningTeam = 0`（付費；目前預期是使用者個人帳號 `NFJKB548U7`）；沒有有效憑證時，提示在 Xcode 登入帳號，由自動簽章產生。
 2. App Store Connect 有 `com.wm4n.buddyTour` 的 App 記錄（沒有就帶使用者建立）。
 3. `app/assets/phrases/` 存在（缺了先跑 `scripts/install-phrases.sh`）；建置號要比上一次上傳的大。
 4. `flutter build ipa --release`。
@@ -97,7 +104,8 @@
 - 安裝後 `/health` 有回應；`kill` 掉程序，幾秒內 launchd 拉起新的 PID。
 - 綁不到位址（例如 port 被占用）時會反覆重試，不會讓 launchd 放棄；釋放後恢復。
 - `uninstall` 後 `launchctl print` 找不到、plist 已刪。
-- 兩支步驟腳本通過 `shellcheck`；家裡主機那支在 M3 上跑，到需要 sudo 或系統設定的步驟前能正確判斷「已完成／未完成」。
+- 安裝前的 `claude --version` 檢查用 plist 的 PATH 跑過。
+- 兩支步驟腳本通過 `shellcheck`；家裡主機那支在 M3 上**只用 `--check`** 跑，每一步的「已完成／未完成」判斷正確，且沒有改動任何系統設定。
 - 主機：`max_llm_calls` 解析與新旗標有單元測試，host 測試全過、ruff 乾淨。
 
 ## 留給 builder

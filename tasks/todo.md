@@ -505,3 +505,16 @@ PR 上的獨立整合審查（https://github.com/wm4n/ai-tour-guide/pull/26）�
 - 沒照建議改的：`_dropInterrupted` 沒等前一次播放收尾就清 `_busy`（播放器已在打斷時停掉，下一段還要下載音檔）；`_resumeInterrupted` 清掉 `_interrupted`、等收尾的那一瞬間點新聲音，那段會當成 `playing_id` 送出並用舊聲音接完（主機不重做，不會重講）；主機回的聲音不在清單上（`key == null`）時不清待送回報（之後照常重送，主機冪等）；`_voiceHolds > 0` 散在四處沒收成 getter（各處和 `paused`／`_questionHolds` 的組合不同）。
 
 驗證：host 770 項、ruff 乾淨；App 373 項、analyze 乾淨。
+
+## #15 主機常駐與 TestFlight（2026-12，分支 `feat/host-resident`）
+
+設計 `docs/superpowers/specs/2026-12-10-host-resident-design.md`，計畫 `docs/superpowers/plans/2026-12-12-host-resident.md`。
+
+- 主機：`config.toml` 新增 `max_llm_calls`（正整數，預設 40）；新旗標 `--live`＝真實模式、上限取設定檔，`--max-llm-calls` 仍優先；不帶旗標維持閒置（503）。
+- `buddy_host.service`：用 `plistlib` 產生 LaunchAgent plist（`KeepAlive`、`RunAtLoad`、`ThrottleInterval` 10 秒、PATH 以 `claude` 所在目錄開頭、直接用 `host/.venv/bin/python`），另有 `health-url`、`require-tailscale`。
+- `scripts/host-service.sh`：`install`（事前檢查 config、loopback、token 長度、用 launchd 的 PATH 跑 `claude --version`；已載入就先 bootout；log 超過 20 MB 輪替；等 `/health` 30 秒）、`uninstall`、`restart`、`status`、`logs`。
+- `scripts/setup-home-host.sh`：Tailscale → FileVault → 自動登入 → 電源 → 常駐服務 → 手機；`--check` 唯讀（`scripts/tests/setup-home-host-check.sh` 用假指令確認不會呼叫 sudo／pmset 寫入／launchctl bootstrap 等）。
+- `scripts/testflight.sh`：團隊（從 pbxproj 讀、確認付費、有 Apple Distribution 憑證）→ App Store Connect 記錄 → 固定短句 → `flutter build ipa`（建置號預設 yymmddHHMM）→ Transporter → 內部測試；`--check` 唯讀（`scripts/tests/testflight-check.sh`）。
+- `docs/home-mac-setup.md` 第 5 節改成步驟腳本與常駐後的操作。
+- 和設計不同：plist 由 Python 產生，不放 `host/deploy/` 範本（可單元測試）；`Info.plist` 不加 `ITSAppUsesNonExemptEncryption`（那是代使用者向 Apple 聲明，改由腳本提示在 App Store Connect 回答）。
+- 依賴 PR #45：keep-alive 30 秒與簽章團隊 `NFJKB548U7` 只在 #45 上；#45 合併後 rebase，出門前 #45 必須已合併。

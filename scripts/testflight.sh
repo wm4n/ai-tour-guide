@@ -2,7 +2,7 @@
 # 把 App 上傳成 TestFlight 內部測試版的步驟腳本（在開發用的筆電上跑）。
 # 用法：scripts/testflight.sh [--check] [--build-number N]
 #   --check           只列出每一步的狀態，不建置、不開任何 App、不等輸入
-#   --build-number N  指定建置號；預設用時間（yymmddHHMM），一定比上一次大
+#   --build-number N  指定建置號；預設用時間（yyDDDHHMM，DDD 是一年中的第幾天），一定比上一次大
 # 步驟：team → asc-app → phrases → build → upload → testers
 # Apple ID 與 App Store Connect 的登入都由你自己操作；這支腳本不處理任何帳號或金鑰。
 set -euo pipefail
@@ -147,7 +147,8 @@ newest_ipa() {
 }
 
 do_build() {
-  local number="${build_number:-$(date +%y%m%d%H%M)}"
+  # 最多 9 位數，留在 32 位元整數範圍內；同一分鐘內建兩次才會撞號
+  local number="${build_number:-$(date +%y%j%H%M)}"
   echo "  建置號：${number}"
   (cd "$app_dir" && flutter build ipa --release --build-number "$number")
   built_ipa="$(newest_ipa)"

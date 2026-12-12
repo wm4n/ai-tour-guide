@@ -514,7 +514,7 @@ PR 上的獨立整合審查（https://github.com/wm4n/ai-tour-guide/pull/26）�
 - `buddy_host.service`：用 `plistlib` 產生 LaunchAgent plist（`KeepAlive`、`RunAtLoad`、`ThrottleInterval` 10 秒、PATH 以 `claude` 所在目錄開頭、直接用 `host/.venv/bin/python`），另有 `health-url`、`require-tailscale`。
 - `scripts/host-service.sh`：`install`（事前檢查 config、loopback、token 長度、用 launchd 的 PATH 跑 `claude --version`；已載入就先 bootout；log 超過 20 MB 輪替；等 `/health` 30 秒）、`uninstall`、`restart`、`status`、`logs`。
 - `scripts/setup-home-host.sh`：Tailscale → FileVault → 自動登入 → 電源 → 常駐服務 → 手機；`--check` 唯讀（`scripts/tests/setup-home-host-check.sh` 用假指令確認不會呼叫 sudo／pmset 寫入／launchctl bootstrap 等）。
-- `scripts/testflight.sh`：團隊（從 pbxproj 讀、確認付費、有 Apple Distribution 憑證）→ App Store Connect 記錄 → 固定短句 → `flutter build ipa`（建置號預設 yymmddHHMM）→ Transporter → 內部測試；`--check` 唯讀（`scripts/tests/testflight-check.sh`）。
+- `scripts/testflight.sh`：團隊（從 pbxproj 讀、確認付費、有 Apple Distribution 憑證）→ App Store Connect 記錄 → 固定短句 → `flutter build ipa`（建置號預設 yyDDDHHMM，9 位數）→ Transporter → 內部測試；`--check` 唯讀（`scripts/tests/testflight-check.sh`）。
 - `docs/home-mac-setup.md` 第 5 節改成步驟腳本與常駐後的操作。
 - 和設計不同：plist 由 Python 產生，不放 `host/deploy/` 範本（可單元測試）；`Info.plist` 不加 `ITSAppUsesNonExemptEncryption`（那是代使用者向 Apple 聲明，改由腳本提示在 App Store Connect 回答）。
 - 依賴 PR #45：keep-alive 30 秒與簽章團隊 `NFJKB548U7` 只在 #45 上；#45 合併後 rebase，出門前 #45 必須已合併。

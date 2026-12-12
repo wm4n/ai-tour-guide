@@ -27,3 +27,30 @@ def test_replay_excludes_real_mode(extra):
 
 def test_live_alone_is_allowed():
     check_exclusive(build_parser().parse_args(["--live"]))
+
+
+def test_ensure_bindable_exits_when_address_is_taken():
+    # 開機時 Tailscale 還沒拿到位址（或 port 被占）：在載入語音模型之前就結束，
+    # 不然 launchd 每 10 秒重啟一次，每次都白白載一遍模型、log 一直長大
+    import socket
+
+    from buddy_host.__main__ import ensure_bindable
+
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+
+        with pytest.raises(SystemExit, match="綁不到"):
+            ensure_bindable("127.0.0.1", port)
+
+
+def test_ensure_bindable_passes_on_free_address():
+    import socket
+
+    from buddy_host.__main__ import ensure_bindable
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    ensure_bindable("127.0.0.1", port)  # 不丟 SystemExit

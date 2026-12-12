@@ -124,11 +124,31 @@ def real_mode_cap(*, live: bool, max_llm_calls: int | None, config_cap: int) -> 
     return config_cap if live else None
 
 
+def ensure_bindable(host: str, port: int) -> None:
+    """綁不到就立刻結束，不要先載入語音模型。
+
+    launchd 常駐時，開機那段 Tailscale 還沒拿到位址，主機會一直綁不到、每 10 秒重啟一次；
+    若每次都先載完模型才失敗，就會白耗 GPU、log 一直長大。設定與 uvicorn 一樣用 SO_REUSEADDR。
+    """
+    import socket
+
+    try:
+        family, kind, proto, _, address = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0]
+        with socket.socket(family, kind, proto) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(address)
+    except OSError as error:
+        sys.exit(
+            f"綁不到 {host}:{port}（{error}）；開機時 Tailscale 可能還沒拿到位址，launchd 會再重試"
+        )
+
+
 def main() -> None:
     args = build_parser().parse_args()
     check_exclusive(args)
 
     config = load_config()
+    ensure_bindable(config.listen_host, config.listen_port)
     home = default_home()
     # App 最後選的聲音（voice/current）優先於 config.toml；只在這裡解析一次
     config = dataclasses.replace(config, voice=read_current_voice(home, config.voice))

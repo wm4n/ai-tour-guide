@@ -96,12 +96,13 @@ cmd_install() {
   # 3. 產生 plist，lint 過才換上
   mkdir -p "$log_dir" "$(dirname "$plist_path")"
   tmp="$(mktemp -t buddy-host-plist)"
-  local home_args=()
+  # macOS 內建的 bash 3.2 在 set -u 下展開空陣列會報錯，所以只往一定非空的陣列追加
+  local plist_args=(--label "$label" --python "$python" --host-dir "$host_dir"
+    --claude "$claude" --log-dir "$log_dir")
   if [[ "$home_given" -eq 1 || -n "${BUDDY_HOST_HOME:-}" ]]; then
-    home_args=(--buddy-home "$buddy_home")
+    plist_args+=(--buddy-home "$buddy_home")
   fi
-  service plist --label "$label" --python "$python" --host-dir "$host_dir" \
-    --claude "$claude" --log-dir "$log_dir" "${home_args[@]}" -- "${mode_args[@]}" > "$tmp"
+  service plist "${plist_args[@]}" -- "${mode_args[@]}" > "$tmp"
   plutil -lint "$tmp" >/dev/null || { /bin/rm -f "$tmp"; die "產生的 plist 格式不對"; }
 
   if is_loaded; then

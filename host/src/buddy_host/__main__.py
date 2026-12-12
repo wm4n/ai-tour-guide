@@ -5,6 +5,7 @@
   問答也開放，但答案是固定的假答案（`qa.replay`）、語音是提示音。
 - `--max-llm-calls N`：真的寫稿與合成，同時開放問答。每次呼叫都消耗 Claude Pro 額度，
   寫稿與問答共用這 N 次，用完就停止準備、問答回報 `llm_budget`。
+- `--live`：同上，但 N 取 `config.toml` 的 `max_llm_calls`（預設 40）；launchd 常駐服務用這個。
 """
 
 import argparse
@@ -95,15 +96,37 @@ def build_real_services(max_llm_calls: int, voice_name: str):
     return preparer, answerer, speech.change_voice
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="buddy_host")
     parser.add_argument("--replay-dir", type=Path, help="重播這個資料夾裡的介紹，不呼叫 Claude")
     parser.add_argument(
-        "--max-llm-calls", type=int, help="真實準備時 Claude 呼叫次數的上限（每次都耗額度）"
+        "--live",
+        action="store_true",
+        help="真實準備與問答，上限取 config.toml 的 max_llm_calls（常駐服務用這個）",
     )
-    args = parser.parse_args()
-    if args.replay_dir and args.max_llm_calls is not None:
-        sys.exit("--replay-dir 與 --max-llm-calls 擇一")
+    parser.add_argument(
+        "--max-llm-calls",
+        type=int,
+        help="真實準備時 Claude 呼叫次數的上限（每次都耗額度）；優先於 config.toml",
+    )
+    return parser
+
+
+def check_exclusive(args: argparse.Namespace) -> None:
+    if args.replay_dir and (args.live or args.max_llm_calls is not None):
+        sys.exit("--replay-dir 與 --live／--max-llm-calls 擇一")
+
+
+def real_mode_cap(*, live: bool, max_llm_calls: int | None, config_cap: int) -> int | None:
+    """真實模式的 Claude 呼叫上限；None 代表不進真實模式（不帶旗標時維持閒置）。"""
+    if max_llm_calls is not None:
+        return max_llm_calls
+    return config_cap if live else None
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    check_exclusive(args)
 
     config = load_config()
     home = default_home()
@@ -138,8 +161,12 @@ def main() -> None:
             service.clear_stored_audio()
             return service
 
-    elif args.max_llm_calls is not None:
-        preparer, answerer, change_voice = build_real_services(args.max_llm_calls, config.voice)
+    elif (
+        cap := real_mode_cap(
+            live=args.live, max_llm_calls=args.max_llm_calls, config_cap=config.max_llm_calls
+        )
+    ) is not None:
+        preparer, answerer, change_voice = build_real_services(cap, config.voice)
 
     app = create_app(
         config,

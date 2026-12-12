@@ -10,6 +10,7 @@ uv run ruff check . && uv run ruff format --check .
 uv run python -m buddy_host  # 啟動服務（旅程與問答端點會回 503，沒有指定準備器）
 uv run python -m buddy_host --replay-dir DIR     # 重播既有介紹，不呼叫 Claude；問答回固定的假答案（提示音）
 uv run python -m buddy_host --max-llm-calls N    # 真實準備與問答；兩者共用 Claude 呼叫硬上限 N 次
+uv run python -m buddy_host --live                # 同上，上限取 config.toml 的 max_llm_calls（預設 40）；常駐服務用這個
 ```
 
 主機上的設定與機密一律放在 `~/.buddy-host/`（可用 `BUDDY_HOST_HOME` 改位置），**不入 repo**：
@@ -108,7 +109,7 @@ description = "女聲・溫暖"          # App 上的簡短描述
 | `GET /v1/tour/narrations?after=N` | 輪詢：`active`、`preparing`、`stopped_reason`（`quota`／`llm_budget`／`forbidden_model`）、序號大於 N 的介紹（含景點座標、秒數，以及 `unit_starts`：各個合成單位〔句〕開始播放的秒數，被問題打斷時 App 回到那一句的開頭；從 wav 裡單位之間的靜音偵測，快取命中的舊介紹也有，讀不出來時是空陣列） |
 | `GET /v1/tour/audio?id=…` | 下載一段介紹的 wav |
 
-**Claude 用量保護**：`--max-llm-calls N` 用 `BudgetedLlm` 包住 Claude 呼叫，次數用完就停止準備並回報 `llm_budget`。
+**Claude 用量保護**：`--max-llm-calls N` 用 `BudgetedLlm` 包住 Claude 呼叫，次數用完就停止準備並回報 `llm_budget`。上限也可以寫在 `config.toml` 的 `max_llm_calls`（搭配 `--live`）；兩者都給時 `--max-llm-calls` 優先。上限只算在這次啟動裡，重啟後重新計算。
 一次準備最多 `limit(2) × (1 + 重寫次數)` 次呼叫；整趟次數 ≈ 起點那次 ＋ 路線長度 ÷ 250 公尺 × 2。
 
 **額度與用量報告**（設計文件第 11 節）：

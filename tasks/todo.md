@@ -518,3 +518,16 @@ PR 上的獨立整合審查（https://github.com/wm4n/ai-tour-guide/pull/26）�
 - `docs/home-mac-setup.md` 第 5 節改成步驟腳本與常駐後的操作。
 - 和設計不同：plist 由 Python 產生，不放 `host/deploy/` 範本（可單元測試）；`Info.plist` 不加 `ITSAppUsesNonExemptEncryption`（那是代使用者向 Apple 聲明，改由腳本提示在 App Store Connect 回答）。
 - 依賴 PR #45：keep-alive 30 秒與簽章團隊 `NFJKB548U7` 只在 #45 上；#45 合併後 rebase，出門前 #45 必須已合併。
+
+M3 上的驗證（2026-12-12；暫存家目錄、label `com.wm4n.buddy-host.test`、`127.0.0.1:18765`、重播模式，不呼叫 Claude）：
+
+- 安裝：`/health` 有回應；plist 通過 `plutil -lint`，`ProgramArguments` 是 `host/.venv/bin/python` 絕對路徑，PATH 以 `/opt/homebrew/bin` 開頭；`env -i` 底下 `claude --version` 通過。
+- 重複安裝：先 bootout 舊的再載入，成功。
+- 自動重啟：`kill` 主機程序，第 11 秒 launchd 拉起新 pid、`/health` 恢復（`ThrottleInterval` 10 秒）。
+- 綁不到位址：先占住 port 再安裝，`install` 等 30 秒後 exit 1 並印出錯誤 log；之後 25 秒內 `runs` 3 → 6、仍保持載入；釋放 port 後第 9 秒恢復。
+- 正式安裝（非重播）而 `listen_host` 是 127.0.0.1：exit 1，提示改成 Tailscale 位址，沒有寫入 plist。
+- 移除：`launchctl print` 找不到、plist 已刪、port 已關，`~/Library/LaunchAgents` 沒有殘留；真實的 `~/.buddy-host` 沒有被寫入。
+- `setup-home-host.sh --check` 在 M3：tailscale／autologin／power／service 未完成、filevault 已完成（這台本來就關著）、phone 需人工；`pmset -g` 前後設定值相同。
+- `testflight.sh --check` 在 M3：team 未完成（本分支 pbxproj 仍是 `83H7BFDF44`，Xcode 只認得 `NFJKB548U7`），phrases 已完成。
+- host 794 項、ruff 乾淨；兩支 `--check` 假指令測試通過（反向驗證：讓 `check_power` 呼叫 sudo，測試會紅）；`shellcheck scripts/*.sh scripts/tests/*.sh` 無輸出。
+- 還沒驗、要在 M6 上做：真實模式（`--live`）在 launchd 底下呼叫 Claude、開機自動登入後自動上線、斷電恢復、iPhone 走 4G＋Tailscale。

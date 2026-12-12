@@ -9,6 +9,8 @@ from pathlib import Path
 DEFAULT_LISTEN_HOST = "127.0.0.1"
 DEFAULT_LISTEN_PORT = 8765
 DEFAULT_VOICE = "F2"
+# 常駐時 Claude 呼叫的硬上限（每次啟動重新計算）；--max-llm-calls 優先
+DEFAULT_MAX_LLM_CALLS = 40
 TAILSCALE_NETWORKS = (
     ipaddress.ip_network("100.64.0.0/10"),
     ipaddress.ip_network("fd7a:115c:a1e0::/48"),
@@ -26,6 +28,7 @@ class HostConfig:
     listen_port: int = DEFAULT_LISTEN_PORT
     token: str | None = None
     voice: str = DEFAULT_VOICE  # ~/.buddy-host/voice/ 底下的資料夾名稱
+    max_llm_calls: int = DEFAULT_MAX_LLM_CALLS
 
 
 def default_home() -> Path:
@@ -63,10 +66,16 @@ def load_config(home: Path | None = None) -> HostConfig:
     if not isinstance(voice, str) or voice in ("", ".", "..") or "/" in voice or "\\" in voice:
         raise ConfigError(f"voice 要是 voice/ 底下的資料夾名稱，收到 {voice!r}")
 
+    max_llm_calls = raw.get("max_llm_calls", DEFAULT_MAX_LLM_CALLS)
+    # TOML 的 true 在 Python 是 bool，而 bool 是 int 的子類別，要先排除
+    if isinstance(max_llm_calls, bool) or not isinstance(max_llm_calls, int) or max_llm_calls <= 0:
+        raise ConfigError(f"max_llm_calls 要是正整數，收到 {max_llm_calls!r}")
+
     return HostConfig(
         home=home,
         listen_host=listen_host,
         listen_port=int(raw.get("listen_port", DEFAULT_LISTEN_PORT)),
         token=token,
         voice=voice,
+        max_llm_calls=max_llm_calls,
     )

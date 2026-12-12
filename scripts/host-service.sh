@@ -47,7 +47,7 @@ service() { "$python" -m buddy_host.service "$@"; }
 is_loaded() { launchctl print "$domain/$label" >/dev/null 2>&1; }
 
 require_python() {
-  [[ -x "$python" ]] || die "找不到 $python；先在 host/ 執行 uv sync --group speech"
+  [[ -x "$python" ]] || die "找不到 ${python}；先在 host/ 執行 uv sync --group speech"
 }
 
 rotate_logs() {
@@ -62,7 +62,6 @@ rotate_logs() {
 health_ok() { curl -fsS --max-time 2 "$1" >/dev/null 2>&1; }
 
 wait_unloaded() {
-
   for _ in $(seq 1 20); do
     is_loaded || return 0
     sleep 0.5
@@ -91,7 +90,7 @@ cmd_install() {
   claude="$(command -v claude)" || die "找不到 claude 指令（見 docs/home-mac-setup.md 第 1 節）"
   path_env="$(dirname "$claude"):/usr/bin:/bin:/usr/sbin:/sbin"
   env -i HOME="$HOME" PATH="$path_env" "$claude" --version >/dev/null \
-    || die "用 launchd 的 PATH（$path_env）跑不起 $claude --version"
+    || die "用 launchd 的 PATH（${path_env}）跑不起 $claude --version"
   echo "✓ claude：$claude"
 
   # 3. 產生 plist，lint 過才換上
@@ -113,7 +112,7 @@ cmd_install() {
   rotate_logs
   /bin/mv -f "$tmp" "$plist_path"
   launchctl bootstrap "$domain" "$plist_path"
-  echo "✓ 已載入 $label（$plist_path）"
+  echo "✓ 已載入 ${label}（${plist_path}）"
 
   # 4. 等 /health
   url="$(service health-url)"
@@ -139,7 +138,7 @@ cmd_uninstall() {
   fi
   if [[ -f "$plist_path" ]]; then
     /bin/rm -f "$plist_path"
-    echo "✓ 已刪除 $plist_path（log 保留在 $log_dir）"
+    echo "✓ 已刪除 ${plist_path}（log 保留在 ${log_dir}）"
   fi
 }
 
@@ -155,18 +154,18 @@ cmd_status() {
   local url loaded=0 healthy=0
   if is_loaded; then
     loaded=1
-    echo "$label：已載入"
+    echo "${label}：已載入"
     launchctl print "$domain/$label" \
       | grep -E '^[[:space:]]*(state|pid|runs|last exit code) = ' | sed 's/^[[:space:]]*/  /' || true
   else
-    echo "$label：沒有載入"
+    echo "${label}：沒有載入"
   fi
   url="$(service health-url)"
   if health_ok "$url"; then
     healthy=1
-    echo "/health：有回應（$url）"
+    echo "/health：有回應（${url}）"
   else
-    echo "/health：沒有回應（$url）"
+    echo "/health：沒有回應（${url}）"
   fi
   [[ "$loaded" -eq 1 && "$healthy" -eq 1 ]]
 }
@@ -176,7 +175,7 @@ cmd_logs() {
   if [[ "$follow" -eq 1 ]]; then
     tail -n 50 -F "${logs[@]}"
   else
-    tail -n 50 "${logs[@]}" 2>/dev/null || echo "還沒有 log（$log_dir）"
+    tail -n 50 "${logs[@]}" 2>/dev/null || echo "還沒有 log（${log_dir}）"
   fi
 }
 

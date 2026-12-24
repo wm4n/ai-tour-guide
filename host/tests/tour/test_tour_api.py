@@ -2,17 +2,20 @@ import json
 import threading
 import time
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from buddy_host import app as app_module
 from buddy_host.app import create_app
 from buddy_host.config import HostConfig
 from buddy_host.llm.budget import BudgetedLlm
 from buddy_host.llm.models import LlmRequest, LlmResult, Purpose
-from buddy_host.narration.preparer import PreparedNarration
+from buddy_host.narration.preparer import PreparedNarration, ScriptsFailedError
 from buddy_host.tour.journey import JourneyMemory
+from buddy_host.tour.session import TourSession
 
 BODY = {
     "lat": 25.056,
@@ -164,6 +167,28 @@ def test_the_narrations_response_matches_the_contract_the_app_is_tested_against(
         time.sleep(0.02)
 
     contract = Path(__file__).parents[3] / "contract" / "tour-narrations.json"
+    assert body == json.loads(contract.read_text(encoding="utf-8"))
+
+
+def test_a_long_script_outage_matches_the_contract_the_app_is_tested_against(
+    tmp_path, preparer, monkeypatch
+):
+    async def broken(*_, **__):
+        raise ScriptsFailedError("全部失敗")
+
+    preparer.prepare = broken
+    # 不等真的 60 秒：每次回報都重試
+    monkeypatch.setattr(app_module, "TourSession", partial(TourSession, retry_after_failure_s=0))
+    with TestClient(create_app(HostConfig(home=tmp_path), preparer=preparer)) as client:
+        client.post("/v1/tour/start", json=BODY)
+        for _ in range(100):
+            body = client.get("/v1/tour/narrations").json()
+            if body["stopped_reason"] and not body["preparing"]:
+                break
+            client.post("/v1/tour/location", json=BODY)
+            time.sleep(0.02)
+
+    contract = Path(__file__).parents[3] / "contract" / "tour-llm-error.json"
     assert body == json.loads(contract.read_text(encoding="utf-8"))
 
 

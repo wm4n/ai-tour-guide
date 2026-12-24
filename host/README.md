@@ -125,7 +125,7 @@ description = "女聲・溫暖"          # App 上的簡短描述
 | `POST /v1/tour/location` | 位置與旅人狀態回報（同上欄位）；還沒出發回 409 |
 | `POST /v1/tour/played` | App 回報一段介紹**播完**了（`{"id": …}`），主機才記成「講過」；不認得的 id 直接忽略（回 200） |
 | `POST /v1/tour/end` | 結束；回傳 `summary`（本趟用量摘要，沒有進行中的旅程時是 `null`），並寫出用量報告 |
-| `GET /v1/tour/narrations?after=N` | 輪詢：`active`、`preparing`、`stopped_reason`（`quota`／`llm_budget`／`forbidden_model`）、序號大於 N 的介紹（含景點座標、秒數，以及 `unit_starts`：各個合成單位〔句〕開始播放的秒數，被問題打斷時 App 回到那一句的開頭；從 wav 裡單位之間的靜音偵測，快取命中的舊介紹也有，讀不出來時是空陣列） |
+| `GET /v1/tour/narrations?after=N` | 輪詢：`active`、`preparing`、`stopped_reason`（`quota`／`llm_budget`／`forbidden_model`／`llm_error`）、序號大於 N 的介紹（含景點座標、秒數，以及 `unit_starts`：各個合成單位〔句〕開始播放的秒數，被問題打斷時 App 回到那一句的開頭；從 wav 裡單位之間的靜音偵測，快取命中的舊介紹也有，讀不出來時是空陣列） |
 | `GET /v1/tour/audio?id=…` | 下載一段介紹的 wav |
 
 **Claude 用量保護**：`--max-llm-calls N` 用 `BudgetedLlm` 包住 Claude 呼叫，次數用完就停止準備並回報 `llm_budget`。上限也可以寫在 `config.toml` 的 `max_llm_calls`（搭配 `--live`）；兩者都給時 `--max-llm-calls` 優先。
@@ -133,6 +133,13 @@ description = "女聲・溫暖"          # App 上的簡短描述
 按「結束」之後、下次出發之前的問答另外算（同樣的上限），不佔下一趟的次數；用完了，出發就重新計算。
 呼叫失敗也算一次（可能已經消耗額度）。
 一次準備最多 `limit(2) × (1 + 重寫次數)` 次呼叫；整趟次數 ≈ 起點那次 ＋ 路線長度 ÷ 250 公尺 × 2。
+
+**每一段都寫稿失敗**（登入過期、`claude` 壞掉、網路不穩；`ScriptsFailedError`）：
+- 附近有景點但全部寫稿失敗才算；部分失敗照舊略過失敗的那段，附近沒有景點也不算失敗。
+- 60 秒後以最新位置重試，不必等走滿 250 公尺。重試由 App 的位置回報觸發（手機完全不動就沒有回報，動了幾公尺就會試）。
+- 連續 3 次時 `stopped_reason` 變成 `llm_error`；主機**仍在重試**，成功一次就自動變回 `null`、繼續準備。
+- 每次重試通常 2 次呼叫、都算進這一趟的上限，所以間隔是 60、60、120、240、480 秒，之後每 960 秒，期間走再遠也不提早試：
+  斷一小時約用掉 16 次。斷超過約 4 小時會用完預設的 40 次，變成 `llm_budget`，要重新出發才會恢復。
 
 **額度與用量報告**（設計文件第 11 節）：
 - Claude 回報額度用完（`rate_limit_event` 的 `status=rejected`，或錯誤文字 `hit your … limit`）時，`stopped_reason` 變成 `quota`，主機停止準備；不設每趟用量上限。

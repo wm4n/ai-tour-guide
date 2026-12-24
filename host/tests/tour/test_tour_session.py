@@ -8,7 +8,7 @@ import pytest
 from buddy_host.llm.budget import LlmBudgetExhaustedError
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.quota import QuotaGate
-from buddy_host.narration.preparer import PreparedNarration
+from buddy_host.narration.preparer import PreparedNarration, ScriptsFailedError
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.models import Location
 from buddy_host.tour.journey import JourneyMemory
@@ -968,3 +968,114 @@ async def test_the_log_says_how_long_a_failed_preparation_took(tmp_path, caplog)
 
     failed = next(r for r in caplog.records if r.getMessage().startswith("準備介紹失敗（花了"))
     assert failed.levelname == "ERROR" and "網路斷了" in caplog.text
+
+
+# 每段寫稿都失敗（登入過期、claude 壞掉、家裡網路不穩）：自己重試，連續多次才告訴使用者（#54）
+
+
+class ScriptOutage:
+    """Claude 連續失敗 `failures` 次之後恢復；`report_after` 讓時間前進再回報一次位置。"""
+
+    def __init__(self, tmp_path, failures: int, then=("A",)):
+        self.now = 0.0
+        results = [ScriptsFailedError("全部失敗")] * failures + [list(then)]
+        self.preparer = FakePreparer(tmp_path, results)
+        self.session = TourSession(self.preparer, monotonic=lambda: self.now)
+
+    @property
+    def attempts(self) -> int:
+        return len(self.preparer.calls)
+
+    async def start(self):
+        self.session.start(fix())
+        await self.session.wait_idle()
+
+    async def report_after(self, seconds: float, moved_m: float = 0.0):
+        self.now += seconds
+        self.session.report(fix(north_of(START, moved_m)))
+        await self.session.wait_idle()
+
+
+async def test_when_every_script_fails_it_retries_after_a_minute_without_moving(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=1)
+    await outage.start()
+
+    await outage.report_after(59)
+    assert outage.attempts == 1
+
+    await outage.report_after(1)
+    assert outage.attempts == 2
+    assert [e.name for e in outage.session.narrations_after(0)] == ["A"]
+
+
+async def test_the_reason_is_shown_only_after_several_failures_in_a_row_and_clears(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=3)
+    await outage.start()
+    assert outage.session.stopped_reason is None  # 偶爾一次不打擾
+
+    await outage.report_after(60)
+    assert outage.session.stopped_reason is None
+    await outage.report_after(60)
+    assert outage.session.stopped_reason == "llm_error"
+
+    await outage.report_after(120)  # 恢復了：不必使用者做任何事
+
+    assert outage.session.stopped_reason is None
+    assert [e.name for e in outage.session.narrations_after(0)] == ["A"]
+
+
+async def test_a_long_outage_is_retried_less_and_less_even_while_walking(tmp_path):
+    """每次重試都算進這一趟的呼叫上限：一直走、一直試的話，等 Claude 恢復時早就用完了。"""
+    outage = ScriptOutage(tmp_path, failures=100)
+    await outage.start()
+    attempts_at = [0.0]
+    for step in range(1, 361):  # 每 10 秒走 15 公尺，走一小時
+        before = outage.attempts
+        await outage.report_after(10, moved_m=step * 15)
+        if outage.attempts > before:
+            attempts_at.append(outage.now)
+
+    gaps = [later - earlier for earlier, later in zip(attempts_at, attempts_at[1:], strict=False)]
+    assert gaps == [60, 60, 120, 240, 480, 960, 960]
+
+
+async def test_places_passed_during_a_failing_preparation_do_not_retry_at_once(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=1)
+    outage.preparer.gate = asyncio.Event()
+    outage.session.start(fix())
+    await asyncio.sleep(0)
+    outage.session.report(fix(north_of(START, 400)))  # 準備途中已經走遠
+
+    outage.preparer.gate.set()
+    await outage.session.wait_idle()
+
+    assert outage.attempts == 1
+
+
+async def test_reports_during_a_successful_retry_do_not_prepare_the_same_area_twice(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=1)
+    await outage.start()
+    outage.preparer.gate = asyncio.Event()
+    outage.now = 60.0
+    outage.session.report(fix())
+    await asyncio.sleep(0)
+    outage.session.report(fix())  # 重試還在進行，人沒有動
+
+    outage.preparer.gate.set()
+    await outage.session.wait_idle()
+
+    assert outage.attempts == 2
+
+
+async def test_a_new_tour_forgets_the_earlier_script_failures(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=4)
+    await outage.start()
+    await outage.report_after(60)
+    await outage.report_after(60)
+    assert outage.session.stopped_reason == "llm_error"
+
+    recap = outage.session.end()
+    await outage.start()
+
+    assert recap.stopped_reason == "llm_error"  # 用量報告看得到這一趟是怎麼結束的
+    assert outage.session.stopped_reason is None

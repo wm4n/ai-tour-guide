@@ -61,6 +61,7 @@ class FakePreparer:
         self.max_running = 0
         self.report_progressively = False
         self.writes = True  # False：做好的都來自快取，這次沒有請 Claude 寫
+        self.unvoiced: list[list[str]] = []  # 每次 prepare／revoice 依序：哪幾段合成失敗
         self.voices = True  # False：做好的音檔也都來自快取，這次沒有合成
         self.gate_after_first: asyncio.Event | None = None
 
@@ -73,6 +74,8 @@ class FakePreparer:
         on_ready=None,
         on_written=None,
         on_voiced=None,
+        on_unvoiced=None,
+        trip=None,
         recent_topics=(),
         told_before=None,
         **_,
@@ -84,6 +87,7 @@ class FakePreparer:
                 "traveler": traveler,
                 "recent_topics": tuple(recent_topics),
                 "told_before": dict(told_before or {}),
+                "trip": trip,
             }
         )
         self.running += 1
@@ -92,6 +96,8 @@ class FakePreparer:
             if self.gate:
                 await self.gate.wait()
             result = self.results.pop(0) if self.results else []
+            for name in self.unvoiced.pop(0) if self.unvoiced else []:
+                on_unvoiced(narration(name, self.tmp_path, self.voice_key))
             if isinstance(result, VoicesFailedError) and self.writes and on_written:
                 on_written()  # 稿子寫好了才輪得到合成
             if isinstance(result, Exception):
@@ -117,13 +123,21 @@ class FakePreparer:
         finally:
             self.running -= 1
 
-    async def revoice(self, narrations, *, on_ready=None):
+    async def revoice(self, narrations, *, on_ready=None, on_unvoiced=None):
         self.revoiced.append([item.candidate_id for item in narrations])
         if self.revoice_gate:
             await self.revoice_gate.wait()
         if self.revoice_error:
             raise self.revoice_error
-        redone = [dataclasses.replace(item, voice=self.voice_key) for item in narrations]
+        broken = self.unvoiced.pop(0) if self.unvoiced else []
+        for item in narrations:
+            if item.name in broken:
+                on_unvoiced(item)
+        redone = [
+            dataclasses.replace(item, voice=self.voice_key)
+            for item in narrations
+            if item.name not in broken
+        ]
         for item in redone:
             if on_ready:
                 on_ready(item)
@@ -1285,3 +1299,194 @@ async def test_cached_audio_does_not_count_as_a_working_voice(tmp_path):
 
     assert [e.name for e in outage.session.narrations_after(0)] == ["A"]
     assert outage.session.stopped_reason == "llm_error"
+
+
+# 同一批裡只有一段合成失敗：做好的照樣發布，失敗的那段自己補做
+
+
+async def test_the_one_that_failed_is_made_up_for_while_standing_still(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=0, then=["A"])
+    outage.preparer.unvoiced = [["B"], ["B"], []]
+    await outage.start()
+    assert [e.name for e in outage.session.narrations_after(0)] == ["A"]
+
+    await outage.poll_after(59)
+    assert outage.preparer.revoiced == []
+    await outage.poll_after(1)  # 第一次補做又失敗
+    await outage.poll_after(59)
+    assert outage.preparer.revoiced == [["wiki:B"]]
+    await outage.poll_after(1)
+
+    assert [e.name for e in outage.session.narrations_after(0)] == ["A", "B"]
+    await outage.poll_after(3_600)
+    assert outage.preparer.revoiced == [["wiki:B"]] * 2
+    assert outage.attempts == 1  # 只補做聲音：不重新排景點，也就不會多寫新的稿子
+
+
+async def test_making_up_for_one_place_backs_off_without_holding_back_new_areas(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=0, then=["A"])
+    outage.preparer.unvoiced = [["B"]] + [["B"]] * 100
+    await outage.start()
+    tried_at = []
+    for _ in range(360):
+        before = len(outage.preparer.revoiced)
+        await outage.poll_after(5)
+        if len(outage.preparer.revoiced) > before:
+            tried_at.append(outage.now)
+
+    assert tried_at == [60, 120, 240, 480, 960, 1440]
+    assert outage.session.stopped_reason is None  # 別的都好好的
+    outage.preparer.unvoiced = []
+    outage.preparer.results = [["C"]]
+    await outage.report_after(0, moved_m=300)
+    assert "C" in [e.name for e in outage.session.narrations_after(0)]
+
+
+async def test_a_place_made_by_a_later_preparation_is_not_made_up_for_again(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=0, then=["A"])
+    outage.preparer.unvoiced = [["B"]]
+    outage.preparer.results.append(["B"])
+    await outage.start()
+    await outage.report_after(10, moved_m=300)
+
+    await outage.poll_after(3_600)
+
+    assert outage.preparer.revoiced == []
+    assert [e.name for e in outage.session.narrations_after(0)] == ["A", "B"]
+
+
+async def test_a_failed_batch_is_prepared_again_instead_of_made_up_for(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=1, error=VoicesFailedError("合成全部失敗"))
+    outage.preparer.unvoiced = [["A", "B"]]
+    await outage.start()
+
+    await outage.poll_after(60)
+
+    assert outage.attempts == 2
+    assert outage.preparer.revoiced == []
+
+
+async def test_a_paid_script_is_voiced_even_after_the_calls_run_out(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=1, error=LlmBudgetExhaustedError("用完"))
+    outage.preparer.unvoiced = [["B"], []]
+    await outage.start()
+
+    await outage.poll_after(60)
+
+    assert [e.name for e in outage.session.narrations_after(0)] == ["B"]
+    assert outage.attempts == 1
+    assert outage.session.stopped_reason == "llm_budget"
+
+
+async def test_a_new_tour_does_not_make_up_for_the_previous_one(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=0, then=["A"])
+    outage.preparer.unvoiced = [["B"]]
+    await outage.start()
+    outage.session.end()
+    await outage.start()
+
+    await outage.poll_after(60)
+
+    assert outage.preparer.revoiced == []
+
+
+async def test_switching_voices_retries_a_broken_voice_right_away(tmp_path):
+    """問題可能就出在那個聲音。"""
+    outage = ScriptOutage(tmp_path, failures=3, error=VoicesFailedError("合成全部失敗"))
+    await outage.start()
+    await outage.poll_after(60)
+    await outage.poll_after(60)
+
+    outage.session.change_voice("M1@1.2")
+    assert outage.session.stopped_reason == "llm_error"  # 還不知道好了沒
+    await outage.poll_after(5)
+
+    assert voices_of(outage.session) == [("A", "M1@1.2")]
+    assert outage.session.stopped_reason is None
+
+
+async def test_switching_voices_makes_up_for_a_failed_place_right_away(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=0, then=[])
+    outage.preparer.unvoiced = [["B"], []]
+    await outage.start()
+
+    outage.session.change_voice("M1@1.2")
+    await outage.session.wait_idle()
+
+    assert voices_of(outage.session) == [("B", "M1@1.2")]
+
+
+async def test_switching_voices_does_not_hurry_a_broken_claude(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=3)
+    await outage.start()
+
+    outage.session.change_voice("M1@1.2")
+    await outage.poll_after(5)
+
+    assert outage.attempts == 1
+
+
+# 失敗依壞的地方分開記
+
+
+def broken_in_order(tmp_path, *errors) -> ScriptOutage:
+    outage = ScriptOutage(tmp_path, failures=0)
+    outage.preparer.results = [*errors, ["A"]]
+    outage.preparer.writes = False  # 稿子都是留下來的：合成失敗不代表 Claude 好了
+    return outage
+
+
+async def test_failures_of_different_kinds_add_up(tmp_path):
+    scripts, voices = ScriptsFailedError("寫稿"), VoicesFailedError("合成")
+    outage = broken_in_order(tmp_path, scripts, voices, voices)
+    await outage.start()
+    await outage.poll_after(60)
+    await outage.poll_after(60)
+
+    assert outage.session.stopped_reason == "llm_error"
+    await outage.poll_after(119)
+    assert outage.attempts == 3
+    await outage.poll_after(1)
+    assert outage.attempts == 4
+
+
+async def test_one_part_recovering_does_not_hurry_the_one_still_broken(tmp_path):
+    outage = broken_in_order(tmp_path, VoicesFailedError("合成"), ScriptsFailedError("寫稿"))
+    await outage.start()
+    await outage.poll_after(60)
+
+    outage.session.claude_answered()  # Claude 好了，合成還不知道
+    await outage.poll_after(5)
+    assert outage.attempts == 2
+
+    await outage.poll_after(55)
+    assert outage.attempts == 3
+
+
+@pytest.mark.parametrize("later", [VoicesFailedError("合成"), ScriptsFailedError("寫稿")])
+async def test_getting_as_far_as_writing_means_the_lookup_works_again(tmp_path, later):
+    lookup = RuntimeError("overpass down")
+    outage = broken_in_order(tmp_path, lookup, lookup, later)
+    await outage.start()
+    await outage.poll_after(60)
+    await outage.poll_after(60)
+
+    assert outage.session.stopped_reason is None  # 查景點好了，這是新的第一次
+    await outage.poll_after(60)
+    assert outage.attempts == 4
+
+
+async def test_the_preparer_is_told_which_trip_it_is(tmp_path):
+    """留著的稿子只能給同一趟用：接續（主機重啟、重開 App）是同一趟，按過結束就不是。"""
+    wall = {"now": 1_000.0}
+    preparer = FakePreparer(tmp_path)
+    session = TourSession(preparer, wall_clock=lambda: wall["now"])
+    for end_after in (False, True, False):
+        session.start(fix())
+        await session.wait_idle()
+        if end_after:
+            session.end()
+        wall["now"] += 60
+
+    first, resumed, new = (call["trip"] for call in preparer.calls)
+    assert first == resumed != new

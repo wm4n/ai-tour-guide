@@ -52,7 +52,7 @@ class FakePreparer:
             )
         ]
 
-    async def revoice(self, narrations, *, on_ready=None):
+    async def revoice(self, narrations, *, on_ready=None, **_):
         return []
 
 

@@ -14,6 +14,7 @@ from typing import Literal, Protocol
 
 import numpy as np
 
+from buddy_host.files import replacing
 from buddy_host.speech.cer import cer as compute_cer
 from buddy_host.speech.cer import normalize
 from buddy_host.speech.onset import trim_lead
@@ -331,11 +332,12 @@ def write_outputs(result: SpeechResult, out_dir: Path, name: str) -> tuple[Path,
     out_dir.mkdir(parents=True, exist_ok=True)
     wav_path = out_dir / f"{name}.wav"
     pcm = (np.clip(result.audio, -1.0, 1.0) * 32767).astype("<i2")
-    with wave.open(str(wav_path), "wb") as wav:
+    with replacing(wav_path) as temp, wave.open(str(temp), "wb") as wav:
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(result.sample_rate)
         wav.writeframes(pcm.tobytes())
     log_path = out_dir / f"{name}.log.json"
-    log_path.write_text(json.dumps(result.to_log(), ensure_ascii=False, indent=1), encoding="utf-8")
+    with replacing(log_path) as temp:
+        temp.write_text(json.dumps(result.to_log(), ensure_ascii=False, indent=1), encoding="utf-8")
     return wav_path, log_path

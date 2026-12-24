@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
+from buddy_host.files import replacing
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
 from buddy_host.narration.prompt import ScriptContext, build_script_request, load_persona
@@ -82,19 +83,23 @@ def wav_seconds(path: Path) -> float:
         return round(wav.getnframes() / wav.getframerate(), 2)
 
 
+def _readable_seconds(path: Path) -> float | None:
+    """沒有這個音檔、是空的、或讀不開（壞檔）都當作沒有：重新合成就好。"""
+    try:
+        return wav_seconds(path) or None
+    except (OSError, EOFError, wave.Error):
+        return None
+
+
 @dataclass(frozen=True)
 class _Unvoiced:
     """寫好了、還沒做成聲音的稿子。磁碟滿時存不進快取，等重試時「剛講過什麼」也可能變了、快取的
     指紋對不上；為此重寫只是白花一次 Claude。"""
 
-    fits: tuple  # 個性檔、講過的稿子、旅人狀態：要完全相同
-    topics: tuple[str, ...]  # 寫稿時這趟剛講過的地方
+    # 要完全相同才能用：哪一趟（稿子會說「剛剛的 A」）、個性檔、這裡講過的稿子、旅人狀態
+    fits: tuple
     script: str
     issues: list[Finding]
-
-    def usable(self, fits: tuple, topics: tuple[str, ...]) -> bool:
-        # 最後講的那個地方還在「剛講過」裡，就還是同一趟：稿子裡「剛剛的 A」說得通
-        return self.fits == fits and (not self.topics or self.topics[-1] in topics)
 
 
 def _read_meta(path: Path) -> dict | None:
@@ -183,11 +188,15 @@ class AreaPreparer:
         on_ready: Callable[[PreparedNarration], None] | None = None,
         on_written: Callable[[], None] | None = None,
         on_voiced: Callable[[], None] | None = None,
+        on_unvoiced: Callable[[PreparedNarration], None] | None = None,
+        trip: float | None = None,
     ) -> list[PreparedNarration]:
         """on_ready：每做好一段就呼叫（合成很慢，呼叫端不必等整批）。
 
         on_written：Claude 真的寫成一段稿就呼叫（用快取的不算），呼叫端藉此知道 Claude 是好的。
         on_voiced：真的合成並存好一段就呼叫（用快取的不算），同理。
+        on_unvoiced：有稿子、但合成或存檔失敗的那一段（沒有音檔）；之後交給 `revoice` 就能補做。
+        trip：哪一趟；沒做成聲音的稿子只留給同一趟用。
 
         每一段都用做好當下的聲音：中途換了聲音，還沒做好的直接用新聲音合成，已寫好或寫到一半的
         稿子都不浪費。
@@ -204,6 +213,7 @@ class AreaPreparer:
         persona = load_persona(self._persona_path)
         fits = {
             item.candidate.id: (
+                trip,
                 persona,
                 told.get(item.candidate.id, ()),
                 traveler.key() if traveler else "",
@@ -211,14 +221,14 @@ class AreaPreparer:
             for item in ranked
         }
         prints = {
-            item.candidate.id: _fingerprint(*fits[item.candidate.id], tuple(recent_topics))
+            item.candidate.id: _fingerprint(*fits[item.candidate.id][1:], tuple(recent_topics))
             for item in ranked
         }
         kept = {
             item.candidate.id: (unvoiced.script, unvoiced.issues)
             for item in ranked
             if (unvoiced := self._unvoiced.get(item.candidate.id))
-            and unvoiced.usable(fits[item.candidate.id], tuple(recent_topics))
+            and unvoiced.fits == fits[item.candidate.id]
         }
         # 稿子還能用的不必再寫（有這個聲音的音檔就直接用，沒有就拿舊稿重新合成）；其餘的稿子
         # 同時開寫，合成（只有一個模型）再依序進行
@@ -266,28 +276,27 @@ class AreaPreparer:
                 if on_written and item.candidate.id in scripts:
                     on_written()
                 candidate = item.candidate
-                self._unvoiced[candidate.id] = _Unvoiced(
-                    fits[candidate.id], tuple(recent_topics), script, issues
+                self._unvoiced[candidate.id] = _Unvoiced(fits[candidate.id], script, issues)
+                base = PreparedNarration(  # 音檔與秒數由合成填上
+                    candidate.id,
+                    candidate.name,
+                    script,
+                    Path(),
+                    self._meta_path(candidate),
+                    0.0,
+                    round(item.distance_m, 1),
+                    candidate.lat,
+                    candidate.lon,
                 )
                 try:
                     # 先存稿再合成：合成失敗或換了聲音，之後都只要重新合成、不必再找 Claude
-                    meta_path, meta = self._save_script(item, script, fingerprint, issues)
-                    made = await self._synthesize(
-                        PreparedNarration(  # 音檔與秒數由合成填上
-                            candidate.id,
-                            candidate.name,
-                            script,
-                            Path(),
-                            meta_path,
-                            0.0,
-                            meta["distance_m"],
-                            candidate.lat,
-                            candidate.lon,
-                        )
-                    )
+                    self._save_script(item, script, fingerprint, issues)
+                    made = await self._synthesize(base)
                 except Exception:  # 只略過這一段：同一批其他段的 Claude 呼叫已經送出去了
                     logger.exception("合成或存檔失敗：%s", candidate.name)
                     unspoken += 1
+                    if on_unvoiced:
+                        on_unvoiced(base)
                     continue
                 self._unvoiced.pop(candidate.id, None)
                 if made:
@@ -310,18 +319,23 @@ class AreaPreparer:
         narrations: Collection[PreparedNarration],
         *,
         on_ready: Callable[[PreparedNarration], None] | None = None,
+        on_unvoiced: Callable[[PreparedNarration], None] | None = None,
     ) -> list[PreparedNarration]:
-        """換了聲音：把這幾段已經寫好的稿子用目前的聲音重新合成（不呼叫 Claude、不動稿子）。
+        """換了聲音、或上次合成失敗：把這幾段已經寫好的稿子用目前的聲音重新合成（不呼叫 Claude、
+        不動稿子）。
 
-        這個聲音已經有同一份稿子的音檔就直接用。一段失敗不影響其他段。
+        這個聲音已經有同一份稿子的音檔就直接用。一段失敗不影響其他段（用 `on_unvoiced` 告知）。
         """
         redone: list[PreparedNarration] = []
         for item in narrations:
             try:
                 made = self._cached_audio(item) or await self._synthesize(item)
             except Exception:
-                logger.exception("用新聲音重做 %s 失敗", item.name)
+                logger.exception("重新合成 %s 失敗", item.name)
+                if on_unvoiced:
+                    on_unvoiced(item)
                 continue
+            self._unvoiced.pop(item.candidate_id, None)
             if made:
                 redone.append(made)
                 if on_ready:
@@ -384,11 +398,8 @@ class AreaPreparer:
     ) -> PreparedNarration | None:
         meta = self._cached_meta(candidate, fingerprint)
         wav = self._wav_path(candidate.id, voice_key)
-        if meta is None or not wav.exists():
-            return None
-        try:
-            seconds = wav_seconds(wav)
-        except (OSError, EOFError, wave.Error):  # 寫到一半壞掉的：當作沒有，重新合成
+        seconds = _readable_seconds(wav)
+        if meta is None or seconds is None:
             return None
         return PreparedNarration(
             candidate.id, meta["name"], meta["script"], wav, self._meta_path(candidate),
@@ -399,18 +410,15 @@ class AreaPreparer:
         """目前的聲音已經有這份稿子的音檔（稿子重寫時各聲音的舊音檔會作廢，所以比對稿子就夠）。"""
         wav = self._wav_path(item.candidate_id, self.voice_key)
         meta = _read_meta(item.meta_path)
-        if not wav.exists() or meta is None or meta.get("script") != item.script:
+        seconds = _readable_seconds(wav)
+        if seconds is None or meta is None or meta.get("script") != item.script:
             return None
-        return dataclasses.replace(
-            item, wav_path=wav, audio_seconds=wav_seconds(wav), voice=self.voice_key
-        )
+        return dataclasses.replace(item, wav_path=wav, audio_seconds=seconds, voice=self.voice_key)
 
     def _discard_audio_of_other_scripts(self, candidate: Candidate, fingerprint: str) -> None:
-        """稿子重寫了（指紋變了）：各聲音底下用舊稿合成的音檔作廢，不然切回那個聲音會播出舊稿。"""
-        meta_path = self._meta_path(candidate)
-        if not meta_path.exists():
-            return
-        if self._cached_meta(candidate, fingerprint):
+        """稿子重寫了（指紋變了，或舊稿根本沒存成）：各聲音底下用舊稿合成的音檔作廢，不然切回那個
+        聲音會播出舊稿。"""
+        if self._cached_meta(candidate, fingerprint) or not self._out_dir.exists():
             return
         for voice_dir in self._out_dir.iterdir():
             if voice_dir.is_dir():
@@ -471,7 +479,7 @@ class AreaPreparer:
 
     def _save_script(
         self, item: Ranked, script: str, fingerprint: str, issues: list[Finding]
-    ) -> tuple[Path, dict]:
+    ) -> None:
         """稿子與指紋（每個景點一份、與聲音無關）；稿子換了，各聲音的舊音檔一起作廢。"""
         candidate = item.candidate
         meta_path = self._meta_path(candidate)
@@ -491,8 +499,8 @@ class AreaPreparer:
             "prepared_at": datetime.now(UTC).isoformat(),
         }
         meta_path.parent.mkdir(parents=True, exist_ok=True)
-        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
-        return meta_path, meta
+        with replacing(meta_path) as temp:
+            temp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
 
     async def _synthesize(self, base: PreparedNarration) -> PreparedNarration | None:
         """用目前的聲音合成 `base` 的稿子，音檔放在那個聲音底下；回傳換上新音檔的 `base`。
@@ -508,11 +516,7 @@ class AreaPreparer:
         if speech.audio_seconds <= 0:
             return None
         wav = self._wav_path(base.candidate_id, voice_key)
-        try:
-            write_speech(speech, wav.parent, wav.stem)  # 音檔與合成紀錄依聲音分開
-        except Exception:
-            wav.unlink(missing_ok=True)  # 寫到一半的音檔不能留著，下次會被當成快取播出去
-            raise
+        write_speech(speech, wav.parent, wav.stem)  # 音檔與合成紀錄依聲音分開
         return dataclasses.replace(
             base, wav_path=wav, audio_seconds=round(speech.audio_seconds, 2), voice=voice_key
         )

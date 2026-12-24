@@ -6,7 +6,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from buddy_host.speech.pipeline import PipelineConfig, SpeechPipeline, write_outputs
+from buddy_host.speech.pipeline import (
+    PipelineConfig,
+    SpeechPipeline,
+    SpeechResult,
+    write_outputs,
+)
 from buddy_host.speech.voice import ReferenceVoice
 
 SR = 1000
@@ -682,3 +687,24 @@ def test_a_double_filler_with_an_ellipsis_in_the_middle():
     attempt, _ = pipeline.attempt_after_lead_filler("嗯……我整理一下該怎麼講。", "嗯", 1234)
 
     assert attempt.cer == 0.0
+
+
+def test_an_interrupted_write_leaves_the_previous_audio_alone(tmp_path: Path, monkeypatch):
+    result = SpeechResult(np.full(1000, 0.1, dtype=np.float32), 1000, [], 0.5)
+    wav_path, _ = write_outputs(result, tmp_path, "demo")
+    before = wav_path.read_bytes()
+    real_write = wave.Wave_write.writeframes
+
+    def killed(self, data):
+        real_write(self, data[:100])
+        raise KeyboardInterrupt  # 主機在寫檔途中被關掉：檔頭可能已經寫了完整的長度
+
+    monkeypatch.setattr(wave.Wave_write, "writeframes", killed)
+    with pytest.raises(KeyboardInterrupt):
+        write_outputs(result, tmp_path, "demo")
+    with pytest.raises(KeyboardInterrupt):
+        write_outputs(result, tmp_path, "new")
+
+    assert wav_path.read_bytes() == before
+    assert not (tmp_path / "new.wav").exists()
+    assert not list(tmp_path.glob("*.tmp"))

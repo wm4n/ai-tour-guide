@@ -9,7 +9,7 @@ from pathlib import Path
 DEFAULT_LISTEN_HOST = "127.0.0.1"
 DEFAULT_LISTEN_PORT = 8765
 DEFAULT_VOICE = "F2"
-# 常駐時 Claude 呼叫的硬上限（每次啟動重新計算）；--max-llm-calls 優先
+# 每一趟 Claude 呼叫的硬上限（出發時重新計算，接續同一趟不歸零）；--max-llm-calls 優先
 DEFAULT_MAX_LLM_CALLS = 40
 TAILSCALE_NETWORKS = (
     ipaddress.ip_network("100.64.0.0/10"),

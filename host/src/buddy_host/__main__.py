@@ -4,22 +4,28 @@
 - `--replay-dir`：重播先前做好的介紹，不呼叫 Claude，用來在桌上跑通 App 流程；
   問答也開放，但答案是固定的假答案（`qa.replay`）、語音是提示音。
 - `--max-llm-calls N`：真的寫稿與合成，同時開放問答。每次呼叫都消耗 Claude Pro 額度，
-  寫稿與問答共用這 N 次，用完就停止準備、問答回報 `llm_budget`。
+  寫稿與問答共用每一趟的這 N 次，用完就停止準備、問答回報 `llm_budget`，下一趟重新計算。
 - `--live`：同上，但 N 取 `config.toml` 的 `max_llm_calls`（預設 40）；launchd 常駐服務用這個。
 """
 
 import argparse
 import dataclasses
+import logging
 import sys
 from pathlib import Path
 
 import uvicorn
 
+from buddy_host import __version__
 from buddy_host.app import create_app
 from buddy_host.config import default_home, load_config
 from buddy_host.llm.claude_cli import ClaudeSettings
+from buddy_host.logs import configure_logging, hide_from_logs
 from buddy_host.speech.phrases import warn_if_phrases_missing
 from buddy_host.speech.voice import find_voice, read_current_voice, voice_key
+from buddy_host.tour.journey import JourneyMemory
+
+logger = logging.getLogger("buddy_host.main")  # 以 python -m 執行時 __name__ 是 __main__
 
 PERSONA = Path(__file__).resolve().parents[2] / "config" / "buddy.md"
 DAY = 24 * 3600
@@ -38,8 +44,9 @@ def open_photo_store():
     return store
 
 
-def build_real_services(max_llm_calls: int, voice_name: str):
-    """回傳（介紹準備器, 問答服務的工廠, 換聲音）；兩邊共用同一個有上限的 Claude 客戶端。"""
+def build_real_services(max_llm_calls: int, voice_name: str, journey: JourneyMemory):
+    """回傳（介紹準備器, 問答服務的工廠, 換聲音）；兩邊共用同一個有上限的 Claude 客戶端，
+    這一趟用了幾次記在旅程記憶裡。"""
     import httpx2
     import truststore
 
@@ -69,7 +76,9 @@ def build_real_services(max_llm_calls: int, voice_name: str):
         )
     )
     http = RetryingHttp(httpx2.AsyncClient(timeout=30))
-    llm = BudgetedLlm(ClaudeCliClient(ClaudeSettings.for_home(home)), max_calls=max_llm_calls)
+    llm = BudgetedLlm(
+        ClaudeCliClient(ClaudeSettings.for_home(home)), max_calls=max_llm_calls, counter=journey
+    )
     preparer = AreaPreparer(
         OverpassClient(http, JsonCache(home / "cache" / "overpass", DAY)),
         WikipediaClient(http, JsonCache(home / "cache" / "wikipedia", 7 * DAY)),
@@ -105,12 +114,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--live",
         action="store_true",
-        help="真實準備與問答，上限取 config.toml 的 max_llm_calls（常駐服務用這個）",
+        help="真實準備與問答，每一趟的上限取 config.toml 的 max_llm_calls（常駐服務用這個）",
     )
     parser.add_argument(
         "--max-llm-calls",
         type=int,
-        help="真實準備時 Claude 呼叫次數的上限（每次都耗額度）；優先於 config.toml",
+        help="真實準備時每一趟 Claude 呼叫次數的上限（每次都耗額度）；優先於 config.toml",
     )
     return parser
 
@@ -141,22 +150,31 @@ def ensure_bindable(host: str, port: int) -> None:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(address)
     except OSError as error:
-        sys.exit(
-            f"綁不到 {host}:{port}（{error}）；開機時 Tailscale 可能還沒拿到位址，"
-            "launchd 會再重試；也可能是 port 已被另一個主機占用（scripts/host-service.sh status）"
+        logger.error(
+            "綁不到 %s:%d（%s）；開機時 Tailscale 可能還沒拿到位址，"
+            "launchd 會再重試；也可能是 port 已被另一個主機占用（scripts/host-service.sh status）",
+            host,
+            port,
+            error,
         )
+        sys.exit(1)
 
 
 def main() -> None:
     args = build_parser().parse_args()
     check_exclusive(args)
 
-    config = load_config()
-    ensure_bindable(config.listen_host, config.listen_port)
     home = default_home()
+    configure_logging(home)  # 最先做：設定檔寫壞這類啟動失敗也要留下時間與原因
+    config = load_config()
+    if config.token:
+        hide_from_logs(config.token)
+    ensure_bindable(config.listen_host, config.listen_port)
     # App 最後選的聲音（voice/current）優先於 config.toml；只在這裡解析一次
     config = dataclasses.replace(config, voice=read_current_voice(home, config.voice))
     warn_if_phrases_missing(home, config.voice)
+    # 重播模式只在桌上跑通流程，不寫進真實的「講過哪些地方」
+    journey = JourneyMemory(None if args.replay_dir else home / "journey.json")
     preparer = None
     answerer = None
     change_voice = None
@@ -190,16 +208,21 @@ def main() -> None:
             live=args.live, max_llm_calls=args.max_llm_calls, config_cap=config.max_llm_calls
         )
     ) is not None:
-        preparer, answerer, change_voice = build_real_services(cap, config.voice)
+        preparer, answerer, change_voice = build_real_services(cap, config.voice, journey)
 
+    logger.info(
+        "主機啟動：版本 %s，%s，聲音 %s",
+        __version__,
+        "重播模式" if args.replay_dir else f"Claude 每趟上限 {cap} 次" if preparer else "閒置模式",
+        config.voice,
+    )
     app = create_app(
         config,
         preparer,
         usage_log_path=ClaudeSettings.for_home(home).usage_log_path,
         reports_dir=home / "out" / "reports",
         qa_latency_log_path=home / QA_LATENCY_LOG,
-        # 重播模式只在桌上跑通流程，不寫進真實的「講過哪些地方」
-        journey_path=None if args.replay_dir else home / "journey.json",
+        journey=journey,
         answerer_factory=answerer,
         on_voice_change=change_voice,
     )
@@ -208,6 +231,7 @@ def main() -> None:
         host=config.listen_host,
         port=config.listen_port,
         timeout_keep_alive=KEEP_ALIVE_SECONDS,
+        log_config=None,  # 用我們的格式（logs.py）；uvicorn 預設的沒有時間
     )
 
 

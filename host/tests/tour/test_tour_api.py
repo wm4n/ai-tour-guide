@@ -1,15 +1,22 @@
+import asyncio
 import json
 import threading
 import time
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from buddy_host import app as app_module
 from buddy_host.app import create_app
 from buddy_host.config import HostConfig
-from buddy_host.narration.preparer import PreparedNarration
+from buddy_host.llm.budget import BudgetedLlm
+from buddy_host.llm.models import LlmRequest, LlmResult, Purpose
+from buddy_host.narration.preparer import PreparedNarration, ScriptsFailedError
+from buddy_host.tour.journey import JourneyMemory
+from buddy_host.tour.session import TourSession
 
 BODY = {
     "lat": 25.056,
@@ -164,6 +171,53 @@ def test_the_narrations_response_matches_the_contract_the_app_is_tested_against(
     assert body == json.loads(contract.read_text(encoding="utf-8"))
 
 
+def test_a_long_script_outage_matches_the_contract_the_app_is_tested_against(
+    tmp_path, preparer, monkeypatch
+):
+    async def broken(*_, **__):
+        raise ScriptsFailedError("全部失敗")
+
+    preparer.prepare = broken
+    # 不等真的 60 秒。只輪詢、不再回報位置：站著不動也會重試
+    quick = partial(TourSession, retry_after_failure_s=0.01)
+    monkeypatch.setattr(app_module, "TourSession", quick)
+    with TestClient(create_app(HostConfig(home=tmp_path), preparer=preparer)) as client:
+        client.post("/v1/tour/start", json=BODY)
+        for _ in range(100):
+            body = client.get("/v1/tour/narrations").json()
+            if body["stopped_reason"] and not body["preparing"]:
+                break
+            time.sleep(0.02)
+
+    contract = Path(__file__).parents[3] / "contract" / "tour-llm-error.json"
+    assert body == json.loads(contract.read_text(encoding="utf-8"))
+
+
+def test_polling_starts_a_due_retry_without_waiting_for_it(tmp_path, preparer, monkeypatch):
+    calls = []
+
+    async def fails_then_hangs(*_, **__):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ScriptsFailedError("全部失敗")
+        await asyncio.Event().wait()  # 永遠做不完：輪詢若等它，這個測試就會卡住
+
+    preparer.prepare = fails_then_hangs
+    quick = partial(TourSession, retry_after_failure_s=0.01)
+    monkeypatch.setattr(app_module, "TourSession", quick)
+    with TestClient(create_app(HostConfig(home=tmp_path), preparer=preparer)) as client:
+        client.post("/v1/tour/start", json=BODY)
+        for _ in range(100):
+            body = client.get("/v1/tour/narrations").json()
+            if len(calls) == 2:
+                break
+            time.sleep(0.02)
+
+        assert len(calls) == 2
+        assert body["preparing"] is True
+        client.post("/v1/tour/end")
+
+
 def test_audio_is_served_for_a_published_narration(client):
     client.post("/v1/tour/start", json=BODY)
     wait_for(client, 1)
@@ -274,7 +328,7 @@ def test_ending_a_tour_that_never_started_has_no_summary(client):
 
 def test_played_narrations_are_remembered_and_unknown_ones_are_ignored(tmp_path, preparer):
     config = HostConfig(home=tmp_path)
-    app = create_app(config, preparer=preparer, journey_path=tmp_path / "journey.json")
+    app = create_app(config, preparer=preparer, journey=JourneyMemory(tmp_path / "journey.json"))
     with TestClient(app) as client:
         client.post("/v1/tour/start", json=BODY)
         wait_for(client, 1)
@@ -291,7 +345,7 @@ def test_played_narrations_are_remembered_and_unknown_ones_are_ignored(tmp_path,
 
 def test_start_says_whether_it_continued_the_previous_trip(tmp_path, preparer):
     config = HostConfig(home=tmp_path)
-    app = create_app(config, preparer=preparer, journey_path=tmp_path / "journey.json")
+    app = create_app(config, preparer=preparer, journey=JourneyMemory(tmp_path / "journey.json"))
     with TestClient(app) as client:
         first = client.post("/v1/tour/start", json=BODY).json()
         second = client.post("/v1/tour/start", json=BODY).json()  # 沒按結束就又出發
@@ -304,15 +358,15 @@ def test_start_says_whether_it_continued_the_previous_trip(tmp_path, preparer):
 
 
 def test_the_report_of_an_abandoned_trip_is_still_written(tmp_path, preparer):
-    from buddy_host.tour.journey import JourneyMemory
-
     journey_path = tmp_path / "journey.json"
     old = JourneyMemory(journey_path)
     old.begin(1000.0)  # 很久以前出發、一直沒按結束
     old.touch(2000.0)
     config = HostConfig(home=tmp_path)
     reports = tmp_path / "reports"
-    app = create_app(config, preparer=preparer, journey_path=journey_path, reports_dir=reports)
+    app = create_app(
+        config, preparer=preparer, journey=JourneyMemory(journey_path), reports_dir=reports
+    )
     with TestClient(app) as client:
         client.post("/v1/tour/start", json=BODY)
 
@@ -353,7 +407,6 @@ def test_the_report_of_an_abandoned_trip_is_not_written_on_the_event_loop_either
     tmp_path, preparer, monkeypatch
 ):
     from buddy_host import app as app_module
-    from buddy_host.tour.journey import JourneyMemory
 
     old = JourneyMemory(tmp_path / "journey.json")
     old.begin(1000.0)  # 很久以前出發、一直沒按結束
@@ -374,7 +427,7 @@ def test_the_report_of_an_abandoned_trip_is_not_written_on_the_event_loop_either
     monkeypatch.setattr(TourSession, "start", start)
     monkeypatch.setattr(app_module, "finish_tour", fake_finish)
     config = HostConfig(home=tmp_path)
-    app = create_app(config, preparer=preparer, journey_path=tmp_path / "journey.json")
+    app = create_app(config, preparer=preparer, journey=JourneyMemory(tmp_path / "journey.json"))
     with TestClient(app) as client:
         client.post("/v1/tour/start", json=BODY)
 
@@ -420,3 +473,45 @@ def test_a_configured_token_with_non_ascii_characters_still_works(tmp_path, prep
 
     assert ok.status_code == 200
     assert wrong.status_code == 401
+
+
+def test_running_out_of_claude_calls_ends_with_the_trip_not_with_the_host(tmp_path, wav):
+    """整條接起來：呼叫上限、旅程記憶、App 看到的停止原因。每次準備用掉一次呼叫。"""
+
+    class Claude:
+        async def run(self, request, on_text=None):
+            return LlmResult("稿", "sonnet", {}, {}, {}, 1)
+
+    class WritingPreparer(FakePreparer):
+        def __init__(self, llm):
+            super().__init__(wav)
+            self.llm = llm
+
+        async def prepare(self, location, **kwargs):
+            await self.llm.run(LlmRequest("寫稿", Purpose.WRITE))
+            return await super().prepare(location, **kwargs)
+
+    def host():  # 每呼叫一次就是主機重新啟動一次
+        journey = JourneyMemory(tmp_path / "journey.json")
+        llm = BudgetedLlm(Claude(), max_calls=1, counter=journey)
+        return create_app(HostConfig(home=tmp_path), preparer=WritingPreparer(llm), journey=journey)
+
+    def outcome(client) -> tuple[str | None, int]:
+        for _ in range(100):
+            body = client.get("/v1/tour/narrations").json()
+            if not body["preparing"]:
+                return body["stopped_reason"], len(body["narrations"])
+            time.sleep(0.02)
+        raise AssertionError("準備沒有結束")
+
+    with TestClient(host()) as client:
+        client.post("/v1/tour/start", json=BODY)
+        assert outcome(client) == (None, 1)
+
+    with TestClient(host()) as client:
+        assert client.post("/v1/tour/start", json=BODY).json()["resumed"] is True
+        assert outcome(client) == ("llm_budget", 0)  # 同一趟：重啟也不重新計算
+
+        client.post("/v1/tour/end")
+        client.post("/v1/tour/start", json=BODY)
+        assert outcome(client) == (None, 1)  # 新的一趟

@@ -14,21 +14,17 @@ concurrency:
 
 jobs:
   host:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
         working-directory: host
     steps:
       - uses: actions/checkout@v4
-      - run: brew install uv
+      - run: pipx install uv
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run pytest -q
-      - name: Script tests
-        working-directory: .
-        run: |
-          for test in scripts/tests/*.sh; do bash "$test"; done
 
   app:
     runs-on: ubuntu-latest

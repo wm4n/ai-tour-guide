@@ -47,6 +47,10 @@ class SpeechLike(Protocol):
     def run(self, text: str) -> SpeechResult: ...
 
 
+class ScriptsFailedError(RuntimeError):
+    """附近有景點，但每一段都寫稿失敗（登入過期、claude 壞掉、網路不穩）：不是「沒內容」。"""
+
+
 # 沒指定聲音時用的聲音鍵（`名稱@語速`，同 `ReferenceVoice.key`）
 DEFAULT_VOICE_KEY = "F2@1"
 
@@ -148,11 +152,16 @@ class AreaPreparer:
         told_before: Mapping[str, tuple[str, ...]] | None = None,
         traveler: TravelerContext | None = None,
         on_ready: Callable[[PreparedNarration], None] | None = None,
+        on_written: Callable[[], None] | None = None,
     ) -> list[PreparedNarration]:
         """on_ready：每做好一段就呼叫（合成很慢，呼叫端不必等整批）。
 
+        on_written：Claude 真的寫成一段稿就呼叫（用快取的不算），呼叫端藉此知道 Claude 是好的。
+
         每一段都用做好當下的聲音：中途換了聲音，還沒做好的直接用新聲音合成，已寫好或寫到一半的
         稿子都不浪費。
+
+        部分失敗就略過失敗的；有景點卻每一段都寫稿失敗時丟 `ScriptsFailedError`。
         """
         ranked = await self._ranked(
             location, self._limit, exclude_ids=exclude_ids, recent_themes=recent_themes
@@ -186,6 +195,7 @@ class AreaPreparer:
             if self._cached_script(item.candidate, prints[item.candidate.id]) is None
         }
         prepared: list[PreparedNarration] = []
+        failed = 0
         try:
             for item in ranked:
                 fingerprint = prints[item.candidate.id]
@@ -205,9 +215,12 @@ class AreaPreparer:
                     raise  # 政策違規與額度用盡不是單段失敗，要讓呼叫端知道
                 except Exception:  # 一段寫稿失敗（逾時、格式…）不要拖垮其他段
                     logger.exception("寫稿失敗：%s", item.candidate.name)
+                    failed += 1
                     continue
                 if not script:
                     continue
+                if on_written and item.candidate.id in scripts:
+                    on_written()
                 # 先存稿再合成：合成失敗或換了聲音，之後都只要重新合成、不必再找 Claude
                 meta_path, meta = self._save_script(item, script, fingerprint, issues)
                 candidate = item.candidate
@@ -231,6 +244,8 @@ class AreaPreparer:
         finally:
             for task in scripts.values():
                 task.cancel()
+        if failed and failed == len(ranked):
+            raise ScriptsFailedError(f"{failed} 段寫稿全部失敗")
         return prepared
 
     async def revoice(

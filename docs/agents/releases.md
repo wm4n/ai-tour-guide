@@ -34,7 +34,7 @@ Each milestone has one issue labelled `release-plan`: highlights, scope, what is
 ## Asking the human
 
 1. Finish everything that doesn't depend on the answer.
-2. Label the issue `needs-human` (a decision) or `ready-for-human` (an action), and comment with: what you need, why, the exact steps or options, your recommendation, and how long it takes or what it costs.
+2. Label the issue `needs-human` (a decision) or `ready-for-human` (an action), and comment with: what you need, why, the exact steps or options, your recommendation, and how long it takes. If it costs money, the issue only says that a cost needs approval; give the amount, number of calls and billing account in the conversation.
 3. Group requests, so that one walk outside covers as many checks as possible, and tell the human in the conversation.
 
 The repository is public: leave costs, account details and anything listed under "Public repository" in `AGENTS.md` out of issues.

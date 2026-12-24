@@ -3,9 +3,10 @@ import shutil
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from buddy_host.llm.models import LlmResult
-from buddy_host.narration.preparer import AreaPreparer
+from buddy_host.narration.preparer import AreaPreparer, ScriptsFailedError
 from buddy_host.places.models import Candidate, Location
 from buddy_host.places.wikipedia import WikiHit, WikiSummary
 from buddy_host.speech.pipeline import SpeechResult
@@ -240,6 +241,38 @@ async def test_one_failing_script_does_not_lose_the_others(tmp_path):
     prepared = await preparer.prepare(HERE)
 
     assert [p.name for p in prepared] == ["B"]
+
+
+async def test_it_is_an_error_when_every_script_fails(tmp_path):
+    class Broken(FakeLlm):
+        async def run(self, request, on_text=None):
+            raise RuntimeError("登入過期")
+
+    preparer, _ = make(tmp_path, [osm("甲", 100), osm("乙", 200)], llm=Broken())
+
+    with pytest.raises(ScriptsFailedError):
+        await preparer.prepare(HERE)
+
+
+async def test_an_area_without_places_or_with_only_empty_scripts_is_not_an_error(tmp_path):
+    nothing, _ = make(tmp_path, [])
+    silent, _ = make(tmp_path, [osm("甲", 100)], llm=FakeLlm(text="  "))
+
+    assert await nothing.prepare(HERE) == []
+    assert await silent.prepare(HERE) == []
+
+
+async def test_a_cached_place_next_to_a_failing_one_is_only_a_partial_failure(tmp_path):
+    first, _ = make(tmp_path, [osm("甲", 100)])
+    await first.prepare(HERE)
+
+    class Broken(FakeLlm):
+        async def run(self, request, on_text=None):
+            raise RuntimeError("登入過期")
+
+    preparer, _ = make(tmp_path, [osm("甲", 100), osm("乙", 200)], llm=Broken())
+
+    assert [p.name for p in await preparer.prepare(HERE)] == ["甲"]
 
 
 async def test_policy_and_quota_errors_stop_the_whole_preparation(tmp_path):
@@ -777,3 +810,25 @@ async def test_audio_made_from_an_old_script_is_not_reused_after_the_script_is_r
     assert back.script == "全新的稿子。"
     assert parts["speech"].texts == ["全新的稿子。"]  # F2 的舊音檔作廢，用新稿重合成
     assert len(parts["llm"].requests) == 2  # 切回 F2 沒有再寫稿
+
+
+async def test_it_reports_when_claude_wrote_a_script_but_not_for_cached_ones(tmp_path):
+    written = []
+    preparer, _ = make(tmp_path, [osm("甲", 100)])
+
+    await preparer.prepare(HERE, on_written=lambda: written.append(1))
+    assert written == [1]
+
+    await preparer.prepare(HERE, on_written=lambda: written.append(1))  # 稿子與音檔都在
+    preparer.voice_key = "M1@1"
+    await preparer.prepare(HERE, on_written=lambda: written.append(1))  # 舊稿重新合成
+    assert written == [1]
+
+
+async def test_an_empty_script_does_not_count_as_written(tmp_path):
+    written = []
+    preparer, _ = make(tmp_path, [osm("甲", 100)], llm=FakeLlm(text="  "))
+
+    await preparer.prepare(HERE, on_written=lambda: written.append(1))
+
+    assert written == []

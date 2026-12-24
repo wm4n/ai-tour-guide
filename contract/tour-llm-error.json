@@ -1,0 +1,7 @@
+{
+  "active": true,
+  "preparing": false,
+  "stopped_reason": "llm_error",
+  "voice": "F2@1.2",
+  "narrations": []
+}

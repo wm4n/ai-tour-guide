@@ -12,7 +12,7 @@ from buddy_host.app import create_app
 from buddy_host.config import HostConfig
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import LlmResult
-from buddy_host.narration.preparer import DEFAULT_VOICE_KEY, PreparedNarration
+from buddy_host.narration.preparer import DEFAULT_VOICE_KEY, PreparedNarration, ScriptsFailedError
 from buddy_host.qa.photos import PhotoStore
 from buddy_host.qa.service import QaService
 
@@ -464,3 +464,22 @@ def test_the_responses_match_the_contract_the_app_is_tested_against(tmp_path, wa
         failed = wait_for_answer(client, answer_id)
         assert cancelled == contract("qa-cancel")
         assert stable(failed) == contract("qa-answer-failed")
+
+
+def test_an_answer_resumes_narrations_that_were_waiting_for_a_retry(tmp_path, wav, persona, llm):
+    preparer = FakePreparer(wav, [ScriptsFailedError("全部失敗")])
+    with build_client(tmp_path, wav, persona, llm, preparer=preparer) as client:
+        client.post("/v1/tour/start", json=BODY)
+        assert client.get("/v1/tour/narrations").json()["narrations"] == []
+
+        answer_id = client.post("/v1/qa/ask", json={**BODY, "question": "那間廟拜的是誰？"}).json()[
+            "id"
+        ]
+        wait_for_answer(client, answer_id)
+
+        for _ in range(100):  # 不必等 60 秒，也不必再回報位置
+            narrations = client.get("/v1/tour/narrations").json()["narrations"]
+            if narrations:
+                break
+            time.sleep(0.02)
+        assert [n["name"] for n in narrations] == ["迪化街"]

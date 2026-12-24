@@ -164,8 +164,6 @@ class TourController extends Notifier<TourState> {
   bool _busy = false;
   var _host = HostReachability();
 
-  /// 剛斷線、還沒念 [FixedPhrase.hostUnreachable]；播放中或暫停時先等，等念得出來才念，一次斷線只念一次。
-  bool _unreachableDue = false;
   final _unreportedPlayed = <String>[]; // 播完了、還沒成功告訴主機的
   static const _maxUnreportedPlayed = 20;
   bool _reportingPlayed = false;
@@ -232,7 +230,7 @@ class TourController extends Notifier<TourState> {
     if (_questionHolds == 0) _evaluate();
   }
 
-  /// 問答連不上主機：和輪詢失敗一樣算一次斷線（只念一次「連不上」，並退避重試）。
+  /// 問答連不上主機：和輪詢失敗一樣記一次失敗（退避重試，持續連不上才念「連不上」）。
   void noteHostFailed() => _onHostFailed(_session);
 
   /// 問答連上了主機：結束斷線，安靜恢復。
@@ -475,7 +473,6 @@ class TourController extends Notifier<TourState> {
   void _onHostFailed(int session) {
     if (session == _session && _host.recordFailure(_now)) {
       _log.add('host_link', {'reachable': false});
-      _unreachableDue = true;
     }
   }
 
@@ -488,7 +485,6 @@ class TourController extends Notifier<TourState> {
   void _onHostReached() {
     if (!_host.recordSuccess()) return;
     _log.add('host_link', {'reachable': true});
-    _unreachableDue = false;
     final position = _position;
     if (position != null) _reportNow(position);
   }
@@ -603,8 +599,9 @@ class TourController extends Notifier<TourState> {
       if (!state.paused && _voiceHolds == 0) unawaited(_resumeInterrupted());
       return;
     }
-    if (_unreachableDue && !_busy && !state.paused) {
-      _unreachableDue = false;
+    // 播放中或暫停時先等，念得出來才念
+    if (!_busy && !state.paused && _host.shouldAnnounce(_now)) {
+      _host.announced(_now);
       unawaited(
         ref.read(phrasePlayerProvider).play(FixedPhrase.hostUnreachable),
       );
@@ -832,7 +829,6 @@ class TourController extends Notifier<TourState> {
     _cursor = 0;
     _busy = false;
     _host = HostReachability();
-    _unreachableDue = false;
     _polling = false;
     _unreportedPlayed.clear();
     _reportingPlayed = false;

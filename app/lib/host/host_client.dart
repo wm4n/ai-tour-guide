@@ -1,5 +1,6 @@
 import 'package:http/http.dart' as http;
 
+import 'host_http.dart';
 import 'host_settings.dart';
 
 enum ConnectionStatus {
@@ -22,14 +23,14 @@ class HostClient {
     if (base == null) return ConnectionStatus.notConfigured;
 
     try {
-      final response = await _http
-          .get(
-            base.replace(path: '/v1/status'),
-            headers: {
-              if (settings.token.isNotEmpty) 'X-Buddy-Token': settings.token,
-            },
-          )
-          .timeout(_timeout);
+      final response = await getWithRetry(
+        _http,
+        base.replace(path: '/v1/status'),
+        headers: {
+          if (settings.token.isNotEmpty) 'X-Buddy-Token': settings.token,
+        },
+        timeout: _timeout,
+      );
       if (response.statusCode == 200) return ConnectionStatus.connected;
       if (response.statusCode == 401) return ConnectionStatus.unauthorized;
       return ConnectionStatus.unreachable;

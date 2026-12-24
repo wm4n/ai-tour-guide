@@ -528,7 +528,7 @@ class QaController extends Notifier<QaState> {
       );
       return;
     }
-    // 和輪詢失敗一樣算一次斷線（只念一次「連不上」，並退避重試）
+    // 和輪詢失敗一樣記一次失敗（退避重試，持續連不上才念「連不上」）
     ref.read(tourProvider.notifier).noteHostFailed();
     final code = error.statusCode;
     _fail(generation, code == null ? '$what：連不上主機' : '$what：主機回應 $code');

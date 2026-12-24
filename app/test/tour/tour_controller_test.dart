@@ -943,6 +943,31 @@ void main() {
   group('host unreachable', () {
     const retry = Duration(seconds: 70); // 比退避上限長，保證下一次一定會重試
 
+    test('a flaky signal never announces anything', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      for (var i = 0; i < 20; i++) {
+        h.api.pollError = i.isEven ? TourApiException('down') : null;
+        await h.tick(after: const Duration(seconds: 15));
+      }
+
+      expect(h.phrases.played, [FixedPhrase.startTour]);
+    });
+
+    test('speaks only after about a minute without the host', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.pollError = TourApiException('down');
+      final start = h.now;
+      await h.tick();
+      while (!h.phrases.played.contains(FixedPhrase.hostUnreachable)) {
+        await h.tick(after: const Duration(seconds: 5));
+        if (h.now.difference(start) > const Duration(minutes: 5)) break;
+      }
+
+      expect(h.now.difference(start), const Duration(seconds: 70));
+    });
+
     test('says the unreachable phrase once, however long the outage', () async {
       final h = await makeHarness();
       await h.tour.start();
@@ -982,6 +1007,7 @@ void main() {
       await h.settle();
       h.api.pollError = TourApiException('down');
       await h.tick(after: const Duration(minutes: 5));
+      await h.tick(after: retry);
       expect(h.phrases.played, contains(FixedPhrase.hostUnreachable));
       final spoken = h.phrases.played.length;
 
@@ -1035,21 +1061,24 @@ void main() {
       },
     );
 
-    test('a second outage is announced again', () async {
+    test('a second outage is announced again, ten minutes later', () async {
       final h = await makeHarness();
+      Iterable<FixedPhrase> spoken() =>
+          h.phrases.played.where((p) => p == FixedPhrase.hostUnreachable);
       await h.tour.start();
       h.api.pollError = TourApiException('down');
       await h.tick();
+      await h.tick(after: retry);
+      expect(spoken(), hasLength(1));
       h.api.pollError = null;
       await h.tick(after: retry);
       h.api.pollError = TourApiException('down');
-
       await h.tick(after: retry);
+      await h.tick(after: retry);
+      expect(spoken(), hasLength(1)); // 離上次還不到十分鐘
 
-      expect(
-        h.phrases.played.where((p) => p == FixedPhrase.hostUnreachable),
-        hasLength(2),
-      );
+      await h.tick(after: const Duration(minutes: 7));
+      expect(spoken(), hasLength(2));
     });
 
     test('waits for the narration in progress before speaking', () async {
@@ -1061,6 +1090,7 @@ void main() {
       expect(h.player.events, contains('play:景點A'));
 
       h.api.pollError = TourApiException('down');
+      await h.tick(after: retry);
       await h.tick(after: retry);
       expect(h.phrases.played, [FixedPhrase.startTour]);
 
@@ -1083,6 +1113,7 @@ void main() {
         await h.tick();
         h.api.pollError = TourApiException('down');
         await h.tick(after: retry);
+        await h.tick(after: retry);
         h.api.pollError = null;
         await h.tick(after: retry);
 
@@ -1101,6 +1132,7 @@ void main() {
       h.api.pollError = TourApiException('down');
 
       await h.tick();
+      await h.tick(after: retry);
       expect(h.phrases.played, [FixedPhrase.startTour]);
 
       h.tour.resume();
@@ -1138,8 +1170,8 @@ void main() {
 
       await h.tick();
       expect(h.player.played, isEmpty);
-      await h.tick(after: const Duration(seconds: 5)); // 退避中，只評估播放
-      expect(h.phrases.played, contains(FixedPhrase.hostUnreachable));
+      await h.tick(after: const Duration(seconds: 5)); // 退避中，不再下載
+      expect(h.api.downloads, ['A']);
 
       h.api.downloadError = null;
       await h.tick(after: retry);
@@ -1170,6 +1202,7 @@ void main() {
       await h.tick();
       h.api.pollError = TourApiException('down');
       await h.tick(after: retry);
+      await h.tick(after: retry);
 
       h.tour.resume();
       await h.settle();
@@ -1189,13 +1222,13 @@ void main() {
       h.api.pollError = null;
 
       await h.tour.start();
+      final polls = h.api.polls.length;
       h.api.pollError = TourApiException('down');
-      await h.tick(); // 沒有往返重試等待，應該立刻輪詢並再提示一次
+      await h.tick(after: retry); // 沒有上一趟留下的退避，立刻輪詢
 
-      expect(
-        h.phrases.played.where((p) => p == FixedPhrase.hostUnreachable),
-        hasLength(2),
-      );
+      expect(h.api.polls, hasLength(polls + 1));
+      // 上一趟的斷線不算進這一趟的一分鐘
+      expect(h.phrases.played, isNot(contains(FixedPhrase.hostUnreachable)));
     });
   });
 
@@ -1261,6 +1294,7 @@ void main() {
         h.api.pollError = TourApiException('down');
 
         await h.tick();
+        await h.tick(after: const Duration(seconds: 70));
         expect(h.phrases.played, [FixedPhrase.startTour]);
 
         h.tour.endQuestion();
@@ -1278,6 +1312,11 @@ void main() {
       h.tour.noteHostFailed();
       h.tour.noteHostFailed();
       await h.tick();
+      expect(h.phrases.played, [FixedPhrase.startTour]); // 單次失敗不算斷線
+      h.tour.noteHostFailed();
+      h.api.pollError = TourApiException('down');
+      await h.tick(after: const Duration(seconds: 70));
+      await h.tick(after: const Duration(seconds: 70));
 
       expect(
         h.phrases.played.where((p) => p == FixedPhrase.hostUnreachable),
@@ -1289,13 +1328,12 @@ void main() {
       final h = await makeHarness();
       await h.tour.start();
       h.tour.noteHostFailed();
-      await h.tick();
-      final spoken = h.phrases.played.length;
-
       h.tour.noteHostReached();
+      h.now = h.now.add(const Duration(seconds: 70));
+      h.tour.noteHostFailed(); // 重新起算
       await h.tick();
 
-      expect(h.phrases.played, hasLength(spoken));
+      expect(h.phrases.played, [FixedPhrase.startTour]);
     });
 
     test('exposes the latest position for questions', () async {

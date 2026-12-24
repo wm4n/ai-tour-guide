@@ -63,6 +63,35 @@ void main() {
     expect(await client.check(settings), ConnectionStatus.unreachable);
   });
 
+  test('one dropped connection does not show as unreachable', () async {
+    var requests = 0;
+    final client = HostClient(
+      MockClient((_) async {
+        if (++requests == 1) throw http.ClientException('reset');
+        return http.Response('{}', 200);
+      }),
+    );
+
+    expect(await client.check(settings), ConnectionStatus.connected);
+  });
+
+  test('the second attempt does not wait beyond the time limit', () async {
+    var requests = 0;
+    final client = HostClient(
+      MockClient((_) {
+        if (++requests == 1) throw http.ClientException('reset');
+        return Completer<http.Response>().future;
+      }),
+      timeout: const Duration(milliseconds: 500),
+    );
+
+    expect(
+      await client.check(settings).timeout(const Duration(seconds: 20)),
+      ConnectionStatus.unreachable,
+    );
+    expect(requests, 2);
+  });
+
   test('timeout → unreachable', () async {
     final client = HostClient(
       MockClient((_) => Completer<http.Response>().future),

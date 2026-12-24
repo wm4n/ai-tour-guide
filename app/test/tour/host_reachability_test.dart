@@ -11,13 +11,66 @@ void main() {
     expect(link.canTry(t0), isTrue);
   });
 
-  test('only the first failure of an outage is reported as a new outage', () {
+  test('only the first failure of an outage is reported as the start', () {
     final link = HostReachability();
 
     expect(link.recordFailure(t0), isTrue);
     expect(link.reachable, isFalse);
     expect(link.recordFailure(t0.add(const Duration(seconds: 10))), isFalse);
     expect(link.recordFailure(t0.add(const Duration(seconds: 30))), isFalse);
+  });
+
+  group('telling the user', () {
+    DateTime at(int seconds) => t0.add(Duration(seconds: seconds));
+
+    test('waits until the host has been gone for a minute', () {
+      final link = HostReachability()..recordFailure(at(0));
+      expect(link.shouldAnnounce(at(0)), isFalse);
+
+      link.recordFailure(at(59));
+      expect(link.shouldAnnounce(at(59)), isFalse);
+      // 時間到了、但還沒有再試過：可能早就連得上了
+      expect(link.shouldAnnounce(at(65)), isFalse);
+
+      link.recordFailure(at(70));
+      expect(link.shouldAnnounce(at(70)), isTrue);
+    });
+
+    test('happens once per outage', () {
+      final link = HostReachability()
+        ..recordFailure(at(0))
+        ..recordFailure(at(60))
+        ..announced(at(60))
+        ..recordFailure(at(3600));
+
+      expect(link.shouldAnnounce(at(3600)), isFalse);
+    });
+
+    test('a single success starts the minute over', () {
+      final link = HostReachability()
+        ..recordFailure(at(0))
+        ..recordFailure(at(50))
+        ..recordSuccess()
+        ..recordFailure(at(55))
+        ..recordFailure(at(100));
+
+      expect(link.shouldAnnounce(at(100)), isFalse);
+    });
+
+    test('a new outage waits until ten minutes after the last time', () {
+      final link = HostReachability()
+        ..recordFailure(at(0))
+        ..recordFailure(at(60))
+        ..announced(at(60))
+        ..recordSuccess()
+        ..recordFailure(at(120))
+        ..recordFailure(at(200));
+      expect(link.shouldAnnounce(at(200)), isFalse);
+
+      link.recordFailure(at(659));
+      expect(link.shouldAnnounce(at(659)), isFalse);
+      expect(link.shouldAnnounce(at(660)), isTrue);
+    });
   });
 
   test('retry delay doubles after each failure and stops at the cap', () {

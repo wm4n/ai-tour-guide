@@ -51,6 +51,14 @@ class QaHarness {
     await settle();
   }
 
+  /// 這次失敗之後主機一直連不上，久到該說一聲。
+  Future<void> staysUnreachable() async {
+    tourApi.pollError = TourApiException('down');
+    now = now.add(const Duration(seconds: 70));
+    await tour.tick();
+    await settle();
+  }
+
   /// 答案播放器把目前這一段播完，並讓下一段開始。
   Future<void> finishSegment() async {
     answerPlayer.finish();
@@ -640,8 +648,7 @@ void main() {
 
         expect(h.state.phase, QaPhase.idle);
         expect(h.state.error, contains('主機'));
-        await h.tour.tick();
-        await h.settle();
+        await h.staysUnreachable();
         expect(
           h.phrases.played.where((p) => p == FixedPhrase.hostUnreachable),
           hasLength(1),
@@ -656,7 +663,7 @@ void main() {
         h.qaApi.askError = TourApiException('no', statusCode: 503);
 
         await h.ask();
-        await h.tour.tick();
+        await h.staysUnreachable();
 
         expect(h.state.error, contains('503'));
         expect(h.phrases.played, contains(FixedPhrase.hostUnreachable));
@@ -671,15 +678,10 @@ void main() {
           h.qaApi.askError = TourApiException('no', statusCode: code);
 
           await h.ask();
-          await h.tour.tick();
+          // 主機有回應：旅程不當成斷線，位置照常回報
+          expect(h.log.of('host_link'), isEmpty, reason: '$code');
 
           expect(h.state.error, contains('$code'), reason: '$code');
-          // 主機有回應：不念「連不上」，旅程也不停位置回報
-          expect(
-            h.phrases.played,
-            isNot(contains(FixedPhrase.hostUnreachable)),
-            reason: '$code',
-          );
         }
       },
     );
@@ -715,10 +717,9 @@ void main() {
       h.qaApi.askError = TourApiException('gone', statusCode: 404);
 
       await h.ask();
-      await h.tour.tick();
 
       expect(h.state.error, isNotNull);
-      expect(h.phrases.played, isNot(contains(FixedPhrase.hostUnreachable)));
+      expect(h.log.of('host_link'), isEmpty);
     });
 
     test(
@@ -1101,7 +1102,7 @@ void main() {
         h.qaApi.askError = TourApiException('down');
 
         await shoot(h);
-        await h.tour.tick();
+        await h.staysUnreachable();
 
         expect(h.state.error, contains('主機'));
         expect(h.phrases.played, contains(FixedPhrase.hostUnreachable));

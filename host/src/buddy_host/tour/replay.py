@@ -74,6 +74,7 @@ class ReplayPreparer:
         narrations: Collection[PreparedNarration],
         *,
         on_ready: Callable[[PreparedNarration], None] | None = None,
+        **_: object,  # 重播不合成，沒有會失敗的
     ) -> list[PreparedNarration]:
         redone = [dataclasses.replace(item, voice=self.voice_key) for item in narrations]
         for item in redone:

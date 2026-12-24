@@ -83,6 +83,8 @@ cd ai-tour-guide/host
 uv run python -m buddy_host --replay-dir ~/.buddy-host/out/narrations   # 重播模式：不耗額度
 ```
 
+新機器上還沒有 `out/narrations`：主機照樣啟動，下面幾項都驗得了，只是 App 沒有介紹可以重播。
+
 另開一個終端機：
 
 ```bash

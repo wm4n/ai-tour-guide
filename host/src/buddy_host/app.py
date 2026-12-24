@@ -115,7 +115,7 @@ def create_app(
     usage_log_path: Path | None = None,
     reports_dir: Path | None = None,
     qa_latency_log_path: Path | None = None,
-    journey_path: Path | None = None,
+    journey: JourneyMemory | None = None,
     answerer_factory: AnswererFactory | None = None,
     photo_purge_interval_s: float = PHOTO_PURGE_INTERVAL_S,
     on_voice_change: Callable[[ReferenceVoice], None] | None = None,
@@ -126,7 +126,7 @@ def create_app(
     `on_voice_change`（讓合成器在下一個合成單位換）；沒給（重播模式）就只記下選擇。介紹的聲音
     （`preparer.voice_key`）由旅程跟著換。
     """
-    journey = JourneyMemory(journey_path)
+    journey = journey if journey is not None else JourneyMemory()
     quota = QuotaGate()  # 旅程準備與問答共用：任一邊撞到額度，兩邊一起停
     session = TourSession(preparer, journey=journey, quota=quota) if preparer is not None else None
     answerer = answerer_factory(quota, journey) if answerer_factory is not None else None

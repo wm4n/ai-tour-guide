@@ -87,7 +87,7 @@ scripts/setup-home-host.sh           # 一步一步做：Tailscale → FileVault
   代價是 Mac 被偷走時磁碟讀得到 `claude-token` 與參考聲音（token 可以撤銷重發）。建議把鎖定畫面設成螢幕關閉後立即要求密碼。
 - **電源**：`sudo pmset -a autorestart 1 sleep 0 disksleep 0 womp 1`（腳本會問你再執行，sudo 密碼自己輸入）；螢幕可以關。
 - **常駐服務**：`scripts/host-service.sh install` 產生 `~/Library/LaunchAgents/com.wm4n.buddy-host.plist`（只在本機，不入 repo），
-  以 `--live` 啟動，Claude 呼叫上限取 `config.toml` 的 `max_llm_calls`（沒寫是 40）。上限只算在單次啟動裡，重啟後重新計算。
+  以 `--live` 啟動，Claude 呼叫上限取 `config.toml` 的 `max_llm_calls`（沒寫是 40）。每一趟重新計算；接續同一趟（含主機重啟）不歸零。
   開機時 Tailscale 還沒拿到位址會綁不到，launchd 每 10 秒重試，拿到位址就起來。
 
 常駐之後：
@@ -159,7 +159,7 @@ done
 uv run python -m buddy_host --max-llm-calls 6
 ```
 
-- `--max-llm-calls N` 是硬上限，**寫稿和問答共用**，用完就停止準備；每次呼叫都消耗 Claude Pro 額度，所以第一次先用小一點的數字。
+- `--max-llm-calls N` 是每一趟的硬上限，**寫稿和問答共用**，用完就停止準備；每次呼叫都消耗 Claude Pro 額度，所以第一次先用小一點的數字。
 - [ ] 第一次跑真實模式前，先用最小請求各試一次（寫稿、一般問答、拍照），確認 `--tools` 旗標和照片的 `Read` 規則在真實 Claude 上可用（見 `host/README.md`「拍照提問」一節，這兩項尚未驗證）。
       這是會耗額度的真實呼叫，先決定次數再做。
 - [ ] 啟動後看 `~/.buddy-host/usage.jsonl` 有沒有記錄、`~/.buddy-host/out/reports/` 有沒有用量報告。

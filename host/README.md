@@ -9,7 +9,7 @@ uv run pytest
 uv run ruff check . && uv run ruff format --check .
 uv run python -m buddy_host  # 啟動服務（旅程與問答端點會回 503，沒有指定準備器）
 uv run python -m buddy_host --replay-dir DIR     # 重播既有介紹，不呼叫 Claude；問答回固定的假答案（提示音）
-uv run python -m buddy_host --max-llm-calls N    # 真實準備與問答；兩者共用 Claude 呼叫硬上限 N 次
+uv run python -m buddy_host --max-llm-calls N    # 真實準備與問答；兩者共用每一趟的 Claude 呼叫硬上限 N 次
 uv run python -m buddy_host --live                # 同上，上限取 config.toml 的 max_llm_calls（預設 40）；常駐服務用這個
 ```
 
@@ -21,7 +21,7 @@ uv run python -m buddy_host --live                # 同上，上限取 config.to
 | `claude-token` | `claude setup-token` 產生的 OAuth token（只用 Claude Pro 訂閱，不用 API key） |
 | `voice/<名稱>/` | 參考聲音 `ref_24k.wav` 與逐字稿 `ref_text.txt`（缺逐字稿會直接報錯）；選填的 `voice.toml` 是這個聲音的語速、停頓、App 上的名稱與描述（見下方「聲音設定」），**有 `voice.toml` 的才列在 App 上** |
 | `usage.jsonl` | 每次 Claude 呼叫的用量紀錄 |
-| `journey.json` | 旅程記憶：這趟去過哪裡、永久記錄講過的景點與稿子（是位置歷史，不入 repo；壞檔會改名留存） |
+| `journey.json` | 旅程記憶：這趟去過哪裡、用了幾次 Claude，以及永久記錄講過的景點與稿子（是位置歷史，不入 repo；壞檔會改名留存） |
 | `out/`、`cache/` | 合成產物、驗收紀錄、Overpass／Wikipedia 快取 |
 | `out/reports/` | 每趟一份用量報告 `tour-<開始時間>.json`（見下方「額度與用量報告」） |
 | `logs/host.log` | 主機日誌（見下方「日誌」） |
@@ -128,7 +128,10 @@ description = "女聲・溫暖"          # App 上的簡短描述
 | `GET /v1/tour/narrations?after=N` | 輪詢：`active`、`preparing`、`stopped_reason`（`quota`／`llm_budget`／`forbidden_model`）、序號大於 N 的介紹（含景點座標、秒數，以及 `unit_starts`：各個合成單位〔句〕開始播放的秒數，被問題打斷時 App 回到那一句的開頭；從 wav 裡單位之間的靜音偵測，快取命中的舊介紹也有，讀不出來時是空陣列） |
 | `GET /v1/tour/audio?id=…` | 下載一段介紹的 wav |
 
-**Claude 用量保護**：`--max-llm-calls N` 用 `BudgetedLlm` 包住 Claude 呼叫，次數用完就停止準備並回報 `llm_budget`。上限也可以寫在 `config.toml` 的 `max_llm_calls`（搭配 `--live`）；兩者都給時 `--max-llm-calls` 優先。上限只算在這次啟動裡，重啟後重新計算。
+**Claude 用量保護**：`--max-llm-calls N` 用 `BudgetedLlm` 包住 Claude 呼叫，次數用完就停止準備並回報 `llm_budget`。上限也可以寫在 `config.toml` 的 `max_llm_calls`（搭配 `--live`）；兩者都給時 `--max-llm-calls` 優先。
+上限**一趟一趟算**（次數存在 `journey.json` 的 `llm_calls`）：新的一趟重新計算；2 小時內接續同一趟不歸零，主機重啟後也延續。
+按「結束」之後、下次出發之前的問答另外算（同樣的上限），不佔下一趟的次數；用完了，出發就重新計算。
+呼叫失敗也算一次（可能已經消耗額度）。
 一次準備最多 `limit(2) × (1 + 重寫次數)` 次呼叫；整趟次數 ≈ 起點那次 ＋ 路線長度 ÷ 250 公尺 × 2。
 
 **額度與用量報告**（設計文件第 11 節）：

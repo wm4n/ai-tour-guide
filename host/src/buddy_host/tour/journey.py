@@ -2,6 +2,8 @@
 
 - 「講過」以 App 回報播完為準：主機準備好但被 App 丟掉的不算，使用者沒聽過就不該記。
 - 一趟從按「出發」到按「結束」；中途被關掉（沒按結束）的，隔不到 2 小時再出發就接續同一趟。
+- 這一趟呼叫過幾次 Claude 也記在這裡（`llm_calls`，上限見 `llm.budget`）：新的一趟與按「結束」時
+  歸零，接續同一趟不歸零。結束之後、下次出發之前的問答因此另外算，不佔下一趟的次數。
 - 檔案放在 `~/.buddy-host/`（是位置歷史，不入 repo）；寫入用暫存檔再 replace，壞檔改名留存。
   `path=None` 只存在記憶體裡（桌上重播模式不該寫進真實的永久記錄）。
 - 給 Claude 的摘要有上限：這趟最近幾個地方的名字，以及每個地方最近幾次講過的稿子（截斷）。
@@ -59,12 +61,22 @@ class JourneyMemory:
         self._told_chars = told_chars
         self._visited: dict[str, dict] = {}  # id → {"name": str, "told": [{"at", "script"}]}
         self._trip: Trip | None = None
+        self._llm_calls = 0
         self._saved_at = 0.0
         self._load()
 
     @property
     def trip_started_at(self) -> float | None:
         return self._trip.started_at if self._trip else None
+
+    @property
+    def llm_calls(self) -> int:
+        return self._llm_calls
+
+    def count_llm_call(self) -> None:
+        """立刻寫檔：主機剛好在這次呼叫中掛掉重啟，這次也要算進去。"""
+        self._llm_calls += 1
+        self._persist()
 
     def begin(self, now: float) -> BeginResult:
         trip = self._trip
@@ -74,6 +86,7 @@ class JourneyMemory:
             self._save(now)
             return BeginResult(resumed=True, abandoned=None)
         self._trip = Trip(started_at=now, last_activity_at=now)
+        self._llm_calls = 0
         self._save(now)
         return BeginResult(resumed=False, abandoned=open_trip)
 
@@ -86,6 +99,7 @@ class JourneyMemory:
     def finish(self, now: float) -> None:
         if self._trip:
             self._trip.ended = True
+            self._llm_calls = 0
             self._trip.last_activity_at = now
             self._save(now)
 
@@ -146,6 +160,7 @@ class JourneyMemory:
                 }
                 for place_id, place in data["visited"].items()
             }
+            self._llm_calls = int(data.get("llm_calls", 0))  # 舊檔案沒有這個欄位
             trip = data["trip"]
             self._trip = (
                 Trip(
@@ -160,7 +175,7 @@ class JourneyMemory:
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             kept = self._path.with_name(f"{self._path.name}.corrupt-{int(time.time())}")
             logger.exception("旅程記憶檔壞了，改名留存為 %s，從空的開始", kept)
-            self._visited, self._trip = {}, None
+            self._visited, self._trip, self._llm_calls = {}, None, 0
             try:
                 self._path.replace(kept)
             except OSError:
@@ -168,6 +183,9 @@ class JourneyMemory:
 
     def _save(self, now: float) -> None:
         self._saved_at = now
+        self._persist()
+
+    def _persist(self) -> None:
         if self._path is None:
             return
         try:
@@ -180,6 +198,7 @@ class JourneyMemory:
         assert self._path is not None
         data = {
             "visited": self._visited,
+            "llm_calls": self._llm_calls,
             "trip": None
             if self._trip is None
             else {

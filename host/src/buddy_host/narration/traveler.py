@@ -36,14 +36,19 @@ _CHILDREN = (
 )
 
 
+# 各時段到幾點為止
+_TIMES_OF_DAY = (
+    (5, "深夜"), (11, "早上"), (13, "中午"), (17, "下午"), (19, "傍晚"), (24, "晚上"),
+)  # fmt: skip
+
+
 def time_of_day(moment: datetime) -> str:
-    hour = moment.hour
-    if hour < 5:
-        return "深夜"
-    for limit, name in ((11, "早上"), (13, "中午"), (17, "下午"), (19, "傍晚"), (24, "晚上")):
-        if hour < limit:
-            return name
-    return "晚上"
+    return next(name for until, name in _TIMES_OF_DAY if moment.hour < until)
+
+
+def seconds_left_in_time_of_day(moment: datetime) -> float:
+    until = next(until for until, _ in _TIMES_OF_DAY if moment.hour < until)
+    return (until - moment.hour) * 3600.0 - moment.minute * 60 - moment.second
 
 
 @dataclass(frozen=True)

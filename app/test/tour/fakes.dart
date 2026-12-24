@@ -28,6 +28,9 @@ class FakeTourApi implements TourApi {
   final polls = <int>[];
   final downloads = <String>[];
   final played = <String>[];
+
+  /// 每次回報播完時說是多久以前。
+  final playedAgo = <Duration>[];
   Object? playedError;
   var polled = <NarrationPoll>[];
   Object? startError;
@@ -98,11 +101,12 @@ class FakeTourApi implements TourApi {
   }
 
   @override
-  Future<void> markPlayed(s, String id) async {
+  Future<void> markPlayed(s, String id, {Duration ago = Duration.zero}) async {
     calls.add('played');
     await playedGate?.future;
     if (playedError != null) throw playedError!;
     played.add(id);
+    playedAgo.add(ago);
   }
 
   @override

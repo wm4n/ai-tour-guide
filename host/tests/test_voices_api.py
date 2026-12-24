@@ -11,6 +11,7 @@ from buddy_host.config import HostConfig
 from buddy_host.narration.preparer import PreparedNarration
 from buddy_host.speech.phrases import PHRASES, voice_phrases_dir
 from buddy_host.speech.voice import read_current_voice
+from buddy_host.tour.journey import JourneyMemory
 
 TOKEN = {"X-Buddy-Token": "s3cret"}
 CONTRACT = Path(__file__).parents[2] / "contract"
@@ -18,9 +19,13 @@ F2_TOML = "speed = 1.2\ndisplay_name = '示範女聲'\ndescription = '女聲・�
 M1_TOML = "speed = 1.2\ndisplay_name = '示範男聲'\ndescription = '男聲・沉穩'\n"
 
 
-def make_client(home: Path, voice: str = "F2", on_voice_change=None, preparer=None) -> TestClient:
+def make_client(
+    home: Path, voice: str = "F2", on_voice_change=None, preparer=None, journey=None
+) -> TestClient:
     config = HostConfig(home=home, token="s3cret", voice=voice)
-    return TestClient(create_app(config, preparer, on_voice_change=on_voice_change))
+    return TestClient(
+        create_app(config, preparer, on_voice_change=on_voice_change, journey=journey)
+    )
 
 
 def add_voice(home: Path, name: str, settings: str = "") -> Path:
@@ -341,6 +346,26 @@ def test_what_the_app_already_played_is_told_before_the_rest_is_withdrawn(tmp_pa
         ("wiki:A", "F2@1.2"),
         ("wiki:B", "F2@1.2"),
     ]
+
+
+def test_what_was_heard_a_while_ago_keeps_its_time_when_told_with_a_switch(tmp_path):
+    add_usable_voice(tmp_path, "F2")
+    add_usable_voice(tmp_path, "M1")
+    wav = tmp_path / "a.wav"
+    wav.write_bytes(b"RIFF")
+    journey = JourneyMemory(None)
+    body = {
+        "name": "M1",
+        "played_ids": ["wiki:A", "wiki:B"],
+        "played_seconds_ago": {"wiki:A": 3600},
+    }
+    with make_client(tmp_path, preparer=TwoPlacesPreparer(wav), journey=journey) as client:
+        journey.begin(time.time() - 7000)  # 將近兩小時前就出發了
+        client.post("/v1/tour/start", json={"lat": 25.05, "lon": 121.51}, headers=TOKEN)
+        narrations_once(client, 2)
+        assert client.post("/v1/voice", json=body, headers=TOKEN).status_code == 200
+
+    assert [stop.name for stop in journey.just_told(time.time())] == ["B"]
 
 
 def test_played_ids_are_told_even_when_the_voice_stays_the_same(tmp_path):

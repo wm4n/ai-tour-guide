@@ -196,6 +196,7 @@ class VoiceController extends Notifier<VoiceState> {
           voice.name,
           playingId: report.playingId,
           playedIds: report.playedIds,
+          playedAgo: report.playedAgo,
         );
         return (chosen, report);
       });

@@ -166,7 +166,11 @@ class TourState {
 const Object _keep = Object();
 
 /// 換聲音時告訴主機的播放狀況，見 [TourController.playbackReport]。
-typedef PlaybackReport = ({String? playingId, List<String> playedIds});
+typedef PlaybackReport = ({
+  String? playingId,
+  List<String> playedIds,
+  Map<String, Duration> playedAgo,
+});
 
 final tourProvider = NotifierProvider<TourController, TourState>(
   TourController.new,
@@ -199,7 +203,7 @@ class TourController extends Notifier<TourState> {
   Future<TourSummary?>? _ending; // 正在把「結束」送給主機
   Future<void>? _starting; // 正在向主機出發
 
-  final _unreportedPlayed = <String>[]; // 播完了、還沒成功告訴主機的
+  final _unreportedPlayed = <String, DateTime>{}; // 播完了、還沒成功告訴主機的 → 播完的時間
   static const _maxUnreportedPlayed = 20;
   Future<void>? _reportingPlayed; // 正在回報播完的
   bool _polling = false; // 輪詢逾時比 tick 間隔長，不讓它們疊在一起
@@ -207,7 +211,7 @@ class TourController extends Notifier<TourState> {
   final _audio = <String, _Audio>{}; // 佇列裡每一段的音檔：抓好了才輪得到它播
   final _farFixes = <String, int>{}; // 佇列裡的介紹連續幾筆定位都太遠
   static const _farFixesToDrop = 3; // 一兩筆可能只是漂移
-  final _setAside = <NarrationInfo>[]; // 走遠了收起來的：走回來再抓一次音檔
+  final _setAside = <QueuedNarration>[]; // 走遠了收起來的：走回來再抓一次音檔
   final _seen = <String>{};
   int _questionHolds = 0; // 使用者正在發問、等答案或聽答案：不開始新的主動介紹
   // 使用者點了新聲音、還沒換好或失敗：不開始任何介紹（正在播的照常播完）。
@@ -253,7 +257,7 @@ class TourController extends Notifier<TourState> {
   DateTime get _now => ref.read(clockProvider)();
 
   /// 最近一次定位；問答要把它連同問題一起送給主機。還沒出發或還沒定位時是 null。
-  PositionFix? get position => _position;
+  PositionFix? get position => _position?.at(_now);
 
   /// 使用者開始發問：正在播的介紹先停下、記住位置，到 [endQuestion] 之前不開始新的主動介紹
   /// （也不念「連不上主機」），免得蓋過答案。答完從被打斷的那一句的開頭接著播。
@@ -299,14 +303,15 @@ class TourController extends Notifier<TourState> {
           playing == null || playing.finished || identical(playing, interrupted)
           ? null
           : playing.item.info.id,
-      playedIds: [..._unreportedPlayed, ?interrupted?.item.info.id],
+      playedIds: [..._unreportedPlayed.keys, ?interrupted?.item.info.id],
+      playedAgo: _unreportedPlayed.map((id, at) => MapEntry(id, _since(at))),
     );
   }
 
   /// 使用者換了聲音、主機已經換成這個聲音（聲音鍵）：旅程中提示「這段播完就換，下一段準備中…」。
   /// [reported] 是隨換聲音的請求送出、主機已記成講過的（[playbackReport] 的 playedIds）。
   void useVoice(String key, {List<String> reported = const []}) {
-    _unreportedPlayed.removeWhere(reported.contains);
+    _unreportedPlayed.removeWhere((id, _) => reported.contains(id));
     _saveTrip();
     if (key == _voiceKey) return;
     _switchTo(key, reported: reported);
@@ -324,9 +329,9 @@ class TourController extends Notifier<TourState> {
       _drop(item, 'voice_changed');
       _seen.remove(item.info.id);
     }
-    _setAside.removeWhere((info) {
-      if (_inCurrentVoice(info)) return false;
-      _seen.remove(info.id);
+    _setAside.removeWhere((item) {
+      if (_inCurrentVoice(item.info)) return false;
+      _seen.remove(item.info.id);
       return true;
     });
   }
@@ -447,7 +452,7 @@ class TourController extends Notifier<TourState> {
     _startPending = true;
     _speaker = trip.speaker;
     _unreportedPlayed.addAll(trip.heard);
-    _seen.addAll(trip.heard); // 主機不知道講過了，可能又準備一次
+    _seen.addAll(trip.heard.keys); // 主機不知道講過了，可能又準備一次
     _log.add('trip_resumed', {
       'away_s': away.inSeconds,
       'paused': trip.paused,
@@ -512,6 +517,7 @@ class TourController extends Notifier<TourState> {
 
   /// 向主機出發。上一趟的「結束」還沒送達就先補送，不然主機會把這趟當成接續、次數也不重算。
   Future<void> _startOnHost(PositionFix fix) async {
+    final session = _session;
     if (_pendingEndAge() != null) {
       try {
         await _sendEnd();
@@ -520,11 +526,15 @@ class TourController extends Notifier<TourState> {
         if (error.statusCode == null) rethrow;
         debugPrint('主機不收上一趟的結束：$error');
       }
+      if (session != _session) return; // 等的時候按了結束：這一趟不必開始了
     }
-    final session = _session;
     final starting = _starting = ref
         .read(tourApiProvider)
-        .start(ref.read(settingsProvider), fix, ref.read(travelerProvider));
+        .start(
+          ref.read(settingsProvider),
+          fix.at(_now),
+          ref.read(travelerProvider),
+        );
     try {
       await starting;
     } finally {
@@ -703,6 +713,7 @@ class TourController extends Notifier<TourState> {
         if (info.seq > _cursor) _cursor = info.seq;
         // 換聲音之前做好的：主機會用新聲音重做（同一個 id、新的 seq）
         if (!_inCurrentVoice(info)) continue;
+        if (_replace(info)) continue;
         if (_seen.add(info.id)) {
           _log.add('narration_ready', {
             'id': info.id,
@@ -710,7 +721,7 @@ class TourController extends Notifier<TourState> {
             'lat': info.lat,
             'lon': info.lon,
           });
-          _enqueue(info);
+          _enqueue(QueuedNarration(info, _now));
         }
       }
     } on TourApiException catch (error) {
@@ -744,8 +755,9 @@ class TourController extends Notifier<TourState> {
 
   void _reportNow(PositionFix fix) {
     if (_startPending) return; // 主機還不知道這一趟：出發時會帶上位置
-    _lastReportAt = fix.time;
-    unawaited(_report(fix));
+    final now = _now;
+    _lastReportAt = now;
+    unawaited(_report(fix.at(now)));
   }
 
   Future<void> _restartOnHost(int session) async {
@@ -843,19 +855,48 @@ class TourController extends Notifier<TourState> {
       } else if ((_farFixes[id] = (_farFixes[id] ?? 0) + 1) >=
           _farFixesToDrop) {
         _drop(item, 'too_far');
-        _setAside.add(item.info);
+        _setAside.add(item);
       }
     }
-    for (final info in _setAside.where((i) => policy.isBack(i, fix)).toList()) {
-      _setAside.remove(info);
-      _log.add('narration_back', {'id': info.id});
-      _enqueue(info);
+    final back = _setAside.where((i) => policy.isBack(i.info, fix)).toList();
+    for (final item in back) {
+      _setAside.remove(item);
+      _log.add('narration_back', {'id': item.info.id});
+      _enqueue(item);
     }
   }
 
-  void _enqueue(NarrationInfo info) {
-    _queue.add(QueuedNarration(info, _now));
-    _audio[info.id] = _Audio();
+  /// 主機又送來手上（佇列裡或收起來的）那一段：換成新的，不管舊的過期了沒。
+  /// 舊的還沒過期、音檔也一樣（主機重啟後重新發布）就沿用，不再抓一次。
+  /// 正在播或播過的不在這裡，照樣不收。
+  bool _replace(NarrationInfo info) {
+    for (final items in [_queue, _setAside]) {
+      final index = items.indexWhere((item) => item.info.id == info.id);
+      if (index < 0) continue;
+      final old = items[index];
+      final sameAudio = !old.isStale(_now) && old.info.hasSameAudio(info);
+      items[index] = QueuedNarration(info, _now);
+      if (identical(items, _queue) && !sameAudio) _audio[info.id] = _Audio();
+      _log.add('narration_replaced', {'id': info.id, 'same_audio': sameAudio});
+      return true;
+    }
+    return false;
+  }
+
+  void _enqueue(QueuedNarration item) {
+    _queue.add(item);
+    _audio[item.info.id] = _Audio();
+  }
+
+  /// 稿子過期的丟掉（收起來的也算），也不再算「看過」：主機會為還在附近的重寫一份，id 相同。
+  void _dropStale() {
+    final now = _now;
+    final stale = [..._queue, ..._setAside].where((i) => i.isStale(now));
+    for (final item in stale.toList()) {
+      _drop(item, 'too_old');
+      _setAside.remove(item);
+      _seen.remove(item.info.id);
+    }
   }
 
   /// 定位夠可信才採用；不採用的只進診斷紀錄，回傳 null。
@@ -917,8 +958,9 @@ class TourController extends Notifier<TourState> {
       unawaited(_say(FixedPhrase.hostUnreachable));
       return;
     }
+    _dropStale();
     final policy = ref.read(playbackPolicyProvider);
-    final decision = policy.decide(
+    final next = policy.decide(
       now: _now,
       position: _position,
       queue: List.of(_queue),
@@ -927,10 +969,6 @@ class TourController extends Notifier<TourState> {
       busy: _busy,
       ready: (item) => _audio[item.info.id]?.bytes != null,
     );
-    for (final stale in decision.drop) {
-      _drop(stale, 'too_old');
-    }
-    final next = decision.play;
     if (next != null) {
       _queue.remove(next);
       final audio = _audio.remove(next.info.id)!;
@@ -1056,12 +1094,18 @@ class TourController extends Notifier<TourState> {
 
   /// 告訴主機這段講過了；主機一直不收就只留最近的，不無限累積。
   void _notePlayed(String id, int session) {
-    _unreportedPlayed.add(id);
+    _unreportedPlayed[id] = _now;
     if (_unreportedPlayed.length > _maxUnreportedPlayed) {
-      _unreportedPlayed.removeAt(0);
+      _unreportedPlayed.remove(_unreportedPlayed.keys.first);
     }
     _saveTrip();
     unawaited(_reportPlayed(session));
+  }
+
+  /// 手機時鐘可能往回調：主機不收負的，會連後面的回報一起卡住。
+  Duration _since(DateTime at) {
+    final elapsed = _now.difference(at);
+    return elapsed.isNegative ? Duration.zero : elapsed;
   }
 
   /// 一次一個、照順序送；送不出去就留著，下次輪詢連上時再送。不算斷線（輪詢才是心跳）。
@@ -1078,10 +1122,10 @@ class TourController extends Notifier<TourState> {
   Future<void> _postPlayed(int session) async {
     try {
       while (_unreportedPlayed.isNotEmpty && session == _session) {
-        final id = _unreportedPlayed.first;
+        final MapEntry(key: id, value: at) = _unreportedPlayed.entries.first;
         await ref
             .read(tourApiProvider)
-            .markPlayed(ref.read(settingsProvider), id);
+            .markPlayed(ref.read(settingsProvider), id, ago: _since(at));
         if (session != _session) return;
         _unreportedPlayed.remove(id);
         _saveTrip();

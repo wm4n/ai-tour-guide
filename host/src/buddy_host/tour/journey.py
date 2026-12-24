@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 RESUME_WINDOW_S = 2 * 3600.0
 ACTIVITY_SAVE_INTERVAL_S = 60.0  # 位置回報很頻繁，最後活動時間不必每次都寫檔
+JUST_TOLD_WINDOW_S = 30 * 60.0  # 講完不到這麼久，新的稿子才可以說「剛剛的某某」
 KEPT_TELLINGS = 5  # 檔案裡每個地方最多留幾次講過的稿子
 
 
@@ -115,16 +116,18 @@ class JourneyMemory:
             self._trip.last_activity_at = now
             self._save(now)
 
-    def record_told(self, now: float, candidate_id: str, name: str, script: str) -> None:
+    def record_told(self, at: float, candidate_id: str, name: str, script: str) -> None:
+        """`at`：播完的時間。斷線時播完的可能過很久才送到，所以可以比最後活動還早。"""
         trip = self._trip
         if trip is None or trip.ended or candidate_id in self.stop_ids():
             return
-        trip.stops.append(Stop(candidate_id, name, now))
-        trip.last_activity_at = now
+        at = max(at, trip.started_at)
+        trip.stops.append(Stop(candidate_id, name, at))
+        trip.last_activity_at = max(trip.last_activity_at, at)
         place = self._visited.setdefault(candidate_id, {"name": name, "told": []})
         place["name"] = name
-        place["told"] = [*place["told"], {"at": now, "script": script}][-KEPT_TELLINGS:]
-        self._save(now)
+        place["told"] = [*place["told"], {"at": at, "script": script}][-KEPT_TELLINGS:]
+        self._save(trip.last_activity_at)
 
     def stop_ids(self) -> set[str]:
         return {stop.id for stop in self._trip.stops} if self._trip else set()
@@ -133,6 +136,12 @@ class JourneyMemory:
         """這趟最近講過的地方（舊的在前）。"""
         stops = self._trip.stops if self._trip else []
         return tuple(stop.name for stop in stops[-self._max_recent :])
+
+    def just_told(self, now: float) -> tuple[Stop, ...]:
+        """同上，但只算剛講完不久的：給寫稿用，停下來吃頓飯之後就沒有什麼是「剛剛」的了。"""
+        stops = self._trip.stops if self._trip else []
+        recent = [stop for stop in stops if now - stop.at <= JUST_TOLD_WINDOW_S]
+        return tuple(recent[-self._max_recent :])
 
     def last_told(self) -> tuple[str, str] | None:
         """這趟最近一段播完的介紹（地方名、截斷的稿子）。「再多說一點」要接著它講。"""

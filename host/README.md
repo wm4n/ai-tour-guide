@@ -123,9 +123,9 @@ description = "女聲・溫暖"          # App 上的簡短描述
 |---|---|
 | `POST /v1/tour/start` | 出發。帶 `lat`、`lon`、`heading_deg`、`mode`（walking／driving）、`companions`（solo／couple／family／friends）、`with_children`、`local_time`（帶時區的 ISO）；立刻準備起點周邊；回應 `resumed`：距離上次活動不到 2 小時且上一趟沒按結束，就接續同一趟 |
 | `POST /v1/tour/location` | 位置與旅人狀態回報（同上欄位）；還沒出發回 409 |
-| `POST /v1/tour/played` | App 回報一段介紹**播完**了（`{"id": …}`），主機才記成「講過」；不認得的 id 直接忽略（回 200） |
+| `POST /v1/tour/played` | App 回報一段介紹**播完**了（`{"id": …, "seconds_ago": …}`，`seconds_ago` 是多久以前播完的，沒給當作剛剛），主機才記成「講過」；不認得的 id 直接忽略（回 200） |
 | `POST /v1/tour/end` | 結束；回傳 `summary`（本趟用量摘要，沒有進行中的旅程時是 `null`；主機剛重啟、App 還沒重新出發就按結束，也會替上一趟收尾），並寫出用量報告 |
-| `GET /v1/tour/narrations?after=N` | 輪詢：`active`、`preparing`、`stopped_reason`（`quota`／`llm_budget`／`forbidden_model`／`llm_error`）、序號大於 N 的介紹（含景點座標、秒數，以及 `unit_starts`：各個合成單位〔句〕開始播放的秒數，被問題打斷時 App 回到那一句的開頭；從 wav 裡單位之間的靜音偵測，快取命中的舊介紹也有，讀不出來時是空陣列） |
+| `GET /v1/tour/narrations?after=N` | 輪詢：`active`、`preparing`、`stopped_reason`（`quota`／`llm_budget`／`forbidden_model`／`llm_error`）、序號大於 N 的介紹（含景點座標、秒數，以及 `unit_starts`：各個合成單位〔句〕開始播放的秒數，被問題打斷時 App 回到那一句的開頭；從 wav 裡單位之間的靜音偵測，快取命中的舊介紹也有，讀不出來時是空陣列；`fresh_seconds`：稿子還有幾秒會開始說錯，`null`＝不會過期） |
 | `GET /v1/tour/audio?id=…` | 下載一段介紹的 wav |
 
 **Claude 用量保護**：`--max-llm-calls N` 用 `BudgetedLlm` 包住 Claude 呼叫，次數用完就停止準備並回報 `llm_budget`。上限也可以寫在 `config.toml` 的 `max_llm_calls`（搭配 `--live`）；兩者都給時 `--max-llm-calls` 優先。
@@ -183,8 +183,9 @@ description = "女聲・溫暖"          # App 上的簡短描述
 **旅程記憶**（`buddy_host.tour.journey`，設計文件第 7 節）：
 - 「講過」以 App 回報播完為準；主機準備好但 App 丟掉的不算。App 送不出去的回報會留著，下次輪詢連上時補送。
 - 一趟從出發到按結束；沒按結束（App 被關掉）而隔不到 2 小時再出發就接續同一趟，接續時用量報告涵蓋整趟；超過 2 小時的舊趟會先替它寫完用量報告再開新的一趟。
-- 每次寫稿都帶：這趟最近 5 個講過的地方名（`recent_topics`），以及這個地方以前最近 2 次講過的稿子、各截 300 字（`told_before`）。經過以前講過的地方，個性檔要求換個角度講。
+- 每次寫稿都帶：這趟最近 5 個講過的地方名（`recent_topics`，只算講完不到 30 分鐘的，稿子才不會把很久以前的說成「剛剛」），以及這個地方以前最近 2 次講過的稿子、各截 300 字（`told_before`）。經過以前講過的地方，個性檔要求換個角度講。
 - **快取**：稿子的指紋包含 `recent_topics`（稿子可能寫「剛剛的 A」），所以同一條路線重跑不再保證命中舊稿；起點那一段（還沒講過任何地方）仍可命中。
+- **稿子過期**（`buddy_host.narration.freshness`）：在附近停很久才走到時，稿子可能說錯。提到「剛剛」一類的，到最早那個剛講過的地方講完 45 分鐘為止；提到時段的，到那個時段結束（至少 30 分鐘）；都沒提到的不過期。過期一分鐘後撤下；沒有新的一帶要準備時，把 500 公尺內過期的重寫，一次最多 2 段、近的先，不順便挑別的景點；一趟合計最多 12 段，失敗的也算。排隊、額度與失敗退避都和一般準備共用。走遠的等走回來再照一般規則準備，額度或次數用完時不重寫。站著不動時當地時間照經過的時間往後推。
 - `--replay-dir` 模式不寫 `journey.json`（桌上測試不該污染真實的永久記錄）。
 
 **拍照提問**（`qa/photos.py`，設計文件第 8 節第 7 點）：

@@ -50,6 +50,8 @@ def _require_token(config: HostConfig) -> Callable[..., None]:
 
 class PlayedBody(BaseModel):
     id: str
+    # 多久以前播完的：斷線時播完的會晚很久才送到。相對時間，手機和主機的時鐘可能不同；舊 App 沒給
+    seconds_ago: float = Field(default=0, ge=0)
 
 
 class FixBody(BaseModel):
@@ -96,6 +98,8 @@ class VoiceBody(BaseModel):
     playing_id: str | None = None  # App 正在播、會播完的介紹：不撤下重做
     # App 還沒送達的播完回報，加上被問題打斷、不再接續的那段：都算講過，不用新聲音重講
     played_ids: list[str] = Field(default_factory=list, max_length=100)
+    # 上面各段是多久以前播完的（id → 秒）；沒列到的就是剛剛
+    played_seconds_ago: dict[str, Annotated[float, Field(ge=0)]] = Field(default_factory=dict)
 
 
 AnswererFactory = Callable[[QuotaGate, JourneyMemory], QaService]
@@ -217,7 +221,10 @@ def create_app(
                 raise HTTPException(status_code=409, detail=detail) from None
         if session is not None:
             for narration_id in body.played_ids:
-                session.mark_played(narration_id)  # 不認得的直接忽略，同 /v1/tour/played
+                # 不認得的直接忽略，同 /v1/tour/played
+                session.mark_played(
+                    narration_id, seconds_ago=body.played_seconds_ago.get(narration_id, 0)
+                )
         if voice is None:
             return {"current": current_voice}
         save_current_voice(config.home, voice.name)
@@ -248,7 +255,8 @@ def create_app(
 
     @app.post("/v1/tour/played", dependencies=[authed])
     async def tour_played(body: PlayedBody) -> dict[str, str]:
-        tour().mark_played(body.id)  # 不認得的（重啟、重新出發之前的）直接忽略，App 才不會一直重送
+        # 不認得的（重啟、重新出發之前的）直接忽略，App 才不會一直重送
+        tour().mark_played(body.id, seconds_ago=body.seconds_ago)
         return {"status": "ok"}
 
     @app.post("/v1/tour/end", dependencies=[authed])
@@ -270,7 +278,7 @@ def create_app(
             "preparing": current.preparing,
             "stopped_reason": current.stopped_reason,
             "voice": current.voice_key,  # 目前的聲音：App 只收這個聲音的介紹，也藉此跟上主機
-            "narrations": [asdict(event) for event in current.narrations_after(after)],
+            "narrations": [current.describe(event) for event in current.narrations_after(after)],
         }
 
     @app.get("/v1/tour/audio", dependencies=[authed])

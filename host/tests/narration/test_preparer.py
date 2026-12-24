@@ -2,12 +2,14 @@ import asyncio
 import json
 import shutil
 import wave
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from buddy_host.llm.models import LlmResult
+from buddy_host.llm.quota import QuotaGate
 from buddy_host.narration.preparer import AreaPreparer, ScriptsFailedError, VoicesFailedError
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.places.models import Candidate, Location
@@ -982,6 +984,39 @@ async def test_an_unvoiced_script_is_rewritten_when_it_no_longer_fits(tmp_path, 
     assert len(parts["llm"].requests) == 2
 
 
+async def test_an_unvoiced_script_about_just_now_is_rewritten_once_that_is_long_ago(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)], speech=FlakySpeech(failures=2))
+    parts["llm"].text = "跟剛剛的甲不一樣"
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, recent_topics=("甲",))
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, recent_topics=("甲", "乙"))  # 甲還是剛剛的
+    assert len(parts["llm"].requests) == 1
+
+    await preparer.prepare(HERE, recent_topics=("乙",))
+
+    assert len(parts["llm"].requests) == 2
+
+
+async def test_an_unvoiced_script_that_mentions_no_other_place_stays_usable(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)], speech=FlakySpeech(failures=1))
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, recent_topics=("甲",))
+
+    await preparer.prepare(HERE, recent_topics=())  # 停很久，甲不算剛講過了
+
+    assert len(parts["llm"].requests) == 1
+
+
+async def test_only_the_asked_for_place_is_prepared(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100), osm("B", 150), osm("C", 200)])
+
+    made = await preparer.prepare(HERE, only_ids={"osm:node:C"})
+
+    assert [item.candidate_id for item in made] == ["osm:node:C"]
+    assert len(parts["llm"].requests) == 1
+
+
 @pytest.mark.parametrize("broken", ["speech", "disk"])
 async def test_an_hour_of_broken_audio_while_standing_still_costs_no_extra_claude_calls(
     tmp_path, monkeypatch, broken
@@ -1099,3 +1134,143 @@ async def test_audio_of_a_lost_script_is_not_mixed_with_a_new_one(tmp_path):
     await preparer.prepare(HERE)
 
     assert not made.wav_path.exists()  # 切回 F2 時不會播出舊稿的聲音
+
+
+# --- 接上真的旅程：在附近停很久（issue #66） ---
+
+
+class TimelyLlm(FakeLlm):
+    """照提示裡的時段寫，像真的一樣把它說出來；`broken` 裡的地方寫稿失敗。"""
+
+    broken: frozenset[str] = frozenset()
+
+    async def run(self, request, on_text=None):
+        self.requests.append(request)
+        if any(f"「{name}」" in request.prompt for name in self.broken):
+            raise RuntimeError("寫稿失敗")
+        part = next(p for p in ("下午", "傍晚", "晚上") if f"現在是{p}" in request.prompt)
+        return LlmResult(f"這個{part}很適合來走走", "claude-sonnet-5-5", {}, {}, {}, 10)
+
+
+class LongStop:
+    """15:00 出發，之後坐著不動，只有輪詢。"""
+
+    def __init__(self, tmp_path, places):
+        self.now = 1_000_000.0
+        self.quota = QuotaGate(wall_clock=lambda: self.now)
+        self.preparer, self.parts = make(tmp_path, places, llm=TimelyLlm())
+        self.llm = self.parts["llm"]
+        self.session = self.new_session()
+
+    def new_session(self) -> TourSession:
+        return TourSession(
+            self.preparer,
+            monotonic=lambda: self.now,
+            wall_clock=lambda: self.now,
+            quota=self.quota,
+        )
+
+    def fix(self, clock: str) -> TourFix:
+        at = datetime.fromisoformat(f"2026-10-20T{clock}:00").replace(
+            tzinfo=timezone(timedelta(hours=8))
+        )
+        return TourFix(HERE, TravelerContext(local_time=at))
+
+    async def sit(self, minutes: float) -> None:
+        for _ in range(int(minutes * 12)):
+            self.now += 5
+            self.session.prepare_if_needed()
+            await self.session.wait_idle()
+
+    def on_offer(self) -> set[str]:
+        """App 現在拿得到的稿子。"""
+        return {
+            json.loads(path.read_text("utf-8"))["script"]
+            for path in self.preparer._out_dir.glob("*.meta.json")
+            if any(_same(e.id, path) for e in self.session.narrations_after(0))
+        }
+
+
+def _same(candidate_id: str, meta: Path) -> bool:
+    return json.loads(meta.read_text("utf-8"))["candidate_id"] == candidate_id
+
+
+async def test_after_the_quota_comes_back_an_afternoon_script_is_not_offered_in_the_evening(
+    tmp_path,
+):
+    stop = LongStop(tmp_path, [osm("A", 100)])
+    stop.session.start(stop.fix("15:00"))
+    await stop.sit(110)
+    assert stop.on_offer() == {"這個下午很適合來走走"}
+
+    stop.quota.trip(stop.now + 1800)  # 16:50 額度用完，17:20 恢復
+    await stop.sit(15)
+    assert stop.on_offer() == set()  # 17:05：過期撤下，現在也寫不了
+    await stop.sit(30)
+
+    assert stop.on_offer() == {"這個傍晚很適合來走走"}
+    assert len(stop.llm.requests) == 2
+
+
+async def test_after_a_failed_preparation_neither(tmp_path):
+    stop = LongStop(tmp_path, [osm("A", 100), osm("B", 150)])
+    stop.session.start(stop.fix("15:00"))
+    await stop.sit(110)
+    stop.llm.broken = frozenset("AB")
+    await stop.sit(20)  # 17:10
+    assert stop.on_offer() == set()
+    stop.llm.broken = frozenset()
+    await stop.sit(20)
+
+    assert stop.on_offer() == {"這個傍晚很適合來走走"}
+
+
+async def test_after_an_outage_neither(tmp_path):
+    """坐著時斷線，沒有輪詢；恢復時補報同一個位置，時間是現在的。"""
+    stop = LongStop(tmp_path, [osm("A", 100)])
+    stop.session.start(stop.fix("15:00"))
+    await stop.session.wait_idle()
+    stop.now += 2.5 * 3600
+    stop.session.report(stop.fix("17:30"))
+    await stop.session.wait_idle()
+
+    assert stop.on_offer() == {"這個傍晚很適合來走走"}
+
+
+async def test_setting_off_again_from_the_same_seat_neither(tmp_path):
+    """App 或主機重啟：同一個位置重新出發，時間是現在的。"""
+    stop = LongStop(tmp_path, [osm("A", 100)])
+    stop.session.start(stop.fix("15:00"))
+    await stop.sit(150)
+    stop.session = stop.new_session()
+    stop.session.start(stop.fix("17:30"))
+    await stop.session.wait_idle()
+
+    assert stop.on_offer() == {"這個傍晚很適合來走走"}
+
+
+async def test_one_of_two_rewrites_failing_is_tried_again_with_growing_pauses(tmp_path):
+    stop = LongStop(tmp_path, [osm("A", 100), osm("B", 150)])
+    stop.session.start(stop.fix("15:00"))
+    await stop.sit(110)
+    stop.llm.requests.clear()
+    stop.llm.broken = frozenset("B")
+
+    await stop.sit(50)  # 到 17:40：過期後約 40 分鐘
+    tries = [r for r in stop.llm.requests if "「B」" in r.prompt]
+    assert len(stop.llm.requests) - len(tries) == 1  # A 只重寫一次
+    assert 5 <= len(tries) <= 13  # 有再試，但愈隔愈久
+    stop.llm.broken = frozenset()
+    await stop.sit(9)
+
+    assert len(stop.session.narrations_after(0)) == 2
+
+
+async def test_an_afternoon_near_timeless_places_costs_nothing_extra(tmp_path):
+    stop = LongStop(tmp_path, [osm(name, 100 + i * 20) for i, name in enumerate("ABCDEF")])
+    stop.preparer._llm = FakeLlm("兩百年的廟")
+    stop.session.start(stop.fix("15:00"))
+
+    await stop.sit(300)  # 跨過傍晚到晚上
+
+    assert len(stop.preparer._llm.requests) == 2

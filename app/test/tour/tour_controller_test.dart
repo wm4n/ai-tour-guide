@@ -20,15 +20,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'fakes.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-NarrationInfo info(String id, {int seq = 1, double lat = placeLat}) =>
-    NarrationInfo(
-      seq: seq,
-      id: id,
-      name: '景點$id',
-      lat: lat,
-      lon: placeLon,
-      audioSeconds: 30,
-    );
+NarrationInfo info(
+  String id, {
+  int seq = 1,
+  double lat = placeLat,
+  Duration? freshFor,
+}) => NarrationInfo(
+  seq: seq,
+  id: id,
+  name: '景點$id',
+  lat: lat,
+  lon: placeLon,
+  audioSeconds: 30,
+  freshFor: freshFor,
+);
 
 class Harness {
   Harness(this.api);
@@ -428,7 +433,7 @@ void main() {
         'reason': 'too_far',
       });
 
-      api.queue([info('old', seq: 2)]);
+      api.queue([info('old', seq: 2, freshFor: const Duration(minutes: 30))]);
       await h.tick();
       await h.tick(after: const Duration(minutes: 31));
       expect(h.log.of('narration_dropped').last, {
@@ -914,7 +919,7 @@ void main() {
       () async {
         final h = await makeHarness();
         await h.tour.start();
-        h.api.queue([info('A')]);
+        h.api.queue([info('A', freshFor: const Duration(minutes: 30))]);
         await h.tick(); // 人在很遠的地方，不會播
 
         await h.tick(after: const Duration(hours: 1)); // 放太久被丟掉
@@ -1260,7 +1265,7 @@ void main() {
       await h.moveTo(RawFix(nearFix().lat, placeLon, accuracy: 600));
 
       expect(h.api.reported, hasLength(reported));
-      expect(h.tour.position, same(before));
+      expect(h.tour.position?.lat, before?.lat);
       expect(h.log.of('location').last, containsPair('rejected', 'inaccurate'));
     });
 
@@ -2000,6 +2005,22 @@ void main() {
       expect(h.api.calls, ['start']);
     });
 
+    test('ending while it is being sent: the next tour is not begun', () async {
+      final h = await endedOffline();
+      h.location.first = RawFix(farFix().lat, placeLon, accuracy: 1400);
+      await h.tour.start(); // 等有位置才告訴主機
+      await h.moveTo(farFix());
+      final gate = h.api.endGate = Completer<void>();
+      final ticked = h.tour.tick(); // 先補送上一趟的結束
+      await h.settle();
+      expect(h.api.calls, ['end']);
+      final ended = h.tour.end();
+      gate.complete();
+      await Future.wait([ticked, ended]);
+
+      expect(h.api.calls, isNot(contains('start')));
+    });
+
     test('after two hours the host closes that tour by itself', () async {
       final h = await endedOffline();
       h.now = h.now.add(const Duration(hours: 2));
@@ -2007,6 +2028,267 @@ void main() {
       await h.tour.start();
 
       expect(h.api.calls, ['start']);
+    });
+  });
+
+  group('a long stop near a place', () {
+    const half = Duration(minutes: 30);
+
+    test('an hour of lunch later it still plays', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(farFix(200));
+      h.api.queue([info('A')]);
+      await h.tick();
+      await h.tick(after: const Duration(hours: 1));
+      await h.moveTo(nearFix());
+
+      expect(h.player.played, ['A']);
+      expect(h.api.downloads, ['A']);
+    });
+
+    test('what would no longer be true is replaced by a new script', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(farFix(200));
+      h.api.queue([info('A', freshFor: half)]);
+      await h.tick();
+      await h.tick(after: half);
+      expect(h.log.of('narration_dropped').single, {
+        'id': 'A',
+        'reason': 'too_old',
+      });
+      await h.moveTo(nearFix());
+      expect(h.player.played, isEmpty); // 寧可安靜也不說錯
+
+      h.api.queue([info('A', seq: 2)]);
+      await h.tick();
+      expect(h.player.played, ['A']);
+    });
+
+    test('also when the new one comes while a question is asked', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      h.tour.beginQuestion(); // 這段期間不重新評估
+      h.api.queue([info('A', freshFor: half)]);
+      await h.tick();
+      h.api.queue([info('A', seq: 2)]);
+      await h.tick(after: half);
+      h.tour.endQuestion();
+      await h.settle();
+
+      expect(h.player.played, ['A']);
+      expect(h.api.downloads, ['A', 'A']);
+    });
+
+    test('put away and taken out again, it is as old as it was', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A', freshFor: half)]);
+      await h.tick();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      await h.tick(after: half);
+      await h.moveTo(nearFix());
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      h.api.queue([info('A', seq: 2)]);
+      await h.tick();
+      expect(h.player.played, ['A']);
+    });
+
+    test('a new script also replaces one that was put away', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A', freshFor: half)]);
+      await h.tick();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      await h.moveTo(farFix(450)); // 主機已經算附近，手機還沒拿出來
+      h.api.queue([info('A', seq: 2)]);
+      await h.tick(after: half);
+      await h.moveTo(nearFix());
+      await h.tick();
+
+      expect(h.player.played, ['A']);
+    });
+
+    test('one that is already playing is finished', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      h.api.queue([info('A', freshFor: half)]);
+      await h.tick();
+      h.tour.pause();
+      h.api.queue([info('A', seq: 2)]); // 主機以為過期、重寫好了
+      await h.tick(after: const Duration(hours: 1));
+      h.tour.resume();
+      h.player.finish();
+      await h.settle();
+      await h.tick(after: const Duration(minutes: 5));
+
+      expect(h.player.played, ['A']);
+      expect(h.api.played, ['A']);
+    });
+  });
+
+  group('sitting still, the time still moves on', () {
+    // 沒有新的定位，主機卻要靠當地時間知道已經傍晚了
+    test('what is caught up after an outage says what time it is', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.pollError = TourApiException('down');
+      await h.tick();
+      h.api.pollError = null;
+      await h.tick(after: const Duration(hours: 3));
+
+      expect(h.api.reported.last.$1.time, h.now);
+    });
+
+    test('so does setting off again on a host that restarted', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queueInactive();
+      await h.tick(after: const Duration(hours: 3));
+
+      expect(h.api.started.last.$1.time, h.now);
+    });
+
+    test('and a question', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.now = h.now.add(const Duration(hours: 3));
+
+      expect(h.tour.position!.time, h.now);
+    });
+  });
+
+  group('a new script for a place we already have one for', () {
+    NarrationInfo rewritten({double seconds = 40}) => NarrationInfo(
+      seq: 2,
+      id: 'A',
+      name: '景點A',
+      lat: placeLat,
+      lon: placeLon,
+      audioSeconds: seconds,
+    );
+
+    Future<Harness> having({Duration? freshFor}) async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A', freshFor: freshFor)]);
+      await h.tick();
+      expect(h.api.downloads, ['A']);
+      return h;
+    }
+
+    test('takes its place even if the old one is not stale yet', () async {
+      final h = await having(freshFor: const Duration(minutes: 30));
+      h.api.queue([rewritten()]);
+      await h.tick(after: const Duration(minutes: 29));
+      expect(h.api.downloads, ['A', 'A']);
+      await h.tick(after: const Duration(minutes: 2)); // 舊的這時才過期
+      await h.moveTo(nearFix());
+
+      expect(h.player.played, ['A']);
+      expect(h.log.of('play_start').single['audio_seconds'], 40);
+      expect(h.log.of('narration_dropped'), isEmpty);
+    });
+
+    test('also for one that was put away', () async {
+      final h = await having();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      h.api.queue([rewritten()]);
+      await h.tick();
+      expect(h.api.downloads, ['A']); // 還在遠處：不必現在抓
+      await h.moveTo(nearFix());
+      await h.tick();
+
+      expect(h.log.of('play_start').single['audio_seconds'], 40);
+      expect(h.player.played, ['A']);
+    });
+
+    test('the same audio is not fetched again', () async {
+      final h = await having(freshFor: const Duration(minutes: 30));
+      h.api.queue([rewritten(seconds: 30)]); // 主機重啟後重新發布同一份
+      await h.tick(after: const Duration(minutes: 29));
+      h.api.downloadError = TourApiException('no signal');
+      await h.tick(after: const Duration(minutes: 5));
+      await h.moveTo(nearFix());
+
+      expect(h.api.downloads, ['A']);
+      expect(h.player.played, ['A']);
+    });
+
+    test('the one being played is left alone', () async {
+      final h = await having();
+      await h.moveTo(nearFix());
+      expect(h.player.played, ['A']);
+      h.api.queue([rewritten()]);
+      await h.tick();
+      h.player.finish();
+      await h.settle();
+      await h.tick(after: const Duration(minutes: 10));
+
+      expect(h.player.played, ['A']);
+    });
+  });
+
+  group('how long ago it was heard', () {
+    Future<Harness> heardWithoutHost() async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      h.api.queue([info('A')]);
+      await h.tick();
+      h.api.playedError = TourApiException('down');
+      h.player.finish();
+      await h.settle();
+      return h;
+    }
+
+    test('goes with a report that comes late', () async {
+      final h = await heardWithoutHost();
+      h.api.playedError = null;
+      await h.tick(after: const Duration(minutes: 40));
+
+      expect(h.api.playedAgo, [const Duration(minutes: 40)]);
+    });
+
+    test('also when the app was closed in between', () async {
+      final h = await relaunch(await heardWithoutHost());
+      await h.tour.resumeTrip();
+      await h.moveTo(nearFix());
+      await h.tick();
+
+      expect(h.api.playedAgo, [const Duration(minutes: 10)]);
+    });
+
+    test('and when it is told along with a change of voice', () async {
+      final h = await heardWithoutHost();
+      h.now = h.now.add(const Duration(minutes: 40));
+
+      expect(h.tour.playbackReport.playedIds, ['A']);
+      expect(h.tour.playbackReport.playedAgo, {
+        'A': const Duration(minutes: 40),
+      });
+    });
+
+    // 主機不收負的秒數，整列回報會跟著卡住
+    test('is never negative when the phone clock was set back', () async {
+      final h = await heardWithoutHost();
+      h.now = h.now.subtract(const Duration(minutes: 10));
+      expect(h.tour.playbackReport.playedAgo, {'A': Duration.zero});
+
+      h.api.playedError = null;
+      await h.tick(after: const Duration(minutes: 1));
+      expect(h.api.playedAgo, [Duration.zero]);
     });
   });
 

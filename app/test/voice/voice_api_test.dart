@@ -107,11 +107,17 @@ void main() {
       }),
     );
 
-    await api.choose(settings, 'M1', playedIds: ['wiki:A', 'wiki:B']);
+    await api.choose(
+      settings,
+      'M1',
+      playedIds: ['wiki:A', 'wiki:B'],
+      playedAgo: {'wiki:A': const Duration(minutes: 5)},
+    );
 
     expect(jsonDecode(sent.body), {
       'name': 'M1',
       'played_ids': ['wiki:A', 'wiki:B'],
+      'played_seconds_ago': {'wiki:A': 300},
     });
   });
 

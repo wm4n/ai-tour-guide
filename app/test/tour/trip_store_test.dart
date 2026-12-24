@@ -9,17 +9,23 @@ Future<TripStore> storeWith(Map<String, Object> values) async {
 
 void main() {
   final aliveAt = DateTime(2026, 12, 25, 15);
+  final heardAt = DateTime(2026, 12, 25, 14, 30);
 
   test('gives back what was saved', () async {
     final store = await storeWith({});
     store.save(
-      OpenTrip(aliveAt: aliveAt, paused: true, speaker: true, heard: ['A']),
+      OpenTrip(
+        aliveAt: aliveAt,
+        paused: true,
+        speaker: true,
+        heard: {'A b': heardAt},
+      ),
     );
 
     final trip = store.load()!;
     expect(trip.aliveAt, aliveAt);
     expect((trip.paused, trip.speaker), (true, true));
-    expect(trip.heard, ['A']);
+    expect(trip.heard, {'A b': heardAt});
     store.clear();
     expect(store.load(), isNull);
   });
@@ -38,6 +44,18 @@ void main() {
     expect((trip.paused, trip.speaker, trip.heard.length), (false, false, 0));
     expect(store.endPendingSince, isNull);
   });
+
+  test(
+    'a narration without a time was heard when we were last alive',
+    () async {
+      final store = await storeWith({
+        TripStore.aliveAtKey: aliveAt.millisecondsSinceEpoch,
+        TripStore.heardKey: ['wiki:A', '9000000000000000000 wiki:B'],
+      });
+
+      expect(store.load()!.heard, {'wiki:A': aliveAt, 'wiki:B': aliveAt});
+    },
+  );
 
   test('a time that cannot exist counts as none', () async {
     final store = await storeWith({

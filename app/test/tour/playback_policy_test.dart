@@ -12,6 +12,7 @@ QueuedNarration queued(
   double metersNorth = 0,
   int seq = 1,
   DateTime? receivedAt,
+  Duration? freshFor,
 }) => QueuedNarration(
   NarrationInfo(
     seq: seq,
@@ -20,11 +21,12 @@ QueuedNarration queued(
     lat: 25.0 + metersNorth / 111195,
     lon: 121.5,
     audioSeconds: 30,
+    freshFor: freshFor,
   ),
   receivedAt ?? t0,
 );
 
-PlaybackDecision decide(
+QueuedNarration? decide(
   PlaybackPolicy policy,
   List<QueuedNarration> queue, {
   PositionFix? position,
@@ -47,15 +49,13 @@ void main() {
   test('plays a narration once the user is close to the place', () {
     final result = decide(policy, [queued('A', metersNorth: 100)]);
 
-    expect(result.play?.info.id, 'A');
-    expect(result.drop, isEmpty);
+    expect(result?.info.id, 'A');
   });
 
   test('does not play while the place is still far away, but keeps it', () {
     final result = decide(policy, [queued('A', metersNorth: 300)]);
 
-    expect(result.play, isNull);
-    expect(result.drop, isEmpty);
+    expect(result, isNull);
   });
 
   test('the nearest of several nearby places goes first', () {
@@ -64,7 +64,7 @@ void main() {
       queued('near', metersNorth: 30, seq: 2),
     ]);
 
-    expect(result.play?.info.id, 'near');
+    expect(result?.info.id, 'near');
   });
 
   group('minimum gap between two narrations', () {
@@ -86,12 +86,12 @@ void main() {
         lastFinishedAt: finished,
       );
 
-      expect(early.play, isNull);
-      expect(due.play?.info.id, 'A');
+      expect(early, isNull);
+      expect(due?.info.id, 'A');
     });
 
     test('the first narration of a tour has no gap to wait for', () {
-      expect(decide(policy, [queued('A')]).play, isNotNull);
+      expect(decide(policy, [queued('A')]), isNotNull);
     });
 
     test('the gap is configurable', () {
@@ -104,7 +104,7 @@ void main() {
         lastFinishedAt: t0,
       );
 
-      expect(result.play, isNotNull);
+      expect(result, isNotNull);
     });
 
     test('the default gap is 3 minutes', () {
@@ -116,16 +116,15 @@ void main() {
     test('nothing is played while paused', () {
       final result = decide(policy, [queued('A')], paused: true);
 
-      expect(result.play, isNull);
-      expect(result.drop, isEmpty);
+      expect(result, isNull);
     });
 
     test('nothing new starts while another narration is playing', () {
-      expect(decide(policy, [queued('A')], busy: true).play, isNull);
+      expect(decide(policy, [queued('A')], busy: true), isNull);
     });
   });
 
-  group('stale narrations are dropped', () {
+  group('waiting too long, or too far away', () {
     test('far away it is put away, and taken out again well inside', () {
       bool tooFar(double meters) =>
           policy.isTooFar(queued('A').info, at(meters));
@@ -135,36 +134,33 @@ void main() {
       expect([back(349), back(351)], [true, false]);
     });
 
-    test('the narration is too old', () {
-      final result = decide(policy, [
-        queued('A', receivedAt: t0),
-      ], now: t0.add(const Duration(minutes: 31)));
+    test('the script would no longer be true', () {
+      final queue = [queued('A', freshFor: const Duration(minutes: 45))];
+      QueuedNarration? after(int minutes) =>
+          decide(policy, queue, now: t0.add(Duration(minutes: minutes)));
 
-      expect(result.drop.map((e) => e.info.id), ['A']);
+      expect(after(44), isNotNull);
+      expect(after(45), isNull);
     });
 
-    test('a stale one is dropped even while paused, and a fresh one stays', () {
+    test('one that stays true is played however long it waited', () {
       final result = decide(policy, [
-        queued('old', receivedAt: t0.subtract(const Duration(minutes: 31))),
-        queued('fresh', metersNorth: 100, seq: 2),
-      ], paused: true);
+        queued('A'),
+      ], now: t0.add(const Duration(hours: 5)));
 
-      expect(result.drop.map((e) => e.info.id), ['old']);
-      expect(result.play, isNull);
+      expect(result?.info.id, 'A');
     });
 
     test('a stale one never blocks a fresh one in the same decision', () {
       final result = decide(policy, [
-        queued('old', receivedAt: t0.subtract(const Duration(minutes: 31))),
+        queued('old', freshFor: Duration.zero),
         queued('fresh', metersNorth: 100, seq: 2),
       ]);
-
-      expect(result.drop.map((e) => e.info.id), ['old']);
-      expect(result.play?.info.id, 'fresh');
+      expect(result?.info.id, 'fresh');
     });
   });
 
-  test('without a position nothing is played or dropped', () {
+  test('without a position nothing is played', () {
     final result = policy.decide(
       now: t0,
       position: null,
@@ -174,7 +170,6 @@ void main() {
       busy: false,
     );
 
-    expect(result.play, isNull);
-    expect(result.drop, isEmpty);
+    expect(result, isNull);
   });
 }

@@ -34,6 +34,7 @@ class FakePreparer:
         self.wav = wav
         self.calls = []
         self.voice_key = "F2@1.2"
+        self.script = "稿"
 
     async def prepare(self, location, *, exclude_ids=(), traveler=None, **_):
         self.calls.append((location, set(exclude_ids), traveler))
@@ -41,7 +42,7 @@ class FakePreparer:
             PreparedNarration(
                 "wiki:霞海城隍廟",
                 "霞海城隍廟",
-                "稿",
+                self.script,
                 self.wav,
                 self.wav,
                 34.7,
@@ -112,6 +113,7 @@ def test_start_prepares_the_start_area_and_publishes_the_narration(client, prepa
             "audio_seconds": 34.7,
             "voice": "F2@1.2",
             "unit_starts": [],  # 測試用的假 wav 讀不出來：沒有各句的起點
+            "fresh_seconds": None,  # 稿子沒提到剛剛或時段：不會過期
         }
     ]
     location, _, traveler = preparer.calls[0]
@@ -169,6 +171,29 @@ def test_the_narrations_response_matches_the_contract_the_app_is_tested_against(
 
     contract = Path(__file__).parents[3] / "contract" / "tour-narrations.json"
     assert body == json.loads(contract.read_text(encoding="utf-8"))
+
+
+def test_a_late_report_says_how_long_ago_it_was_heard(client):
+    body = json.loads(
+        (Path(__file__).parents[3] / "contract" / "tour-played.json").read_text(encoding="utf-8")
+    )
+    client.post("/v1/tour/start", json=BODY)
+    wait_for(client, 1)
+
+    assert client.post("/v1/tour/played", json=body).status_code == 200
+    assert client.post("/v1/tour/played", json={**body, "seconds_ago": -1}).status_code == 422
+
+
+def test_the_app_is_told_how_long_a_script_stays_true(client, preparer):
+    preparer.script = "這個下午很適合來走走"
+    client.post("/v1/tour/start", json=BODY)
+    wait_for(client, 1)
+
+    [item] = client.get("/v1/tour/narrations").json()["narrations"]
+
+    # 15:04 到 17:00 還是下午。給相對時間：手機和主機的時鐘可能不同
+    assert 115 * 60 <= item["fresh_seconds"] <= 116 * 60
+    assert "expires_at" not in item
 
 
 def test_a_long_script_outage_matches_the_contract_the_app_is_tested_against(

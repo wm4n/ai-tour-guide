@@ -13,7 +13,8 @@
 
 ### 1. Brainstorming Default
 
-- **Use brainstorming skill** for ANY non-trivial task (3+ steps or architectural decisions)
+- **Use brainstorming skill** for new features and architectural decisions; a bug or small change only needs an issue with acceptance criteria
+- The skill waits for the human to approve the design. Here the PM subagent's grilling replaces that approval; wait for the human only for the items under "Ask the human only for"
 - If something goes sideways, **STOP and re-brainstorm immediately** - don't keep pushing
 - Use brainstorming skill for verification steps, not just building
 
@@ -59,12 +60,12 @@
 
 Matt Pocock's flow for each piece of work, with one GitHub milestone per version (`docs/agents/releases.md`).
 
-1. **Pick the version**: every issue you work on belongs to the open milestone. Work that isn't needed for its highlights goes to a later one.
+1. **Pick the version**: every issue you work on belongs to the milestone whose state is `開發中` or `修正中`. Work that isn't needed for its highlights goes to a later one.
 2. **Design**: use the brainstorming skill for non-trivial work; commit the result under `docs/superpowers/specs/` and open a parent issue linking it. A bug or small change needs only an issue with acceptance criteria.
 3. **Grill**: a subagent acting as PM grills the design until no questions remain. Record the answers in the design document and the parent issue. Take only the questions listed under "Ask the human only for" to the human.
 4. **Tickets**: split the parent issue into sub-issues that each deliver something verifiable, with native GitHub `blocked_by` dependencies.
 5. **Implement**: one ticket at a time in dependency order, on its own branch, test first.
-6. **Review and merge**: open a PR. Merge it yourself once CI is green and a subagent that didn't write the code has reviewed the diff with no blocking findings left. Then close the issue with the evidence.
+6. **Review and merge**: open a PR. Merge it yourself once CI is green and a subagent that didn't write the code has reviewed the diff with no blocking findings left. If GitHub has no macOS runner for the `Scripts` workflow, running `scripts/tests/*.sh` on a Mac at the same commit counts instead; say so in the PR. Then close the issue with the evidence.
 7. **Record**: add the outcome to `tasks/todo.md`, and corrections to `tasks/lessons.md`.
 
 `/grill-me`, `/to-tickets` and `/implement` can only be started by the human. Do the equivalent steps above yourself instead of waiting for them.

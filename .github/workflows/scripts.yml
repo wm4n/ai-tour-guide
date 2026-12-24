@@ -1,0 +1,30 @@
+name: Scripts
+
+# The scripts drive launchd, plutil and pmset, so they need macOS. Those runners can take a long
+# time to get, so this only runs when something the script tests cover has changed.
+on:
+  pull_request:
+    paths:
+      - scripts/**
+      - host/src/buddy_host/config.py
+      - host/src/buddy_host/service.py
+      - .github/workflows/scripts.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scripts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scripts:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx install uv
+      - run: uv sync --locked
+        working-directory: host
+      - run: |
+          for test in scripts/tests/*.sh; do bash "$test"; done

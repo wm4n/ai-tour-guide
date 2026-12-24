@@ -20,7 +20,7 @@ _CLAUDE_TOKEN = re.compile(r"sk-ant-[\w-]+")
 _ADDRESS = re.compile(
     r"(?<![\d.])(?!127\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d)"  # IPv4；本機的 127.x 不用遮
     r"|fd7a:[0-9a-f:]+"  # Tailscale 的 IPv6
-    r"|[\w-]+(?:\.[\w-]+)*\.ts\.net",
+    r"|(?<![\w.-])[\w.-]+\.ts\.net",  # 左邊界：每串字只從頭試一次，長網址才不會平方級回溯
     re.IGNORECASE | re.ASCII,
 )
 
@@ -50,11 +50,16 @@ class _Formatter(logging.Formatter):
 def configure_logging(home: Path, *, max_bytes: int = MAX_BYTES, backups: int = BACKUPS) -> None:
     """整個行程只設定一次。"""
     path = log_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handlers: list[logging.Handler] = [
-        RotatingFileHandler(path, maxBytes=max_bytes, backupCount=backups, encoding="utf-8")
-    ]
-    if sys.stderr.isatty():
+    handlers: list[logging.Handler] = []
+    unwritable: OSError | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(
+            RotatingFileHandler(path, maxBytes=max_bytes, backupCount=backups, encoding="utf-8")
+        )
+    except OSError as error:  # 例如曾用 sudo 跑過、檔案是 root 的：沒有日誌檔也要能出門
+        unwritable = error
+    if unwritable or sys.stderr.isatty():
         handlers.append(logging.StreamHandler())
     root = logging.getLogger()
     for handler in handlers:
@@ -66,6 +71,8 @@ def configure_logging(home: Path, *, max_bytes: int = MAX_BYTES, backups: int = 
         logging.getLogger(name).setLevel(logging.INFO)
     logging.captureWarnings(True)
     sys.excepthook = _log_crash
+    if unwritable:
+        logging.getLogger("buddy_host").warning("日誌檔開不了，改寫到 stderr：%s", unwritable)
 
 
 def _log_crash(kind, error, traceback) -> None:

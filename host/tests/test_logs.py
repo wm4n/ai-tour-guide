@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 import sys
+import time
 import warnings
 
 import httpx2
@@ -87,6 +88,45 @@ def test_claude_tokens_and_addresses_are_hidden_everywhere(tmp_path, secret):
     text = "\n".join(lines(tmp_path))
     assert secret not in text
     assert "失敗：" in text
+
+
+@pytest.mark.parametrize(
+    "long",
+    ["a1b2" * 4_000, "a." * 8_000, "a-" * 8_000 + ".ts.ne"],
+    ids=["letters", "dots", "dashes"],
+)
+def test_a_very_long_url_does_not_stall_the_event_loop(tmp_path, long):
+    # 寫日誌在事件迴圈上做：遮蔽的樣式回溯太多，一個長網址就能卡住所有請求
+    configure_logging(tmp_path)
+
+    started = time.perf_counter()
+    logging.getLogger("uvicorn.access").info('"GET /%s" 404', long)
+
+    assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize("before", ["", "...", "https://", "位址：", "-", "?host="])
+def test_a_tailscale_name_is_hidden_whatever_comes_before_it(tmp_path, before):
+    configure_logging(tmp_path)
+
+    logging.getLogger("buddy_host").info("%shome-mac.tail1.ts.net:8765", before)
+
+    text = "\n".join(lines(tmp_path))
+    assert "tail1" not in text and "home-mac" not in text
+    assert ":8765" in text
+
+
+def test_an_unwritable_log_file_falls_back_to_stderr_instead_of_stopping_the_host(tmp_path, capsys):
+    log_path(tmp_path).mkdir(parents=True)  # 開不了的日誌檔（例如曾用 sudo 跑過，擁有者是 root）
+
+    configure_logging(tmp_path)
+    hide_from_logs(TOKEN)
+    logging.getLogger("buddy_host").info("token 是 %s，位址 100.101.102.103", TOKEN)
+
+    written = capsys.readouterr().err.splitlines()
+    assert all(LINE.match(line) for line in written), written
+    assert " WARNING " in written[0] and "日誌檔開不了" in written[0]
+    assert "token 是 <token>，位址 <位址>" in written[-1]
 
 
 def test_the_log_is_rotated_and_old_files_are_dropped(tmp_path):

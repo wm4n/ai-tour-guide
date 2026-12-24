@@ -68,13 +68,36 @@ chmod 700 ~/.buddy-host
   ```
   設定檔不接受 `0.0.0.0` 或一般區網位址，這是刻意的：主機只讓 tailnet 內的裝置連。
 
-## 5. 防止 Mac 睡著
+## 5. 常駐、不睡眠、斷電自動開機
 
-主機睡著，手機就連不上。出門驗收期間：
+出門期間主機要一直撐著：不睡眠、斷電恢復後自己開機並登入、Buddy Host 開機自動啟動且掛掉自動重啟（launchd）。
+**先把第 6～8 節確認過**（重播、短句、真實模式都能跑），再回來用步驟腳本做這一節：
 
-- [ ] 接著電源，系統設定 →（電池／能源）→ 關閉「螢幕關閉時自動進入睡眠」，或在啟動主機的終端機用
-      `caffeinate -is uv run python -m buddy_host --max-llm-calls 6`（`-i` 不閒置睡眠、`-s` 接電源時不睡眠）。
-- [ ] 家裡 Wi-Fi 路由器不要在你不在時斷線；Mac 的 Tailscale 設為開機自動啟動。
+```bash
+scripts/setup-home-host.sh --check   # 只看每一步的狀態，不改任何設定
+scripts/setup-home-host.sh           # 一步一步做：Tailscale → FileVault → 自動登入 → 電源 → 常駐服務 → 手機
+```
+
+- [ ] `--check` 六步都是 ✅（`phone` 是 👤，要拿手機走 4G 確認）。
+- [ ] 重開機一次，回來後 `--check` 仍全部 ✅，不用動手。
+
+說明：
+
+- **FileVault 關閉＋自動登入**：開著 FileVault 時，斷電重開會停在輸入密碼的畫面，Tailscale 與主機都起不來。
+  代價是 Mac 被偷走時磁碟讀得到 `claude-token` 與參考聲音（token 可以撤銷重發）。建議把鎖定畫面設成螢幕關閉後立即要求密碼。
+- **電源**：`sudo pmset -a autorestart 1 sleep 0 disksleep 0 womp 1`（腳本會問你再執行，sudo 密碼自己輸入）；螢幕可以關。
+- **常駐服務**：`scripts/host-service.sh install` 產生 `~/Library/LaunchAgents/com.wm4n.buddy-host.plist`（只在本機，不入 repo），
+  以 `--live` 啟動，Claude 呼叫上限取 `config.toml` 的 `max_llm_calls`（沒寫是 40）。上限只算在單次啟動裡，重啟後重新計算。
+  開機時 Tailscale 還沒拿到位址會綁不到，launchd 每 10 秒重試，拿到位址就起來。
+
+常駐之後：
+
+```bash
+scripts/host-service.sh status       # 是否載入、pid、重啟次數、/health
+scripts/host-service.sh logs [-f]    # ~/.buddy-host/logs/host.{out,err}.log
+scripts/host-service.sh restart      # 改了 config.toml（例如 max_llm_calls）或拉了新程式碼後
+scripts/host-service.sh uninstall    # 要手動跑重播或 --max-llm-calls 時先停掉（同一個 port）
+```
 
 ## 6. 啟動前的驗證（先不呼叫 Claude）
 

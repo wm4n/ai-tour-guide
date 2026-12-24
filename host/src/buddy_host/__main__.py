@@ -5,6 +5,7 @@
   問答也開放，但答案是固定的假答案（`qa.replay`）、語音是提示音。
 - `--max-llm-calls N`：真的寫稿與合成，同時開放問答。每次呼叫都消耗 Claude Pro 額度，
   寫稿與問答共用這 N 次，用完就停止準備、問答回報 `llm_budget`。
+- `--live`：同上，但 N 取 `config.toml` 的 `max_llm_calls`（預設 40）；launchd 常駐服務用這個。
 """
 
 import argparse
@@ -23,6 +24,9 @@ from buddy_host.speech.voice import find_voice, read_current_voice, voice_key
 PERSONA = Path(__file__).resolve().parents[2] / "config" / "buddy.md"
 DAY = 24 * 3600
 QA_LATENCY_LOG = "qa-latency.jsonl"
+# 閒置連線要比 App 留得久（dart:io HttpClient 閒置 15 秒才關），讓 App 先關。uvicorn 預設 5 秒
+# 正好撞上 App 每 5 秒的輪詢：App 拿剛被主機關掉的連線送出，就會斷線
+KEEP_ALIVE_SECONDS = 30
 
 
 def open_photo_store():
@@ -95,17 +99,60 @@ def build_real_services(max_llm_calls: int, voice_name: str):
     return preparer, answerer, speech.change_voice
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="buddy_host")
     parser.add_argument("--replay-dir", type=Path, help="重播這個資料夾裡的介紹，不呼叫 Claude")
     parser.add_argument(
-        "--max-llm-calls", type=int, help="真實準備時 Claude 呼叫次數的上限（每次都耗額度）"
+        "--live",
+        action="store_true",
+        help="真實準備與問答，上限取 config.toml 的 max_llm_calls（常駐服務用這個）",
     )
-    args = parser.parse_args()
-    if args.replay_dir and args.max_llm_calls is not None:
-        sys.exit("--replay-dir 與 --max-llm-calls 擇一")
+    parser.add_argument(
+        "--max-llm-calls",
+        type=int,
+        help="真實準備時 Claude 呼叫次數的上限（每次都耗額度）；優先於 config.toml",
+    )
+    return parser
+
+
+def check_exclusive(args: argparse.Namespace) -> None:
+    if args.replay_dir and (args.live or args.max_llm_calls is not None):
+        sys.exit("--replay-dir 與 --live／--max-llm-calls 擇一")
+
+
+def real_mode_cap(*, live: bool, max_llm_calls: int | None, config_cap: int) -> int | None:
+    """真實模式的 Claude 呼叫上限；None 代表不進真實模式（不帶旗標時維持閒置）。"""
+    if max_llm_calls is not None:
+        return max_llm_calls
+    return config_cap if live else None
+
+
+def ensure_bindable(host: str, port: int) -> None:
+    """綁不到就立刻結束，不要先載入語音模型。
+
+    launchd 常駐時，開機那段 Tailscale 還沒拿到位址，主機會一直綁不到、每 10 秒重啟一次；
+    若每次都先載完模型才失敗，就會白耗 GPU、log 一直長大。設定與 uvicorn 一樣用 SO_REUSEADDR。
+    """
+    import socket
+
+    try:
+        family, kind, proto, _, address = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0]
+        with socket.socket(family, kind, proto) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(address)
+    except OSError as error:
+        sys.exit(
+            f"綁不到 {host}:{port}（{error}）；開機時 Tailscale 可能還沒拿到位址，"
+            "launchd 會再重試；也可能是 port 已被另一個主機占用（scripts/host-service.sh status）"
+        )
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    check_exclusive(args)
 
     config = load_config()
+    ensure_bindable(config.listen_host, config.listen_port)
     home = default_home()
     # App 最後選的聲音（voice/current）優先於 config.toml；只在這裡解析一次
     config = dataclasses.replace(config, voice=read_current_voice(home, config.voice))
@@ -138,8 +185,12 @@ def main() -> None:
             service.clear_stored_audio()
             return service
 
-    elif args.max_llm_calls is not None:
-        preparer, answerer, change_voice = build_real_services(args.max_llm_calls, config.voice)
+    elif (
+        cap := real_mode_cap(
+            live=args.live, max_llm_calls=args.max_llm_calls, config_cap=config.max_llm_calls
+        )
+    ) is not None:
+        preparer, answerer, change_voice = build_real_services(cap, config.voice)
 
     app = create_app(
         config,
@@ -152,7 +203,12 @@ def main() -> None:
         answerer_factory=answerer,
         on_voice_change=change_voice,
     )
-    uvicorn.run(app, host=config.listen_host, port=config.listen_port)
+    uvicorn.run(
+        app,
+        host=config.listen_host,
+        port=config.listen_port,
+        timeout_keep_alive=KEEP_ALIVE_SECONDS,
+    )
 
 
 if __name__ == "__main__":

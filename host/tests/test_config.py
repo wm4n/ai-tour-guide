@@ -100,3 +100,22 @@ def test_voice_must_be_a_plain_folder_name(tmp_path: Path, voice):
 
     with pytest.raises(ConfigError, match="voice"):
         load_config(tmp_path)
+
+
+def test_max_llm_calls_defaults_to_40(tmp_path: Path):
+    # 常駐時沒寫就用保守的預設；改數字只要改設定檔再重啟服務
+    assert load_config(tmp_path).max_llm_calls == 40
+
+
+def test_max_llm_calls_from_file(tmp_path: Path):
+    write_config(tmp_path, "max_llm_calls = 12\n")
+
+    assert load_config(tmp_path).max_llm_calls == 12
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", '"40"', "true"])
+def test_max_llm_calls_must_be_positive_int(tmp_path: Path, value: str):
+    write_config(tmp_path, f"max_llm_calls = {value}\n")
+
+    with pytest.raises(ConfigError, match="max_llm_calls"):
+        load_config(tmp_path)

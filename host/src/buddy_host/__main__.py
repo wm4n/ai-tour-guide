@@ -142,7 +142,8 @@ def ensure_bindable(host: str, port: int) -> None:
             probe.bind(address)
     except OSError as error:
         sys.exit(
-            f"綁不到 {host}:{port}（{error}）；開機時 Tailscale 可能還沒拿到位址，launchd 會再重試"
+            f"綁不到 {host}:{port}（{error}）；開機時 Tailscale 可能還沒拿到位址，"
+            "launchd 會再重試；也可能是 port 已被另一個主機占用（scripts/host-service.sh status）"
         )
 
 

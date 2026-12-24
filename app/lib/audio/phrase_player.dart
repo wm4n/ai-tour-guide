@@ -24,8 +24,12 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
   JustAudioPhrasePlayer({
     String? Function(FixedPhrase phrase)? localFile,
     Future<void> Function()? releaseFocus,
+    this.grace = const Duration(seconds: 2),
   }) : _localFile = localFile,
        _releaseFocus = releaseFocus ?? releaseAudioFocus;
+
+  /// 念完該到的時間之後再等多久；還沒念完就當作被系統掐斷。
+  final Duration grace;
 
   /// 念的當下才問：換了聲音，下一句就念新聲音的。
   final String? Function(FixedPhrase phrase)? _localFile;
@@ -41,14 +45,17 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
       if (stops != _stops) return; // 排隊的時候已經被 stop() 取消了
       try {
         final local = _localFile?.call(phrase);
-        if (local != null) {
-          await _player.setFilePath(local);
-        } else {
-          await _player.setAsset(phrase.assetPath);
-        }
+        final length = local != null
+            ? await _player.setFilePath(local)
+            : await _player.setAsset(phrase.assetPath);
         if (stops != _stops) return; // 載入的時候被 stop() 取消了
         try {
-          await _player.play();
+          // audio session 在途中被停用（語音辨識收尾、來電）時，原生端不會回報念完；
+          // 一直等下去，排在後面的短句和答案就全部出不來
+          await _player.play().timeout(
+            (length ?? const Duration(seconds: 8)) + grace,
+            onTimeout: () => debugPrint('固定短句 ${phrase.number} 沒有念完，略過'),
+          );
         } finally {
           // just_audio 念完仍算「播放中」：不停下的話，下一句的 play() 會立刻返回，
           // 緊接著放掉 audio focus，iOS 就把那句掐斷

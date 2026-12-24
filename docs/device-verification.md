@@ -65,6 +65,8 @@ Always 權限請求、鎖定畫面資訊、各項流程與單元／模擬器端�
 
 **準備**
 
+- [ ] M6 若已裝常駐服務，先 `scripts/host-service.sh uninstall`（不然 port 被占住，第 3 項也停不掉主機）；
+      這一節做完再照 `docs/home-mac-setup.md` 第 5 節裝回去。
 - [ ] M6 的主機更新到最新的 `main`（含 #33～#36），重新 `uv sync --group speech` 再啟動真實模式
       （`caffeinate -is uv run python -m buddy_host --max-llm-calls N`）。
 - [ ] 手機裝的是同一版 `main` build 出來的 App。

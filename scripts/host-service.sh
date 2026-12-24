@@ -115,16 +115,18 @@ cmd_install() {
   launchctl bootstrap "$domain" "$plist_path"
   echo "✓ 已載入 ${label}（${plist_path}）"
 
-  # 4. 等 /health
+  # 4. 等 /health。真實模式要先載入語音模型才開始聽 port，等久一點
+  local health_wait=30
+  [[ " ${mode_args[*]} " == *" --live "* ]] && health_wait=120
   url="$(service health-url)"
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 "$health_wait"); do
     if health_ok "$url"; then
       echo "✓ 已啟動：$url"
       return 0
     fi
     sleep 1
   done
-  echo "✗ 30 秒內 $url 沒有回應；launchd 會繼續每 10 秒重試。最近的錯誤：" >&2
+  echo "✗ ${health_wait} 秒內 $url 沒有回應。主機可能還在載入，稍後用 status 再看；若已結束，launchd 會每 10 秒重試。最近的錯誤：" >&2
   tail -n 20 "$log_dir/host.err.log" >&2 2>/dev/null || true
   exit 1
 }

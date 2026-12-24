@@ -46,6 +46,34 @@ void main() {
       'released',
     ]);
   });
+
+  test(
+    'a phrase the system cuts off does not block the ones after it',
+    () async {
+      platform.duration = const Duration(milliseconds: 20);
+      final player = JustAudioPhrasePlayer(
+        localFile: (phrase) => '/phrases/${phrase.number}.wav',
+        releaseFocus: () async {},
+        grace: const Duration(milliseconds: 20),
+      );
+      final first = player.play(FixedPhrase.startTour);
+      await _settle();
+      platform.current!.finish();
+      await first;
+
+      // audio session 被別人停用時，原生端不會回報念完：這句永遠等不到 finish()
+      await player
+          .play(FixedPhrase.hostUnreachable)
+          .timeout(const Duration(seconds: 3));
+
+      final before = platform.plays;
+      final next = player.play(FixedPhrase.startTour);
+      await _settle();
+      expect(platform.plays, before + 1);
+      platform.current!.finish();
+      await next.timeout(const Duration(seconds: 3));
+    },
+  );
 }
 
 Future<void> _settle() async {
@@ -56,10 +84,12 @@ Future<void> _settle() async {
 
 class _FakeJustAudio extends JustAudioPlatform with MockPlatformInterfaceMixin {
   _FakePlayer? current;
+  Duration duration = const Duration(seconds: 2);
+  int plays = 0;
 
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async =>
-      current = _FakePlayer(request.id);
+      current = _FakePlayer(request.id, this);
 
   @override
   Future<DisposePlayerResponse> disposePlayer(
@@ -77,7 +107,9 @@ class _FakeJustAudio extends JustAudioPlatform with MockPlatformInterfaceMixin {
 
 /// 原生播放器：載入就緒；play 一直到 [finish]（念完）或被停下才返回。
 class _FakePlayer extends AudioPlayerPlatform {
-  _FakePlayer(super.id);
+  _FakePlayer(super.id, this._platform);
+
+  final _FakeJustAudio _platform;
 
   final _events = StreamController<PlaybackEventMessage>.broadcast();
   var _state = ProcessingStateMessage.idle;
@@ -101,7 +133,7 @@ class _FakePlayer extends AudioPlayerPlatform {
         updateTime: DateTime.now(),
         updatePosition: Duration.zero,
         bufferedPosition: Duration.zero,
-        duration: const Duration(seconds: 2),
+        duration: _platform.duration,
         icyMetadata: null,
         currentIndex: 0,
         androidAudioSessionId: null,
@@ -115,12 +147,13 @@ class _FakePlayer extends AudioPlayerPlatform {
   @override
   Future<LoadResponse> load(LoadRequest request) async {
     _broadcast(ProcessingStateMessage.ready);
-    return LoadResponse(duration: const Duration(seconds: 2));
+    return LoadResponse(duration: _platform.duration);
   }
 
   @override
   Future<PlayResponse> play(PlayRequest request) async {
     if (_playing == null && _state != ProcessingStateMessage.completed) {
+      _platform.plays++;
       _playing = Completer<void>();
       await _playing!.future;
     }

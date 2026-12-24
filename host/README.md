@@ -124,7 +124,7 @@ description = "女聲・溫暖"          # App 上的簡短描述
 | `POST /v1/tour/start` | 出發。帶 `lat`、`lon`、`heading_deg`、`mode`（walking／driving）、`companions`（solo／couple／family／friends）、`with_children`、`local_time`（帶時區的 ISO）；立刻準備起點周邊；回應 `resumed`：距離上次活動不到 2 小時且上一趟沒按結束，就接續同一趟 |
 | `POST /v1/tour/location` | 位置與旅人狀態回報（同上欄位）；還沒出發回 409 |
 | `POST /v1/tour/played` | App 回報一段介紹**播完**了（`{"id": …}`），主機才記成「講過」；不認得的 id 直接忽略（回 200） |
-| `POST /v1/tour/end` | 結束；回傳 `summary`（本趟用量摘要，沒有進行中的旅程時是 `null`），並寫出用量報告 |
+| `POST /v1/tour/end` | 結束；回傳 `summary`（本趟用量摘要，沒有進行中的旅程時是 `null`；主機剛重啟、App 還沒重新出發就按結束，也會替上一趟收尾），並寫出用量報告 |
 | `GET /v1/tour/narrations?after=N` | 輪詢：`active`、`preparing`、`stopped_reason`（`quota`／`llm_budget`／`forbidden_model`／`llm_error`）、序號大於 N 的介紹（含景點座標、秒數，以及 `unit_starts`：各個合成單位〔句〕開始播放的秒數，被問題打斷時 App 回到那一句的開頭；從 wav 裡單位之間的靜音偵測，快取命中的舊介紹也有，讀不出來時是空陣列） |
 | `GET /v1/tour/audio?id=…` | 下載一段介紹的 wav |
 

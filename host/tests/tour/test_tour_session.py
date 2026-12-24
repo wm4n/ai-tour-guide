@@ -587,6 +587,33 @@ async def test_pressing_end_closes_the_trip_in_the_journey(tmp_path):
     assert outcome.abandoned is None
 
 
+async def test_pressing_end_right_after_a_host_restart_still_closes_the_trip(tmp_path):
+    path = tmp_path / "journey.json"
+    clock = {"now": 1_000.0}
+    before = TourSession(
+        FakePreparer(tmp_path, [["A"]]),
+        wall_clock=lambda: clock["now"],
+        journey=JourneyMemory(path),
+    )
+    before.start(fix())
+    await before.wait_idle()
+    clock["now"] = 1_500.0
+    before.mark_played("wiki:A")
+    journey = JourneyMemory(path)  # 主機重啟，App 還沒重新出發
+    journey.count_llm_call()
+    session = TourSession(FakePreparer(tmp_path), wall_clock=lambda: clock["now"], journey=journey)
+
+    clock["now"] = 1_600.0
+    recap = session.end()
+
+    # 這一趟的用量報告照樣有：之後再也沒有機會補寫
+    assert (recap.started_at, recap.ended_at, recap.narrations) == (1_000.0, 1_500.0, 1)
+    assert session.end() is None  # 再按一次無害
+    assert session.start(fix()).resumed is False
+    assert journey.llm_calls == 0
+    session.end()
+
+
 async def test_a_quota_hit_trips_the_shared_gate_so_questions_stop_too(tmp_path):
     clock = WallClock()
     gate = QuotaGate(wall_clock=clock)

@@ -44,6 +44,14 @@ class BeginResult:
     abandoned: Trip | None  # 上一趟沒按結束、又超過 2 小時：呼叫端要替它收尾（寫用量報告）
 
 
+def _valid_count(value: object) -> int:
+    """次數壞了就從 0 算起：不能為了它把講過的地方一起當成壞檔。"""
+    if type(value) is int and value >= 0:  # bool 是 int 的子類別，不算
+        return value
+    logger.warning("旅程記憶裡的 Claude 呼叫次數不對（%r），從 0 算起", value)
+    return 0
+
+
 class JourneyMemory:
     def __init__(
         self,
@@ -70,6 +78,11 @@ class JourneyMemory:
         return self._trip.started_at if self._trip else None
 
     @property
+    def open_trip(self) -> Trip | None:
+        """還沒按「結束」的那一趟；主機重啟後也在。"""
+        return self._trip if self._trip and not self._trip.ended else None
+
+    @property
     def llm_calls(self) -> int:
         return self._llm_calls
 
@@ -79,8 +92,7 @@ class JourneyMemory:
         self._persist()
 
     def begin(self, now: float) -> BeginResult:
-        trip = self._trip
-        open_trip = trip if trip and not trip.ended else None
+        open_trip = self.open_trip
         if open_trip and now - open_trip.last_activity_at < self._resume_window_s:
             open_trip.last_activity_at = now
             self._save(now)
@@ -97,7 +109,7 @@ class JourneyMemory:
                 self._save(now)
 
     def finish(self, now: float) -> None:
-        if self._trip:
+        if self.open_trip:
             self._trip.ended = True
             self._llm_calls = 0
             self._trip.last_activity_at = now
@@ -160,7 +172,7 @@ class JourneyMemory:
                 }
                 for place_id, place in data["visited"].items()
             }
-            self._llm_calls = int(data.get("llm_calls", 0))  # 舊檔案沒有這個欄位
+            self._llm_calls = _valid_count(data.get("llm_calls", 0))  # 舊檔案沒有這個欄位
             trip = data["trip"]
             self._trip = (
                 Trip(

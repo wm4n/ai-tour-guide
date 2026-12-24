@@ -28,7 +28,7 @@ from buddy_host.narration.traveler import TravelerContext
 from buddy_host.places.geo import haversine_m
 from buddy_host.places.models import Location
 from buddy_host.speech.units import unit_starts
-from buddy_host.tour.journey import JourneyMemory
+from buddy_host.tour.journey import JourneyMemory, Trip
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +81,11 @@ class TourRecap:
     ended_at: float
     narrations: int
     stopped_reason: str | None
+
+
+def _recap_of(trip: Trip) -> TourRecap:
+    """這個行程沒有跑過的一趟：只知道旅程記憶裡的最後活動時間與講過的地方。"""
+    return TourRecap(trip.started_at, trip.last_activity_at, len(trip.stops), stopped_reason=None)
 
 
 @dataclass(frozen=True)
@@ -167,14 +172,7 @@ class TourSession:
         abandoned = began.abandoned
         return StartOutcome(
             began.resumed,
-            TourRecap(
-                started_at=abandoned.started_at,
-                ended_at=abandoned.last_activity_at,
-                narrations=len(abandoned.stops),
-                stopped_reason=None,
-            )
-            if abandoned
-            else None,
+            _recap_of(abandoned) if abandoned else None,
         )
 
     def report(self, fix: TourFix) -> None:
@@ -191,19 +189,25 @@ class TourSession:
             self._schedule(fix)
 
     def end(self) -> TourRecap | None:
-        """結束這一趟；沒有進行中的旅程時回傳 None。"""
+        """結束這一趟；沒有進行中的旅程時回傳 None。
+
+        主機剛重啟、App 還沒重新出發就按結束時，這裡沒有進行中的旅程，但旅程記憶裡還開著：一樣要
+        收尾，不然下次出發會變成接續、沿用用掉的呼叫次數。
+        """
+        now = self._wall_clock()
+        left_open = self._journey.open_trip
         recap = None
         if self.active and self._started_at is not None:
-            recap = TourRecap(
-                self._started_at, self._wall_clock(), len(self._events), self.stopped_reason
-            )
+            recap = TourRecap(self._started_at, now, len(self._events), self.stopped_reason)
+        elif left_open is not None:
+            recap = _recap_of(left_open)
+        if recap is not None:
             logger.info(
                 "結束旅程：發布過 %d 段，停止原因：%s",
                 recap.narrations,
                 recap.stopped_reason or "無",
             )
-        if self.active:
-            self._journey.finish(self._wall_clock())
+        self._journey.finish(now)
         self._reset()
         return recap
 

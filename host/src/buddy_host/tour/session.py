@@ -153,6 +153,7 @@ class TourSession:
         now = self._wall_clock()
         began = self._journey.begin(now)
         self.active = True
+        logger.info("出發：%s", "接續上一趟" if began.resumed else "新的一趟")
         self._started_at = self._journey.trip_started_at  # 接續時，報告要涵蓋整趟
         self._schedule(fix)
         abandoned = began.abandoned
@@ -184,6 +185,11 @@ class TourSession:
             recap = TourRecap(
                 self._started_at, self._wall_clock(), len(self._events), self.stopped_reason
             )
+            logger.info(
+                "結束旅程：發布過 %d 段，停止原因：%s",
+                recap.narrations,
+                recap.stopped_reason or "無",
+            )
         if self.active:
             self._journey.finish(self._wall_clock())
         self._reset()
@@ -194,6 +200,8 @@ class TourSession:
         item = self._published.get(narration_id)
         if item is None:
             return False
+        if narration_id not in self._played:
+            logger.info("播完：%s", item.name)
         self._played.add(narration_id)
         self._journey.record_told(self._wall_clock(), item.candidate_id, item.name, item.script)
         return True
@@ -221,6 +229,7 @@ class TourSession:
         self._events = [event for event in self._events if event.id not in withdrawn]
         self._withdrawn |= withdrawn.keys()
         self._redo.update(withdrawn)
+        logger.info("換聲音：%s，撤下 %d 段重做", voice_key, len(withdrawn))
         self._ensure_worker()
 
     def narrations_after(self, seq: int) -> list[NarrationEvent]:
@@ -286,12 +295,16 @@ class TourSession:
                 await self._revoice(generation)
                 continue
             if not self._quota.admit():  # 問答先撞到額度了：不再呼叫 Claude，等恢復
+                logger.info("額度還沒恢復，這次先不準備")
                 self._pending = None
                 # 這次沒準備成：忘掉錨點，之後不論誰先把閘門打開，下一次回報都會補做，
                 # 不必等人走滿重新準備的距離
                 self._anchor = None
                 return
             fix, self._pending = self._pending, None
+            where = f"{fix.location.lat:.4f},{fix.location.lon:.4f}"
+            logger.info("開始準備介紹：%s", where)
+            started = self._monotonic()
             try:
                 prepared = await self._preparer.prepare(
                     fix.location,
@@ -304,16 +317,16 @@ class TourSession:
                 )
             # 停止準備（清掉 _pending）之後仍回到迴圈：準備途中換了聲音的重做不呼叫 Claude，照樣做
             except LlmBudgetExhaustedError:
-                self._stop(generation, "llm_budget")
+                self._stop(generation, "llm_budget", started)
                 continue
             except QuotaExceededError as error:
-                self._stop(generation, "quota", error.resets_at)
+                self._stop(generation, "quota", started, error.resets_at)
                 continue
             except ForbiddenModelError:
-                self._stop(generation, "forbidden_model")
+                self._stop(generation, "forbidden_model", started)
                 continue
             except Exception:  # 一次準備失敗（網路、逾時…）不結束整趟，等下次移動再試
-                logger.exception("為 %s 準備介紹失敗", fix.location)
+                logger.exception("準備介紹失敗（花了 %.0f 秒）：%s", self._elapsed(started), where)
                 self._failed_at = self._monotonic()
                 continue
             if generation != self._generation:
@@ -321,6 +334,10 @@ class TourSession:
             self._failed_at = None
             for item in prepared:
                 self._publish_if_current(generation, item)
+            logger.info("準備完成：花了 %.0f 秒，做好 %d 段", self._elapsed(started), len(prepared))
+
+    def _elapsed(self, started: float) -> float:
+        return self._monotonic() - started
 
     async def _revoice(self, generation: int) -> None:
         items, self._redo = list(self._redo.values()), {}
@@ -334,7 +351,9 @@ class TourSession:
         for item in redone:
             self._publish_if_current(generation, item)
 
-    def _stop(self, generation: int, reason: str, resets_at: float | None = None) -> None:
+    def _stop(
+        self, generation: int, reason: str, started: float, resets_at: float | None = None
+    ) -> None:
         if generation != self._generation:
             return
         self._pending = None
@@ -345,7 +364,7 @@ class TourSession:
             self._anchor = None
         else:
             self._stopped_reason = reason
-        logger.warning("停止準備介紹：%s", reason)
+        logger.warning("停止準備介紹：%s（準備了 %.0f 秒）", reason, self._elapsed(started))
 
     def _publish_if_current(self, generation: int, item: PreparedNarration) -> None:
         # 聲音不對的是換聲音之前做好、已經撤下等重做的（例如準備做完時整批回傳的那幾段）
@@ -360,6 +379,7 @@ class TourSession:
         self._seq += 1
         self._audio[item.candidate_id] = item.wav_path
         self._published[item.candidate_id] = item
+        logger.info("發布介紹 #%d：%s（%.1f 秒）", self._seq, item.name, item.audio_seconds)
         self._events.append(
             NarrationEvent(
                 self._seq,

@@ -808,3 +808,19 @@ async def test_cancelling_a_finished_or_unknown_answer_changes_nothing(persona):
     assert service.cancel(answer.id) is False
     assert service.cancel("nope") is False
     assert service.answer(answer.id).status == "done"
+
+
+async def test_the_log_says_how_each_question_ended_without_the_question_itself(persona, caplog):
+    caplog.set_level("INFO", "buddy_host")
+    service, _ = make(persona, FakeLlm([QuotaExceededError("limit"), "不會用到"]))
+
+    first = service.ask("這附近有廁所嗎？", FIX)
+    await service.wait_idle()
+    second = service.ask("這附近有廁所嗎？", FIX)
+    await service.wait_idle()
+
+    story = [record.getMessage() for record in caplog.records]
+    assert f"收到問題 {first}" in story
+    assert any(m.startswith(f"回答結束 {first}：failed（quota），花了 ") for m in story)
+    assert any(m.startswith(f"回答結束 {second}：failed（quota），花了 ") for m in story)
+    assert "廁所" not in caplog.text

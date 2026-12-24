@@ -24,6 +24,25 @@ uv run python -m buddy_host --live                # 同上，上限取 config.to
 | `journey.json` | 旅程記憶：這趟去過哪裡、永久記錄講過的景點與稿子（是位置歷史，不入 repo；壞檔會改名留存） |
 | `out/`、`cache/` | 合成產物、驗收紀錄、Overpass／Wikipedia 快取 |
 | `out/reports/` | 每趟一份用量報告 `tour-<開始時間>.json`（見下方「額度與用量報告」） |
+| `logs/host.log` | 主機日誌（見下方「日誌」） |
+
+## 日誌（`buddy_host.logs`）
+
+`~/.buddy-host/logs/host.log`；在終端機手動執行時也印到畫面上。每一行（含 traceback 與 uvicorn 的存取紀錄）都是
+`時間＋時區 等級 來源：內容`：
+
+```
+2026-12-25 15:04:05+0800 INFO buddy_host.tour.session：出發：新的一趟
+2026-12-25 15:04:05+0800 INFO buddy_host.tour.session：開始準備介紹：25.0560,121.5100
+2026-12-25 15:07:12+0800 INFO buddy_host.tour.session：發布介紹 #1：霞海城隍廟（34.7 秒）
+2026-12-25 15:07:12+0800 INFO buddy_host.tour.session：準備完成：花了 187 秒，做好 1 段
+```
+
+- 旅程事件：出發／接續、準備的開始與結果（花了幾秒、做好幾段、失敗原因）、發布、播完、停止原因、額度恢復、換聲音、結束；
+  問答只記編號與結果，不記問題內容。只看旅程、不看存取紀錄：`grep -v uvicorn.access host.log`。
+- 每個檔案 10 MB、留 5 份舊的（`host.log.1`～`.5`），合計最多 60 MB。launchd 接住的 `host.out.log`／`host.err.log` 不會自己輪替，
+  所以常駐時日誌不往那裡寫；裡面只剩日誌設定好之前就失敗的錯誤（例如套件沒裝）。
+- App 的 token、`sk-ant-…` 與 IP／`*.ts.net` 位址（127.x 除外）寫出去之前就遮掉。**裡面仍有去過的地方與座標**，貼到公開的 issue 之前先看過。
 
 ## 語音管線（`buddy_host.speech`）
 

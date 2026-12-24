@@ -94,7 +94,7 @@ scripts/setup-home-host.sh           # 一步一步做：Tailscale → FileVault
 
 ```bash
 scripts/host-service.sh status       # 是否載入、pid、重啟次數、/health
-scripts/host-service.sh logs [-f]    # ~/.buddy-host/logs/host.{out,err}.log
+scripts/host-service.sh logs [-f]    # ~/.buddy-host/logs/host.log（自動輪替，合計最多 60 MB）
 scripts/host-service.sh restart      # 改了 config.toml（例如 max_llm_calls）或拉了新程式碼後
 scripts/host-service.sh uninstall    # 要手動跑重播或 --max-llm-calls 時先停掉（同一個 port）
 ```

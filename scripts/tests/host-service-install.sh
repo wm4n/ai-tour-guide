@@ -77,4 +77,12 @@ status="$(run_install)"
 [[ "$status" -ne 0 ]] || fail "token 空白卻安裝成功"
 [[ ! -e "$plist" ]] || fail "token 空白卻留下 plist"
 
-echo "PASS: 正式安裝（/bin/bash $(/bin/bash -c 'echo $BASH_VERSION')）四種情況"
+# 5. logs：看得到主機自己輪替的 host.log
+setup "100.64.0.1" "$secret" 0
+mkdir -p "$work/home/.buddy-host/logs"
+echo "2026-12-25 15:04:05+0800 INFO buddy_host.tour.session：出發：新的一趟" > "$work/home/.buddy-host/logs/host.log"
+env -u BUDDY_HOST_HOME HOME="$work/home" /bin/bash "$script" logs > "$work/out.txt" 2>&1 || fail "logs 結束碼不是 0"
+grep -q "出發：新的一趟" "$work/out.txt" || fail "logs 沒有印出 host.log"
+if grep -q "還沒有 log" "$work/out.txt"; then fail "host.err.log 還不存在時，logs 說還沒有 log"; fi
+
+echo "PASS: 正式安裝四種情況、logs（/bin/bash $(/bin/bash -c 'echo $BASH_VERSION')）"

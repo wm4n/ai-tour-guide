@@ -10,16 +10,21 @@
 
 import argparse
 import dataclasses
+import logging
 import sys
 from pathlib import Path
 
 import uvicorn
 
+from buddy_host import __version__
 from buddy_host.app import create_app
 from buddy_host.config import default_home, load_config
 from buddy_host.llm.claude_cli import ClaudeSettings
+from buddy_host.logs import configure_logging, hide_from_logs
 from buddy_host.speech.phrases import warn_if_phrases_missing
 from buddy_host.speech.voice import find_voice, read_current_voice, voice_key
+
+logger = logging.getLogger("buddy_host.main")  # 以 python -m 執行時 __name__ 是 __main__
 
 PERSONA = Path(__file__).resolve().parents[2] / "config" / "buddy.md"
 DAY = 24 * 3600
@@ -141,19 +146,26 @@ def ensure_bindable(host: str, port: int) -> None:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(address)
     except OSError as error:
-        sys.exit(
-            f"綁不到 {host}:{port}（{error}）；開機時 Tailscale 可能還沒拿到位址，"
-            "launchd 會再重試；也可能是 port 已被另一個主機占用（scripts/host-service.sh status）"
+        logger.error(
+            "綁不到 %s:%d（%s）；開機時 Tailscale 可能還沒拿到位址，"
+            "launchd 會再重試；也可能是 port 已被另一個主機占用（scripts/host-service.sh status）",
+            host,
+            port,
+            error,
         )
+        sys.exit(1)
 
 
 def main() -> None:
     args = build_parser().parse_args()
     check_exclusive(args)
 
-    config = load_config()
-    ensure_bindable(config.listen_host, config.listen_port)
     home = default_home()
+    configure_logging(home)  # 最先做：設定檔寫壞這類啟動失敗也要留下時間與原因
+    config = load_config()
+    if config.token:
+        hide_from_logs(config.token)
+    ensure_bindable(config.listen_host, config.listen_port)
     # App 最後選的聲音（voice/current）優先於 config.toml；只在這裡解析一次
     config = dataclasses.replace(config, voice=read_current_voice(home, config.voice))
     warn_if_phrases_missing(home, config.voice)
@@ -192,6 +204,12 @@ def main() -> None:
     ) is not None:
         preparer, answerer, change_voice = build_real_services(cap, config.voice)
 
+    logger.info(
+        "主機啟動：版本 %s，%s，聲音 %s",
+        __version__,
+        "重播模式" if args.replay_dir else f"Claude 上限 {cap} 次" if preparer else "閒置模式",
+        config.voice,
+    )
     app = create_app(
         config,
         preparer,
@@ -208,6 +226,7 @@ def main() -> None:
         host=config.listen_host,
         port=config.listen_port,
         timeout_keep_alive=KEEP_ALIVE_SECONDS,
+        log_config=None,  # 用我們的格式（logs.py）；uvicorn 預設的沒有時間
     )
 
 

@@ -555,3 +555,11 @@ M3 上的驗證（2026-12-12；暫存家目錄、label `com.wm4n.buddy-host.test
 - `testflight.sh --check` 在 M3：team 未完成（本分支 pbxproj 仍是 `83H7BFDF44`，Xcode 只認得 `NFJKB548U7`），phrases 已完成。
 - host 794 項、ruff 乾淨；兩支 `--check` 假指令測試通過（反向驗證：讓 `check_power` 呼叫 sudo，測試會紅）；`shellcheck scripts/*.sh scripts/tests/*.sh` 無輸出。
 - 還沒驗、要在 M6 上做：真實模式（`--live`）在 launchd 底下呼叫 Claude、開機自動登入後自動上線、斷電恢復、iPhone 走 4G＋Tailscale。
+
+## #49 主機日誌（2026-12-25，分支 `feat/host-log`）
+
+- `buddy_host.logs`：`~/.buddy-host/logs/host.log`，每一行（含 traceback、uvicorn 存取紀錄）都有時間、時區與等級；`RotatingFileHandler` 10 MB × 6；寫出前遮掉 App token、`sk-ant-…`、IP 與 `*.ts.net`。
+- launchd 的 `host.err.log` 不會自己輪替，所以只有 stderr 是終端機時才同時印到畫面；沒接住的例外、設定檔寫壞、綁不到 port 都改寫進 `host.log`（每 10 秒重啟一次也不會無限長大）。
+- 旅程記錄準備的開始／完成／失敗與耗時、發布、播完、停止原因、額度恢復、換聲音、結束；問答只記編號與結果。
+- `host-service.sh logs`、`install` 失敗時的提示改看 `host.log`。
+- 第三方套件只留警告以上（httpx 的 INFO 會把查詢的座標整串寫出來）。

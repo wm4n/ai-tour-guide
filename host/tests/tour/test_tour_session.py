@@ -904,3 +904,67 @@ async def test_a_preparation_that_stops_the_tour_still_lets_the_redo_run(tmp_pat
 
     assert session.stopped_reason == "llm_budget"
     assert voices_of(session) == [("A", "M1@1.2")]  # 重做不呼叫 Claude：照樣做
+
+
+# 日誌：走完一趟，要能從日誌看出什麼時候在準備、發布了什麼、為什麼停下、什麼時候恢復
+
+
+def messages(caplog) -> list[str]:
+    # 測試的 wav 是假的，讀不到各句起點的警告不算在內
+    return [r.getMessage() for r in caplog.records if r.name != "buddy_host.speech.units"]
+
+
+async def test_the_log_tells_the_story_of_a_tour(tmp_path, caplog):
+    caplog.set_level("INFO", "buddy_host")
+    clock = iter(range(0, 10_000, 40))  # 每看一次時間就過 40 秒
+    preparer = FakePreparer(tmp_path, [["A", "B"], []])
+    session = TourSession(preparer, monotonic=lambda: next(clock))
+
+    session.start(fix())
+    await session.wait_idle()
+    session.mark_played("wiki:A")
+    session.mark_played("wiki:A")  # 重送的不重複記
+    session.report(fix(north_of(START, 300)))
+    await session.wait_idle()
+    session.end()
+
+    assert messages(caplog) == [
+        "出發：新的一趟",
+        "開始準備介紹：25.0560,121.5100",
+        "發布介紹 #1：A（31.5 秒）",
+        "發布介紹 #2：B（31.5 秒）",
+        "準備完成：花了 40 秒，做好 2 段",
+        "播完：A",
+        "開始準備介紹：25.0587,121.5100",
+        "準備完成：花了 40 秒，做好 0 段",
+        "結束旅程：發布過 2 段，停止原因：無",
+    ]
+
+
+async def test_the_log_says_why_preparing_stopped_and_when_it_resumed(tmp_path, caplog):
+    caplog.set_level("INFO", "buddy_host")
+    now = 1_000.0
+    preparer = FakePreparer(tmp_path, [QuotaExceededError("limit", resets_at=2_000.0), ["A"]])
+    session = TourSession(preparer, wall_clock=lambda: now)
+
+    session.start(fix())
+    await session.wait_idle()
+    now = 2_000.0
+    session.report(fix())
+    await session.wait_idle()
+
+    story = messages(caplog)
+    stopped = next(i for i, m in enumerate(story) if m.startswith("停止準備介紹：quota（準備了"))
+    resumed = story.index("過了額度恢復時間，重新呼叫 Claude")
+    assert "Claude 額度用完，17 分鐘後再試" in story[:resumed]
+    assert stopped < resumed < story.index("發布介紹 #1：A（31.5 秒）")
+
+
+async def test_the_log_says_how_long_a_failed_preparation_took(tmp_path, caplog):
+    session = TourSession(FakePreparer(tmp_path, [RuntimeError("網路斷了")]))
+
+    session.start(fix())
+    await session.wait_idle()
+
+    failed = next(r for r in caplog.records if r.getMessage().startswith("準備介紹失敗（花了"))
+    assert failed.levelname == "ERROR" and "網路斷了" in caplog.text

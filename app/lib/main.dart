@@ -19,6 +19,7 @@ import 'qa/fixed_question_recognizer.dart';
 import 'qa/photo_source.dart';
 import 'qa/qa_controller.dart';
 import 'tour/geolocator_location_source.dart';
+import 'tour/stop_reminder.dart';
 import 'tour/tour_controller.dart';
 import 'ui/home_screen.dart';
 import 'voice/phrase_store.dart';
@@ -74,6 +75,7 @@ Future<void> main() async {
         }),
         audioInterruptionsProvider.overrideWithValue(interruptions),
         remoteControlsProvider.overrideWithValue(remote),
+        stopReminderProvider.overrideWithValue(LocalNotificationReminder()),
         locationSourceProvider.overrideWithValue(GeolocatorLocationSource()),
         narrationPlayerProvider.overrideWith((ref) {
           final player = JustAudioNarrationPlayer(interruptions: interruptions);

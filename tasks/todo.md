@@ -444,90 +444,27 @@ PR 上的獨立整合審查（https://github.com/wm4n/ai-tour-guide/pull/26）�
 
 驗證：host 661 項、ruff 乾淨。
 
-## #33 設定頁：看到主機上的聲音並試聽（2026-10-29，分支 `feat/voice-settings-list`）
+## M6 安裝與固定短句 `--auto`（2026-10-28，分支 `docs/m6-voice-phrases`）
 
-- 主機：`voice.toml` 接受 `display_name`、`description`；`GET /v1/voices`（只列有 `voice.toml` 的資料夾、含 `key`、`phrases_ready`、`current`，每次重讀硬碟，壞掉的 `voice.toml` 只略過那一個）；`GET /v1/voices/{name}/phrases/{number}`（只認清單上的聲音與 `PHRASES` 編號，不拿輸入拼路徑）。`current` 這張仍是 `config.toml` 的 `voice`，狀態檔是 #34。
-- App：齒輪改開完整設定頁（聲音／家裡的主機）；聲音清單、反灰、目前聲音未準備或不在清單上的警示；離線時顯示最後一次看到的目前聲音（存在 SharedPreferences）。
-- 試聽：從主機下載 7 號短句、用自己的播放器（`buddy_preview.wav`）播；沿用 `beginQuestion`／`endQuestion`，`endQuestion` 在 `finally`，下載失敗也一定放開，旅程不會卡住。連按別的聲音：先占住再停前一段，介紹不會在兩段試聽之間被接回去。發問中不能試聽。
-- `contract/voices.json`：主機與 App 讀同一份回應。範例顯示名稱用「示範女聲／示範男聲」，真正的名稱只放主機的 `voice.toml`。
-- `/code-review` 後修：`VoiceState` 補 `copyWith`；試聽失敗區分「短句沒準備（404）」與「連不上主機」；目前聲音不在清單上要警示。
-- 沒照建議改的：設定頁測試留在 `home_screen_test.dart`（從齒輪進去的整合測試、共用同一組 provider）；`beginQuestion` 不改名（語意是「占住介紹」，試聽與發問共用）。
+M6（Apple M6、32 GB、macOS 27.0）照 `docs/home-mac-setup.md` 安裝：第 1、3 節完成（`uv sync --group speech` 34 秒、pytest 703 項全過、MPS 可用）；
+Tailscale、Claude token、第 6 節啟動前驗證、第 8、9 節使用者決定先跳過。
 
-- PR #41 review 後修：試聽播放器丟出非網路錯誤（壞掉的 wav）時顯示「無法播放」，不再成為未處理的例外。
+第 7 節四個聲音在 M6 當地重新產生（不從 M3 複製）；聲音在 repo 一律用中性代號 F2、F3、M1、M2，語速都是 1.2。
 
-驗證：host 721 項、ruff 乾淨；App 314 項、analyze 乾淨。試聽的音質要等 #37 實機驗收時人耳聽。
+| 聲音 | 1 | 2 | 3 | 4 | 6 | 7 | 第一輪 | `--max-seeds 20` 重跑 |
+|---|---|---|---|---|---|---|---|---|
+| F2 | ✅ | ✅（重跑 seed 4） | ✅ | ✅ | ✅（重跑 seed 5） | ✅ | 339 秒 | 298 秒（2、6） |
+| F3 | ✅（重跑 seed 3） | ❌ 20 個都沒過 | ✅（重跑 seed 13） | ✅ | ❌ 20 個都沒過 | ✅ | 379 秒 | 676 秒（1、2、3、6） |
+| M1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 178 秒 | — |
+| M2 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | 317 秒 | — |
 
-## #34 從設定頁切換聲音（2026-10-29，分支 `feat/voice-switch`）
+- 速度：每個 seed 7–10 秒，一個聲音 3–6 分鐘（M3 約 15–50 分鐘）；四個聲音含重跑約 36 分鐘。第一次另外下載模型約 2 分鐘（KittenTTS 約 2 GB、Whisper 約 460 MB）。
+- 2 號句「喔，這個有意思，我想想看。」：M3 上兩個聲音 20 個 seed 都沒過；M6 上 M1、M2 第一輪就過，F2 重跑到 20 個有過，F3 仍然沒過。
+- 沒過的版本逐筆看轉寫：多半是真的合成失敗——短句被生成成 7–10 秒，Whisper 在多出來的雜音上寫出幻覺字幕或只聽出開頭一個字；F2 的 6 號第一輪把「接著」唸成接近「接住」（M1、M2 同一句都過）。不是指標誤判，所以加 seed 是對的處理。
+- 試聽（使用者）：F2 的 2、3 號維持自動採用的版本；M1 的 2 號換 seed 99、3 號換 seed 314（自動採用的 2 號「喔」被聽成「我」）；M2、F3 維持現狀。
+- F3 維持「短句未準備」（2、6 號）。
 
-- 主機：`POST /v1/voice`（不存在 404；短句未準備、缺參考錄音或逐字稿 409；切到目前聲音 200 不做事）。立刻回應，合成器在下一個合成單位才換（#38 的 `change_voice`；回答整題用同一個聲音），切換時重讀 `voice.toml`。選擇存在 `voice/current`（原子寫入），`main()` 只解析一次、優先於 `config.toml`，記的聲音不見了就退回。啟動時目前聲音短句未準備會在日誌警告。
-- 換聲音時介紹準備器的聲音鍵跟著換。**這一批開始後聲音換了**，剩下的只存稿不合成；合成到一半換了，就丟掉那段音檔（排程器在單位之間換聲音，那段可能混了兩個聲音），不發布也不寫入任何聲音的快取。稿子都留著，之後用新聲音重新合成，不再呼叫 Claude。#31 原本的測試斷言「合成到一半換了仍存在起始聲音底下」，那時聲音不會在執行中換，這次改成新的預期。
-- App：點選聲音後，先把 6 句固定短句全部下載進記憶體，再一次存進手機的 `文件/phrases/<聲音鍵>/`（先寫 `.tmp` 再 rename）。接著 `POST /v1/voice`，成功才記住。任何一步失敗（含手機存不下）都不換，並提示原因。切換中，那一列顯示進度，仍可以再點別的聲音（包括點回原本的聲音來取消），以最後一次為準。**換聲音的請求照點選順序送**（用 tail future 串起來）；mutation 測試確認，拿掉串接後「依點選順序」的測試會紅。
-- 固定短句優先念手機裡目前聲音的檔案，念的當下才 `ref.read`。不用 watch，否則試聽或切換時會重建播放器，把正在念的短句切掉。手機裡沒有就退回 App 內建的。
-- 目前聲音以主機為準：開設定頁、或連線從斷到通（HomeScreen 的 `ref.listen`）時同步，手機裡沒有它的短句就自動下載，不送 POST。
-- `/code-review` 後修：抽出 `find_voice`；`select()` 改用 `_currentOf`；存檔失敗要提示；切換中可以點回原本的聲音；prefs 常數改名；測試 helper 去重。
-- 沒照建議改的：`voice_api.dart` 兩段雙 catch 維持（和 `tour_api.dart` 一致）；`warn_if_phrases_missing` 回傳 bool 留著給測試；`select()` 的世代計數加 tail future 留著（兩件事各有測試擋：放棄過期的下載、依序送請求）。
-- 留給後續票：「這段播完就換，下一段準備中…」的提示，以及已準備好、未播的舊聲音介紹丟掉重做，屬於 #35；`played_ids` 與停住佇列屬於 #36。
+**文件已修**：Tailscale cask 要 sudo、四個聲音與 `voice.toml` 的搬法、模型下載量、M6 實測耗時、重跑指令、2、3 號試聽與換候選的方法。
 
-- PR #42 review 後修：連上主機補下載短句時，存檔失敗只記錄、不丟出例外；切換成功時，作廢在那之前送出的清單請求，舊的回應不會把剛換好的聲音蓋回去。
+**工具的小缺口（沒改）**：`--auto` 不記錄沒通過版本的轉寫（要分辨唸錯或誤判得另外重跑）；語氣詞開頭的句子轉寫是空的時候只顯示 `x`，一般句子會顯示 `no words recognised`。
 
-驗證：host 742 項、ruff 乾淨；App 342 項、analyze 乾淨。
-
-## #35 旅程中切換：沒播的舊介紹以新聲音重做（2026-10-31，分支 `feat/voice-switch-redo`）
-
-- 主機：每段介紹事件與 narrations 回應帶 `voice`（聲音鍵），`POST /v1/voice` 接受 `playing_id`；端點改成 `async`，在事件迴圈上一次做完（不再用 thread lock），合成器與介紹一起換。`TourSession.change_voice` 撤下已發布、App 還沒回報播完的介紹（`playing_id` 那段除外），**先於下一次準備**呼叫 `preparer.revoice`：把撤下的稿子用新聲音重新合成，不重新排序、不呼叫 Claude。撤下的景點這趟維持排除，重做失敗也一樣。`preparer.voice_key` 改由旅程負責。
-- **偏離 issue 原文**：issue 寫「以最後一次位置重新準備」，但快取指紋含「這趟剛講過什麼」，切換前只要剛播完一段，重新準備時指紋就對不上，會重寫稿，違反「不多耗 Claude」。設計文件主機第 3 點已一併更新。
-- 準備器：改成每段都用做好當下的聲音合成。#34 的「這一批開始後換了聲音，剩下的只存稿不合成」改成直接用新聲音合成，相關測試改成新的預期。稿子在合成前先存。合成途中換過聲音就丟掉重做，用換聲音的次數判斷（不比聲音鍵，換走又換回也認得出來）。重播模式的準備器也會標聲音鍵。
-- App：`NarrationInfo`／`NarrationPoll` 加上 `voice`。旅程 controller 自己記 `_voiceKey` 和換聲音的次數：
-  - 換聲音之前送出的輪詢不採用，游標不動。只收目前聲音的介紹。主機的聲音不同就跟上，並補下載短句（`voiceProvider.refresh()`）。
-  - 換聲音時，佇列裡別的聲音的介紹丟掉，並移出 `_seen`。正在等音檔的那段，音檔回來時不播。換聲音之後才回來的 404 不記成不存在。
-  - 使用者換聲音後，畫面提示「這段播完就換，下一段準備中…」（#34 留下的）。
-- contract 新增 `tour-narrations.json`。
-- `/code-review` 後修：準備途中換聲音、這次準備又用完次數或撞到額度，重做照樣進行；拿掉重複的快取判斷；切換前就先回 404 的那段，重做版仍進得來；等音檔時換過聲音（含換走又換回）一律不播；跟上主機時不提示。
-- 沒照建議改的：`_synthesize` 收一個還沒有音檔的 `PreparedNarration`（`Path()` 佔位）；兩個 controller 互相依賴（換聲音本來就跨兩邊）；聲音鍵仍是字串（沿用既有慣例）；`_synthesize` 的重做迴圈沒有上限（每多一圈都要使用者再換一次聲音）。
-- 已知的縫：使用者換聲音時，如果「主機已換、POST 回應還沒到」的空檔剛好有輪詢回來，那次切換不會顯示提示（窗口很窄）。重做要等進行中的那一批準備做完才開始。
-- mutation 檢查（拿掉後測試會紅）：
-  - 主機：發布時檢查聲音、撤下的景點排除、合成用換聲音次數判斷、快取輪到時才看。
-  - App：不採用舊輪詢、等音檔的那段不播、移出 `_seen`、只收目前聲音、404 的換聲音次數判斷。
-- 留給後續票：點選就停住佇列、`played_ids`、被打斷的那段不接續（#36）；實機驗收（#37）。
-
-驗證：host 767 項、ruff 乾淨；App 360 項、analyze 乾淨。
-
-## #36 切換不會讓講過的段落再講一次（2026-10-31，分支 `feat/voice-switch-played`）
-
-- 主機：`POST /v1/voice` 接受 `played_ids`，先檢查 404／409，再逐一 `mark_played`（不認得的忽略），最後才撤下未播介紹。**切到目前聲音也照記**（設定頁允許切換中點回原本的聲音，App 收到 200 就清掉待送回報，主機不能漏記）；設計文件主機第 2 點一併更新。README 換聲音段落補上 `playing_id`／`played_ids`，拿掉 #35 已過時的「照樣播出（另案）」。
-- App：
-  - `TourController.holdForVoiceSwitch`／`releaseVoiceSwitch`（計數，和發問的 hold 同一套寫法）：`select` 一開始就停住，`finally` 放開。停住時不開始新介紹、等音檔回來的那段放回佇列、被打斷的那段不接續；失敗就照常播。計數不跟旅程歸零：切換途中重新出發，新的這趟也等切換完成才開播。
-  - `playbackReport`（`PlaybackReport` record）在送出請求當下才取：`playingId` 排除被打斷的那段；`playedIds`＝`_unreportedPlayed`＋被打斷的那段。成功後只清掉這次送出的。
-  - 換成了：被打斷的那段不接續、替它收尾（`_busy`、`_playing`，否則新聲音的介紹開不了）。請求送出後才被打斷的（主機不知道）照一般播完回報。聲音沒變（點回原本的）就照常接續。
-  - 抽出 `_notePlayed`（播完回報共用，含 20 筆上限）。
-- mutation 檢查（拿掉後測試會紅）：等音檔那段放回佇列、被打斷的不放進／不收尾／不丟、清掉已送回報、`playingId` 排除被打斷的、請求後才打斷要另外回報、旅程歸零 hold。`_evaluate` 與 `_resumeInterrupted` 的 hold 檢查各自和後一層是雙重防護（同 `paused`），單獨拿掉不紅、兩層一起拿掉才紅。
-- `/code-review` 後修：抽 `_notePlayed`（原本被打斷那段的回報沒有上限）；設計文件第 63 行改成和實作一致；補「空檔播完且回報沒送到」「切換途中重新出發」兩個測試。
-- 沒照建議改的：`_dropInterrupted` 沒等前一次播放收尾就清 `_busy`（播放器已在打斷時停掉，下一段還要下載音檔）；`_resumeInterrupted` 清掉 `_interrupted`、等收尾的那一瞬間點新聲音，那段會當成 `playing_id` 送出並用舊聲音接完（主機不重做，不會重講）；主機回的聲音不在清單上（`key == null`）時不清待送回報（之後照常重送，主機冪等）；`_voiceHolds > 0` 散在四處沒收成 getter（各處和 `paused`／`_questionHolds` 的組合不同）。
-
-驗證：host 770 項、ruff 乾淨；App 373 項、analyze 乾淨。
-
-## #15 主機常駐與 TestFlight（2026-12，分支 `feat/host-resident`）
-
-設計 `docs/superpowers/specs/2026-12-10-host-resident-design.md`，計畫 `docs/superpowers/plans/2026-12-12-host-resident.md`。
-
-- 主機：`config.toml` 新增 `max_llm_calls`（正整數，預設 40）；新旗標 `--live`＝真實模式、上限取設定檔，`--max-llm-calls` 仍優先；不帶旗標維持閒置（503）。
-- `buddy_host.service`：用 `plistlib` 產生 LaunchAgent plist（`KeepAlive`、`RunAtLoad`、`ThrottleInterval` 10 秒、PATH 以 `claude` 所在目錄開頭、直接用 `host/.venv/bin/python`），另有 `health-url`、`require-tailscale`。
-- `scripts/host-service.sh`：`install`（事前檢查 config、loopback、token 長度、用 launchd 的 PATH 跑 `claude --version`；已載入就先 bootout；log 超過 20 MB 輪替；等 `/health` 30 秒）、`uninstall`、`restart`、`status`、`logs`。
-- `scripts/setup-home-host.sh`：Tailscale → FileVault → 自動登入 → 電源 → 常駐服務 → 手機；`--check` 唯讀（`scripts/tests/setup-home-host-check.sh` 用假指令確認不會呼叫 sudo／pmset 寫入／launchctl bootstrap 等）。
-- `scripts/testflight.sh`：團隊（從 pbxproj 讀、確認付費、有 Apple Distribution 憑證）→ App Store Connect 記錄 → 固定短句 → `flutter build ipa`（建置號預設 yyDDDHHMM，9 位數）→ Transporter → 內部測試；`--check` 唯讀（`scripts/tests/testflight-check.sh`）。
-- `docs/home-mac-setup.md` 第 5 節改成步驟腳本與常駐後的操作。
-- 和設計不同：plist 由 Python 產生，不放 `host/deploy/` 範本（可單元測試）；`Info.plist` 不加 `ITSAppUsesNonExemptEncryption`（那是代使用者向 Apple 聲明，改由腳本提示在 App Store Connect 回答）。
-- 依賴 PR #45：keep-alive 30 秒與簽章團隊 `NFJKB548U7` 只在 #45 上；#45 合併後 rebase，出門前 #45 必須已合併。
-
-M3 上的驗證（2026-12-12；暫存家目錄、label `com.wm4n.buddy-host.test`、`127.0.0.1:18765`、重播模式，不呼叫 Claude）：
-
-- 安裝：`/health` 有回應；plist 通過 `plutil -lint`，`ProgramArguments` 是 `host/.venv/bin/python` 絕對路徑，PATH 以 `/opt/homebrew/bin` 開頭；`env -i` 底下 `claude --version` 通過。
-- 重複安裝：先 bootout 舊的再載入，成功。
-- 自動重啟：`kill` 主機程序，第 11 秒 launchd 拉起新 pid、`/health` 恢復（`ThrottleInterval` 10 秒）。
-- 綁不到位址：先占住 port 再安裝，`install` 等 30 秒後 exit 1 並印出錯誤 log；之後 25 秒內 `runs` 3 → 6、仍保持載入；釋放 port 後第 9 秒恢復。
-- 正式安裝（非重播）而 `listen_host` 是 127.0.0.1：exit 1，提示改成 Tailscale 位址，沒有寫入 plist。
-- 移除：`launchctl print` 找不到、plist 已刪、port 已關，`~/Library/LaunchAgents` 沒有殘留；真實的 `~/.buddy-host` 沒有被寫入。
-- `setup-home-host.sh --check` 在 M3：tailscale／autologin／power／service 未完成、filevault 已完成（這台本來就關著）、phone 需人工；`pmset -g` 前後設定值相同。
-- `testflight.sh --check` 在 M3：team 未完成（本分支 pbxproj 仍是 `83H7BFDF44`，Xcode 只認得 `NFJKB548U7`），phrases 已完成。
-- host 794 項、ruff 乾淨；兩支 `--check` 假指令測試通過（反向驗證：讓 `check_power` 呼叫 sudo，測試會紅）；`shellcheck scripts/*.sh scripts/tests/*.sh` 無輸出。
-- 還沒驗、要在 M6 上做：真實模式（`--live`）在 launchd 底下呼叫 Claude、開機自動登入後自動上線、斷電恢復、iPhone 走 4G＋Tailscale。

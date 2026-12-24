@@ -65,7 +65,7 @@ Matt Pocock's flow for each piece of work, with one GitHub milestone per version
 3. **Grill**: a subagent acting as PM grills the design until no questions remain. Record the answers in the design document and the parent issue. Take only the questions listed under "Ask the human only for" to the human.
 4. **Tickets**: split the parent issue into sub-issues that each deliver something verifiable, with native GitHub `blocked_by` dependencies.
 5. **Implement**: one ticket at a time in dependency order, on its own branch, test first.
-6. **Review and merge**: open a PR. Merge it yourself once CI is green and a subagent that didn't write the code has reviewed the diff with no blocking findings left. Then close the issue with the evidence.
+6. **Review and merge**: open a PR. Merge it yourself once CI is green and a subagent that didn't write the code has reviewed the diff with no blocking findings left. If GitHub has no macOS runner for the `Scripts` workflow, running `scripts/tests/*.sh` on a Mac at the same commit counts instead; say so in the PR. Then close the issue with the evidence.
 7. **Record**: add the outcome to `tasks/todo.md`, and corrections to `tasks/lessons.md`.
 
 `/grill-me`, `/to-tickets` and `/implement` can only be started by the human. Do the equivalent steps above yourself instead of waiting for them.

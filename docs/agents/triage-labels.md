@@ -13,3 +13,12 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
 Edit the right-hand column to match whatever vocabulary you actually use.
+
+## Labels added by this repo
+
+| Label          | Meaning                                                                                  |
+| -------------- | ---------------------------------------------------------------------------------------- |
+| `needs-human`  | Blocked on a decision or authorisation from the human. Only the human's answer clears it |
+| `release-plan` | The one issue per version that holds its plan and outdoor test steps                      |
+
+`ready-for-human` means a person has to *do* something (walk outside, use the iPhone); `needs-human` means a person has to *decide* something.

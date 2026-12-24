@@ -6,6 +6,13 @@
 - 不再使用 OpenSpec（`opsx:*`）；`openspec/` 只保留 v1 歷史。
 - `grill-me`、`to-tickets`、`implement`、`setup-matt-pocock-skills` 設為只能由使用者以 `/指令` 啟動，agent 不能自行呼叫。
 
+## 協作模式（2026-12-25）
+
+- 使用者是投資者，也是目前唯一的使用者：只看最後成果，不逐題回答設計問題。產品、開發、驗收、合併都由 agent 負責，subagent 是工作夥伴。
+- 目前目標：使用者自己能穩定在戶外使用。先不做給別人用或收費的版本。
+- 用 GitHub issue＋milestone 管版本（沿用 Summer 的格式），開發走 Matt Pocock 的流程；**不搬** Summer 的自動化（poller、bot）。
+- `/grill-me` 等指令只有使用者能啟動，所以拷問、拆票、實作由 agent 自己做對應的步驟，不等使用者下指令（取代上面 2026-10-19 的作法）。
+
 ## 產品偏好（v2）
 
 - 語音要有人味、像朋友聊天；機器音、念稿感是失敗。

@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:buddy_tour/audio/audio_interruptions.dart';
 import 'package:buddy_tour/audio/fixed_phrase.dart';
 import 'package:buddy_tour/audio/phrase_player.dart';
 import 'package:buddy_tour/audio/remote_controls.dart';
+import 'package:buddy_tour/diagnostics/app_log.dart';
 import 'package:buddy_tour/host/host_connection.dart';
 import 'package:buddy_tour/tour/location_permission.dart';
 import 'package:buddy_tour/tour/location_source.dart';
@@ -34,6 +36,8 @@ class Harness {
   final player = FakePlayer();
   final remote = FakeRemote();
   final phrases = FakePhrases();
+  final log = FakeAppLog();
+  final interruptions = AudioInterruptions();
   var now = DateTime(2026, 10, 20, 15, 0);
   late ProviderContainer container;
 
@@ -74,6 +78,8 @@ Future<Harness> makeHarness({
       narrationPlayerProvider.overrideWithValue(h.player),
       remoteControlsProvider.overrideWithValue(h.remote),
       phrasePlayerProvider.overrideWithValue(h.phrases),
+      appLogProvider.overrideWithValue(h.log),
+      audioInterruptionsProvider.overrideWithValue(h.interruptions),
       clockProvider.overrideWithValue(() => h.now),
       playbackPolicyProvider.overrideWithValue(policy),
       tourTickIntervalProvider.overrideWithValue(const Duration(hours: 1)),
@@ -87,6 +93,361 @@ Future<Harness> makeHarness({
 }
 
 void main() {
+  group('losing the headphones', () {
+    Future<Harness> playing() async {
+      final api = FakeTourApi()..queue([info('A')]);
+      final h = await makeHarness(api: api);
+      h.location.first = nearFix();
+      await h.tour.start();
+      await h.tick();
+      expect(h.player.played, ['A']);
+      return h;
+    }
+
+    test('pauses visibly instead of moving to the speaker', () async {
+      final h = await playing();
+      h.interruptions.loseHeadphones();
+      await h.settle();
+
+      expect(h.state.paused, isTrue);
+      expect(h.state.headphonesLost, isTrue);
+      expect(h.player.events.last, 'pause');
+      expect(h.remote.updates.last.paused, isTrue);
+    });
+
+    test('continuing picks the narration up again', () async {
+      final h = await playing();
+      h.interruptions.loseHeadphones();
+      h.tour.resume();
+
+      expect(h.state.paused, isFalse);
+      expect(h.state.headphonesLost, isFalse);
+      expect(h.player.events.last, 'resume');
+    });
+
+    test('between narrations nothing new starts until continued', () async {
+      final h = await makeHarness();
+      h.location.first = nearFix();
+      await h.tour.start();
+      h.interruptions.loseHeadphones();
+      h.api.queue([info('A')]);
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      h.tour.resume();
+      await h.settle();
+      expect(h.player.played, ['A']);
+    });
+
+    test('is also shown when the user had already paused', () async {
+      final h = await playing();
+      h.tour.pause();
+      h.interruptions.loseHeadphones();
+
+      expect(h.state.headphonesLost, isTrue);
+    });
+
+    test('asking something afterwards may use the speaker', () async {
+      final h = await playing();
+      h.interruptions.loseHeadphones();
+      h.tour.beginQuestion(); // 使用者拿著手機自己開口問
+
+      expect(h.state.headphonesLost, isFalse);
+      expect(h.state.paused, isTrue); // 主動介紹仍然暫停
+    });
+
+    test('means nothing without a tour', () async {
+      final h = await makeHarness();
+      h.interruptions.loseHeadphones();
+
+      expect(h.state.paused, isFalse);
+      expect(h.state.headphonesLost, isFalse);
+    });
+  });
+
+  group('interrupted by a call', () {
+    test('is visible and starts nothing until it ends', () async {
+      final h = await makeHarness();
+      h.location.first = nearFix();
+      await h.tour.start();
+      h.interruptions.begin();
+      expect(h.state.audioInterrupted, isTrue);
+      expect(h.state.paused, isFalse);
+      expect(h.remote.updates.last.paused, isTrue); // 耳機按播放＝繼續
+      h.api.queue([info('A')]);
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      h.interruptions.end();
+      await h.settle();
+      expect(h.state.audioInterrupted, isFalse);
+      expect(h.player.played, ['A']);
+    });
+
+    test('the user can go on when the end is never announced', () async {
+      final h = await makeHarness();
+      h.location.first = nearFix();
+      await h.tour.start();
+      h.interruptions.begin();
+      h.api.queue([info('A')]);
+      await h.tick();
+
+      h.tour.resume();
+      await h.settle();
+      expect(h.interruptions.interrupted, isFalse);
+      expect(h.state.audioInterrupted, isFalse);
+      expect(h.player.played, ['A']);
+    });
+
+    test('asking something means the user wants to hear us', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.interruptions.begin();
+      h.tour.beginQuestion();
+
+      expect(h.interruptions.interrupted, isFalse);
+      expect(h.state.audioInterrupted, isFalse);
+    });
+
+    test('a narration already waiting for its audio waits too', () async {
+      final api = FakeTourApi()
+        ..queue([info('A')])
+        ..downloadGate = Completer<void>();
+      final h = await makeHarness(api: api);
+      h.location.first = nearFix();
+      await h.tour.start();
+      await h.tick();
+      h.interruptions.begin();
+      api.downloadGate!.complete();
+      await h.settle();
+      expect(h.player.played, isEmpty);
+
+      h.interruptions.end();
+      await h.settle();
+      expect(h.player.played, ['A']);
+    });
+
+    test('the unreachable phrase is not said during the call', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.interruptions.begin();
+      h.api.pollError = TourApiException('down');
+      await h.tick();
+      await h.tick(after: const Duration(seconds: 70));
+
+      expect(h.phrases.played, [FixedPhrase.startTour]);
+    });
+  });
+
+  group('while a phrase is being said', () {
+    Future<Harness> saying({Object? error}) async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(farFix(200)); // 還不到景點
+      h.api.queue([info('A')]);
+      await h.tick();
+      h.api.pollError = TourApiException('down');
+      await h.tick(after: const Duration(seconds: 70));
+      h.phrases.gate = Completer<void>();
+      h.phrases.errorOnce = error;
+      await h.tick(after: const Duration(seconds: 70));
+      return h;
+    }
+
+    test('a fix does not start a narration on top of it', () async {
+      final h = await saying();
+      expect(h.phrases.played.last, FixedPhrase.hostUnreachable);
+      await h.moveTo(nearFix());
+      expect(h.player.played, isEmpty);
+
+      h.phrases.gate!.complete();
+      await h.settle();
+      expect(h.player.played, ['A']);
+    });
+
+    test('a phrase that fails does not hold up the tour', () async {
+      final h = await saying(error: StateError('no asset'));
+      await h.moveTo(nearFix());
+
+      expect(h.player.played, ['A']);
+    });
+
+    test('nor does one left over from the previous tour', () async {
+      final h = await saying();
+      await h.tour.end();
+      h.api
+        ..pollError = null
+        ..queue([info('B')]);
+      h.phrases.gate = null;
+      h.location.first = nearFix();
+      await h.tour.start();
+      await h.tick();
+
+      expect(h.player.played, ['B']);
+    });
+  });
+
+  test('the player is told where the sentences start', () async {
+    final api = FakeTourApi()
+      ..queue([
+        const NarrationInfo(
+          seq: 1,
+          id: 'A',
+          name: '景點A',
+          lat: placeLat,
+          lon: placeLon,
+          audioSeconds: 30,
+          unitStarts: [0, 10, 20],
+        ),
+      ]);
+    final h = await makeHarness(api: api);
+    h.location.first = nearFix();
+    await h.tour.start();
+    await h.tick();
+
+    expect(h.player.unitStartsGiven.single, [0, 10, 20]);
+  });
+
+  test('a narration the player gave up on makes room for the next', () async {
+    final api = FakeTourApi()..queue([info('A'), info('B', seq: 2)]);
+    final h = await makeHarness(
+      api: api,
+      policy: const PlaybackPolicy(minGap: Duration.zero),
+    );
+    h.location.first = nearFix();
+    await h.tour.start();
+    await h.tick();
+    h.player.abandon();
+    await h.settle();
+    await h.tick();
+
+    expect(h.player.played, ['A', 'B']);
+    expect(api.played, isEmpty); // 沒播完，不算講過
+  });
+
+  group('diagnostics log', () {
+    test('records every fix with its accuracy', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(const RawFix(placeLat, placeLon, accuracy: 12.5));
+
+      expect(h.log.of('location').last, {
+        'lat': placeLat,
+        'lon': placeLon,
+        'accuracy_m': 12.5,
+      });
+    });
+
+    test('records polls, downloads and when a narration played', () async {
+      final api = FakeTourApi()..queue([info('A')]);
+      final h = await makeHarness(api: api);
+      h.location.first = nearFix();
+      await h.tour.start();
+      await h.tick();
+
+      expect(h.log.of('poll').single, containsPair('ok', true));
+      expect(h.log.of('poll').single, containsPair('new', 1));
+      expect(h.log.of('download').single, containsPair('id', 'A'));
+      expect(h.log.of('download').single, containsPair('ok', true));
+      expect(h.log.of('play_start').single, containsPair('id', 'A'));
+      expect(h.log.of('play_end'), isEmpty);
+
+      h.player.finish();
+      await h.settle();
+      expect(h.log.of('play_end').single, containsPair('completed', true));
+    });
+
+    test(
+      'records why the host could not be reached and the recovery',
+      () async {
+        final api = FakeTourApi()..pollError = TourApiException('no route');
+        final h = await makeHarness(api: api);
+        await h.tour.start();
+        await h.tick();
+        api.pollError = null;
+        await h.tick(after: const Duration(minutes: 1));
+
+        expect(h.log.of('poll').first, containsPair('ok', false));
+        expect(h.log.of('poll').first['error'], contains('no route'));
+        expect(h.log.of('host_link').map((e) => e['reachable']), [false, true]);
+      },
+    );
+
+    test('records a download that failed', () async {
+      final api = FakeTourApi()
+        ..queue([info('A')])
+        ..downloadError = TourApiException('gone', statusCode: 404);
+      final h = await makeHarness(api: api);
+      await h.tour.start();
+      await h.tick();
+      await h.tick();
+
+      expect(h.log.of('download').single, containsPair('status', 404));
+      expect(h.log.of('narration_dropped').single, {
+        'id': 'A',
+        'reason': 'gone',
+      });
+    });
+
+    test('says why a narration was dropped: too far, too old', () async {
+      final api = FakeTourApi()..queue([info('far', lat: placeLat + 0.1)]);
+      final h = await makeHarness(api: api);
+      await h.tour.start();
+      await h.tick();
+      expect(h.log.of('narration_dropped').single, {
+        'id': 'far',
+        'reason': 'too_far',
+      });
+
+      api.queue([info('old', seq: 2)]);
+      await h.tick();
+      await h.tick(after: const Duration(minutes: 31));
+      expect(h.log.of('narration_dropped').last, {
+        'id': 'old',
+        'reason': 'too_old',
+      });
+    });
+
+    test('says when a narration was dropped for another voice', () async {
+      final api = FakeTourApi()
+        ..queue([
+          const NarrationInfo(
+            seq: 1,
+            id: 'A',
+            name: '景點A',
+            lat: placeLat,
+            lon: placeLon,
+            audioSeconds: 30,
+            voice: 'F2@1.2',
+          ),
+        ], voice: 'F2@1.2');
+      final h = await makeHarness(api: api);
+      await h.tour.start();
+      await h.tick();
+      h.tour.useVoice('M1@1.2');
+
+      expect(h.log.of('narration_dropped').single, {
+        'id': 'A',
+        'reason': 'voice_changed',
+      });
+    });
+
+    test('records pausing, resuming and the tour itself', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.tour.pause();
+      h.tour.resume();
+      await h.tour.end();
+
+      expect(
+        h.log.entries
+            .map((e) => e.$1)
+            .where((e) => e.startsWith('tour_') || e == 'location'),
+        ['location', 'tour_start', 'tour_pause', 'tour_resume', 'tour_end'],
+      );
+    });
+  });
+
   group('location access', () {
     test('the tour remembers how much access it got', () async {
       final h = await makeHarness();
@@ -704,6 +1065,31 @@ void main() {
   group('host unreachable', () {
     const retry = Duration(seconds: 70); // 比退避上限長，保證下一次一定會重試
 
+    test('a flaky signal never announces anything', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      for (var i = 0; i < 20; i++) {
+        h.api.pollError = i.isEven ? TourApiException('down') : null;
+        await h.tick(after: const Duration(seconds: 15));
+      }
+
+      expect(h.phrases.played, [FixedPhrase.startTour]);
+    });
+
+    test('speaks only after about a minute without the host', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.pollError = TourApiException('down');
+      final start = h.now;
+      await h.tick();
+      while (!h.phrases.played.contains(FixedPhrase.hostUnreachable)) {
+        await h.tick(after: const Duration(seconds: 5));
+        if (h.now.difference(start) > const Duration(minutes: 5)) break;
+      }
+
+      expect(h.now.difference(start), const Duration(seconds: 70));
+    });
+
     test('says the unreachable phrase once, however long the outage', () async {
       final h = await makeHarness();
       await h.tour.start();
@@ -743,6 +1129,7 @@ void main() {
       await h.settle();
       h.api.pollError = TourApiException('down');
       await h.tick(after: const Duration(minutes: 5));
+      await h.tick(after: retry);
       expect(h.phrases.played, contains(FixedPhrase.hostUnreachable));
       final spoken = h.phrases.played.length;
 
@@ -796,21 +1183,24 @@ void main() {
       },
     );
 
-    test('a second outage is announced again', () async {
+    test('a second outage is announced again, ten minutes later', () async {
       final h = await makeHarness();
+      Iterable<FixedPhrase> spoken() =>
+          h.phrases.played.where((p) => p == FixedPhrase.hostUnreachable);
       await h.tour.start();
       h.api.pollError = TourApiException('down');
       await h.tick();
+      await h.tick(after: retry);
+      expect(spoken(), hasLength(1));
       h.api.pollError = null;
       await h.tick(after: retry);
       h.api.pollError = TourApiException('down');
-
       await h.tick(after: retry);
+      await h.tick(after: retry);
+      expect(spoken(), hasLength(1)); // 離上次還不到十分鐘
 
-      expect(
-        h.phrases.played.where((p) => p == FixedPhrase.hostUnreachable),
-        hasLength(2),
-      );
+      await h.tick(after: const Duration(minutes: 7));
+      expect(spoken(), hasLength(2));
     });
 
     test('waits for the narration in progress before speaking', () async {
@@ -822,6 +1212,7 @@ void main() {
       expect(h.player.events, contains('play:景點A'));
 
       h.api.pollError = TourApiException('down');
+      await h.tick(after: retry);
       await h.tick(after: retry);
       expect(h.phrases.played, [FixedPhrase.startTour]);
 
@@ -844,6 +1235,7 @@ void main() {
         await h.tick();
         h.api.pollError = TourApiException('down');
         await h.tick(after: retry);
+        await h.tick(after: retry);
         h.api.pollError = null;
         await h.tick(after: retry);
 
@@ -862,6 +1254,7 @@ void main() {
       h.api.pollError = TourApiException('down');
 
       await h.tick();
+      await h.tick(after: retry);
       expect(h.phrases.played, [FixedPhrase.startTour]);
 
       h.tour.resume();
@@ -899,8 +1292,8 @@ void main() {
 
       await h.tick();
       expect(h.player.played, isEmpty);
-      await h.tick(after: const Duration(seconds: 5)); // 退避中，只評估播放
-      expect(h.phrases.played, contains(FixedPhrase.hostUnreachable));
+      await h.tick(after: const Duration(seconds: 5)); // 退避中，不再下載
+      expect(h.api.downloads, ['A']);
 
       h.api.downloadError = null;
       await h.tick(after: retry);
@@ -931,13 +1324,16 @@ void main() {
       await h.tick();
       h.api.pollError = TourApiException('down');
       await h.tick(after: retry);
+      await h.tick(after: retry);
 
+      h.phrases.gate = Completer<void>();
       h.tour.resume();
       await h.settle();
       expect(h.phrases.played, contains(FixedPhrase.hostUnreachable));
       expect(h.player.played, isEmpty);
 
-      await h.tick(after: const Duration(seconds: 5));
+      h.phrases.gate!.complete();
+      await h.settle();
       expect(h.player.played, ['A']);
     });
 
@@ -950,13 +1346,13 @@ void main() {
       h.api.pollError = null;
 
       await h.tour.start();
+      final polls = h.api.polls.length;
       h.api.pollError = TourApiException('down');
-      await h.tick(); // 沒有往返重試等待，應該立刻輪詢並再提示一次
+      await h.tick(after: retry); // 沒有上一趟留下的退避，立刻輪詢
 
-      expect(
-        h.phrases.played.where((p) => p == FixedPhrase.hostUnreachable),
-        hasLength(2),
-      );
+      expect(h.api.polls, hasLength(polls + 1));
+      // 上一趟的斷線不算進這一趟的一分鐘
+      expect(h.phrases.played, isNot(contains(FixedPhrase.hostUnreachable)));
     });
   });
 
@@ -1022,6 +1418,7 @@ void main() {
         h.api.pollError = TourApiException('down');
 
         await h.tick();
+        await h.tick(after: const Duration(seconds: 70));
         expect(h.phrases.played, [FixedPhrase.startTour]);
 
         h.tour.endQuestion();
@@ -1039,6 +1436,11 @@ void main() {
       h.tour.noteHostFailed();
       h.tour.noteHostFailed();
       await h.tick();
+      expect(h.phrases.played, [FixedPhrase.startTour]); // 單次失敗不算斷線
+      h.tour.noteHostFailed();
+      h.api.pollError = TourApiException('down');
+      await h.tick(after: const Duration(seconds: 70));
+      await h.tick(after: const Duration(seconds: 70));
 
       expect(
         h.phrases.played.where((p) => p == FixedPhrase.hostUnreachable),
@@ -1050,13 +1452,12 @@ void main() {
       final h = await makeHarness();
       await h.tour.start();
       h.tour.noteHostFailed();
-      await h.tick();
-      final spoken = h.phrases.played.length;
-
       h.tour.noteHostReached();
+      h.now = h.now.add(const Duration(seconds: 70));
+      h.tour.noteHostFailed(); // 重新起算
       await h.tick();
 
-      expect(h.phrases.played, hasLength(spoken));
+      expect(h.phrases.played, [FixedPhrase.startTour]);
     });
 
     test('exposes the latest position for questions', () async {

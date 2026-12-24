@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -215,6 +216,20 @@ void main() {
     expect(poll.narrations.single.id, 'wiki:霞海城隍廟');
   });
 
+  test('poll parses the host saying that writing keeps failing', () async {
+    // 主機的測試保證 contract/ 和真的輸出一致
+    final body = File('../contract/tour-llm-error.json').readAsStringSync();
+    final api = apiWith(
+      (request) async => http.Response.bytes(utf8.encode(body), 200),
+    );
+
+    final poll = await api.poll(settings, after: 0);
+
+    expect(poll.stoppedReason, 'llm_error');
+    expect(poll.active, isTrue);
+    expect(poll.narrations, isEmpty);
+  });
+
   test(
     'poll parses the start of every sentence, and copes with a host that has none',
     () async {
@@ -274,6 +289,95 @@ void main() {
       api.reportLocation(settings, fix, traveler),
       throwsA(isA<TourApiException>()),
     );
+  });
+
+  group('a connection that fails', () {
+    test('is tried once more right away when only reading', () async {
+      var requests = 0;
+      final api = apiWith((_) async {
+        if (++requests == 1) throw http.ClientException('reset');
+        return http.Response.bytes([1, 2], 200);
+      });
+
+      expect(await api.downloadAudio(settings, 'A'), [1, 2]);
+      expect(requests, 2);
+    });
+
+    test('is tried only once more', () async {
+      var requests = 0;
+      final api = apiWith((_) async {
+        requests++;
+        throw http.ClientException('down');
+      });
+
+      await expectLater(
+        api.downloadAudio(settings, 'A'),
+        throwsA(isA<TourApiException>()),
+      );
+      expect(requests, 2);
+    });
+
+    test('is not repeated for a request that changes something', () async {
+      var requests = 0;
+      final api = apiWith((_) async {
+        requests++;
+        throw http.ClientException('reset');
+      });
+
+      await expectLater(
+        api.markPlayed(settings, 'A'),
+        throwsA(isA<TourApiException>()),
+      );
+      expect(requests, 1);
+    });
+
+    test('an answer from the host is never asked for again', () async {
+      var requests = 0;
+      final api = apiWith((_) async {
+        requests++;
+        return http.Response('', 503);
+      });
+
+      await expectLater(
+        api.downloadAudio(settings, 'A'),
+        throwsA(isA<TourApiException>()),
+      );
+      expect(requests, 1);
+    });
+
+    test('a timeout is not repeated: it already waited long enough', () async {
+      var requests = 0;
+      final api = HttpTourApi(
+        MockClient((_) {
+          requests++;
+          return Completer<http.Response>().future;
+        }),
+        timeout: const Duration(milliseconds: 20),
+      );
+
+      await expectLater(
+        api.downloadAudio(settings, 'A'),
+        throwsA(isA<TourApiException>()),
+      );
+      expect(requests, 1);
+    });
+
+    test('both attempts together stay within the time limit', () async {
+      var requests = 0;
+      final api = HttpTourApi(
+        MockClient((_) {
+          if (++requests == 1) throw http.ClientException('reset');
+          return Completer<http.Response>().future;
+        }),
+        timeout: const Duration(milliseconds: 500),
+      );
+
+      await expectLater(
+        api.downloadAudio(settings, 'A').timeout(const Duration(seconds: 20)),
+        throwsA(isA<TourApiException>()),
+      );
+      expect(requests, 2);
+    });
   });
 
   test('a network failure is an error too', () async {

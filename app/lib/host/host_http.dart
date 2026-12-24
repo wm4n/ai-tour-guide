@@ -19,6 +19,26 @@ class TourApiException implements Exception {
   String toString() => 'TourApiException: $message';
 }
 
+/// GET，連線出錯時立刻再試一次：走在外面訊號常常只斷一下，馬上重連多半就好。
+/// 只用在讀取，重送也沒有副作用。逾時不重試（已經等夠久了），兩次合計不超過 [timeout]。
+Future<http.Response> getWithRetry(
+  http.Client client,
+  Uri uri, {
+  required Map<String, String> headers,
+  required Duration timeout,
+}) async {
+  final elapsed = Stopwatch()..start();
+  try {
+    return await client.get(uri, headers: headers).timeout(timeout);
+  } on TimeoutException {
+    rethrow;
+  } on Exception {
+    final left = timeout - elapsed.elapsed;
+    if (left <= Duration.zero) rethrow;
+    return client.get(uri, headers: headers).timeout(left);
+  }
+}
+
 /// 對主機送出請求：位址正規化、帶 token、逾時，以及把所有失敗統一成 [TourApiException]。
 class HostHttp {
   HostHttp(this._http, {this.timeout = const Duration(seconds: 10)});
@@ -62,7 +82,8 @@ class HostHttp {
     Map<String, String>? query,
   }) => send(
     settings,
-    (uri, headers) => _http.get(uri, headers: headers),
+    (uri, headers) =>
+        getWithRetry(_http, uri, headers: headers, timeout: timeout),
     path,
     query: query,
   );

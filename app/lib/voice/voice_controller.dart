@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
+import '../audio/audio_interruptions.dart';
 import '../audio/fixed_phrase.dart';
 import '../audio/narration_player.dart';
 import '../host/host_connection.dart';
@@ -90,11 +92,25 @@ class VoiceController extends Notifier<VoiceState> {
 
   int _refreshes = 0;
   int _previews = 0;
+  bool _previewCut = false; // 這次試聽還沒播，耳機就斷線了
   int _selections = 0;
   Future<void> _choosing = Future.value(); // 換聲音的請求照點選的順序一個一個送
 
   @override
-  VoiceState build() => VoiceState(current: _remembered());
+  VoiceState build() {
+    // 耳機斷線：試聽就停掉，不從喇叭播出來
+    final headphones = ref
+        .watch(audioInterruptionsProvider)
+        .headphonesLost
+        .listen((_) {
+          _previewCut = true;
+          if (state.previewing != null) {
+            unawaited(ref.read(previewPlayerProvider).stop());
+          }
+        });
+    ref.onDispose(headphones.cancel);
+    return VoiceState(current: _remembered());
+  }
 
   CurrentVoice? _remembered() {
     final prefs = ref.read(sharedPreferencesProvider);
@@ -248,6 +264,7 @@ class VoiceController extends Notifier<VoiceState> {
   /// 正在播的介紹視同被發問打斷：試聽完從那一句的開頭接著播。再按一次別的聲音就換成那個聲音。
   Future<void> preview(String name) async {
     final generation = ++_previews;
+    _previewCut = false;
     final tour = ref.read(tourProvider.notifier);
     final player = ref.read(previewPlayerProvider);
     // 先占住再停前一段：前一段收尾放掉它的占用時，介紹才不會在兩段試聽之間被接回去
@@ -262,7 +279,8 @@ class VoiceController extends Notifier<VoiceState> {
             name,
             FixedPhrase.startTour.number,
           );
-      if (generation != _previews) return; // 下載時又按了別的聲音
+      // 下載時又按了別的聲音，或耳機斷線了
+      if (generation != _previews || _previewCut) return;
       await player.play(wav, title: '試聽');
     } on TourApiException catch (error) {
       debugPrint('試聽 $name 失敗：$error');

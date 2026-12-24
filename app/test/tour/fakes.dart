@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:buddy_tour/audio/fixed_phrase.dart';
 import 'package:buddy_tour/audio/narration_player.dart';
 import 'package:buddy_tour/audio/phrase_player.dart';
 import 'package:buddy_tour/audio/remote_controls.dart';
+import 'package:buddy_tour/diagnostics/app_log.dart';
 import 'package:buddy_tour/tour/location_permission.dart';
 import 'package:buddy_tour/tour/location_source.dart';
 import 'package:buddy_tour/tour/playback_policy.dart';
@@ -126,6 +128,29 @@ class FakeTourApi implements TourApi {
   }
 }
 
+/// 記下寫進診斷紀錄的每一筆。
+class FakeAppLog implements AppLog {
+  final entries = <(String, Map<String, Object?>)>[];
+
+  List<Map<String, Object?>> of(String event) => [
+    for (final (name, data) in entries)
+      if (name == event) data,
+  ];
+
+  @override
+  void add(String event, [Map<String, Object?> data = const {}]) =>
+      entries.add((event, data));
+
+  List<File> kept = [];
+  var clears = 0;
+
+  @override
+  Future<List<File>> files() async => kept;
+
+  @override
+  Future<void> clear() async => clears++;
+}
+
 class FakeLocation implements LocationSource {
   final controller = StreamController<RawFix>.broadcast();
   RawFix first = farFix();
@@ -151,6 +176,9 @@ class FakePlayer implements NarrationPlayer {
   final played = <String>[];
   final events = <String>[];
 
+  /// 每次 play 給的各句起點。
+  final unitStartsGiven = <List<double>>[];
+
   /// 每次 play 從哪裡開始。
   final starts = <Duration>[];
 
@@ -166,8 +194,10 @@ class FakePlayer implements NarrationPlayer {
     Uint8List wav, {
     required String title,
     Duration start = Duration.zero,
+    List<double> unitStarts = const [],
     bool releaseFocus = true,
   }) {
+    unitStartsGiven.add(unitStarts);
     played.add(String.fromCharCodes(wav));
     events.add('play:$title');
     starts.add(start);
@@ -181,6 +211,11 @@ class FakePlayer implements NarrationPlayer {
 
   @override
   Future<void> release() async => events.add('release');
+
+  /// 播放器放棄這一段（例如系統停掉了聲音）。
+  void abandon() {
+    if (_current?.isCompleted == false) _current!.complete(false);
+  }
 
   /// 自然播完。
   void finish() {

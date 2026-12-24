@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../audio/fixed_phrase.dart';
 import '../audio/narration_player.dart';
 import '../audio/phrase_player.dart';
+import '../diagnostics/app_log.dart';
 import '../host/host_connection.dart';
 import '../tour/playback_policy.dart';
 import '../tour/tour_api.dart';
@@ -116,6 +117,7 @@ bool isMoreRequest(String text) {
 class QaController extends Notifier<QaState> {
   static const _maxPollFailures = 3;
 
+  late AppLog _log;
   int _generation = 0; // 每次按下、取消加一，讓遲到的非同步結果自己作廢
   RecognitionSession? _session;
   bool _releaseRequested = false; // 麥克風還沒開好就放開了
@@ -124,10 +126,14 @@ class QaController extends Notifier<QaState> {
   Future<void> _audio = Future.value(); // 要念、要播的東西排成一列，一件一件來
   Future<void>? _starting; // 最近一次「開麥克風」；沒收乾淨之前，下一次不能開始
   String? _answerId; // 主機已經收下、還在等的答案；放棄時要通知主機
+  bool _answerHeard = false; // 這題至少有一段開始播了
+  bool _answerLost = false; // 這題有某一段因為連不上而下載不到
+  Completer<void>? _audible; // 耳機斷了或通話中：要播的東西等在這裡
   bool _disposed = false;
 
   @override
   QaState build() {
+    _log = ref.watch(appLogProvider);
     ref.onDispose(() {
       _generation++;
       _disposed = true;
@@ -139,11 +145,30 @@ class QaController extends Notifier<QaState> {
           state.phase != QaPhase.idle) {
         unawaited(cancel());
       }
+      if ((previous?.headphonesLost ?? false) != next.headphonesLost) {
+        _onHeadphones(lost: next.headphonesLost);
+      }
+      if (!_mustWait(next)) {
+        _audible?.complete();
+        _audible = null;
+      }
     });
     return const QaState();
   }
 
   DateTime get _now => ref.read(clockProvider)();
+
+  /// 耳機斷線：正在播的回答也停在原地，之後的各段等使用者按「繼續介紹」才播。
+  void _onHeadphones({required bool lost}) {
+    final player = ref.read(answerPlayerProvider);
+    if (!lost) {
+      // 因為旅程結束而解除的不接著播（cancel 會停掉它）
+      if (ref.read(tourProvider).active) unawaited(player.resume());
+    } else if (state.phase == QaPhase.asking ||
+        state.phase == QaPhase.answering) {
+      unawaited(player.pause());
+    }
+  }
 
   /// 按下：開始聽。
   Future<void> press() async {
@@ -155,6 +180,7 @@ class QaController extends Notifier<QaState> {
     final generation = ++_generation;
     _releaseRequested = false;
     state = QaState(phase: QaPhase.listening, mode: state.mode);
+    _log.add('question', {'kind': 'voice'});
     _hold();
     final started = _start(generation, _starting);
     _starting = started.then<void>((_) {}, onError: (Object _) {});
@@ -206,6 +232,7 @@ class QaController extends Notifier<QaState> {
 
   /// 放棄這次發問（旅程結束、離開畫面）：丟掉錄音、停止播放、不再輪詢。
   Future<void> cancel() async {
+    _log.add('question_cancelled');
     _generation++;
     final session = _session;
     _session = null;
@@ -279,6 +306,7 @@ class QaController extends Notifier<QaState> {
     }
     final generation = ++_generation;
     state = QaState(phase: QaPhase.photographing, mode: state.mode);
+    _log.add('question', {'kind': 'photo'});
     _hold(); // 相機一開，正在播的介紹就先停下（也不要讓新的介紹蓋過拍照）
     _inBackground(generation, () => _photoFlow(generation));
   }
@@ -367,6 +395,8 @@ class QaController extends Notifier<QaState> {
 
   /// 輪詢答案：出現一段就下載一段、排進播放；等不到時補短句；結束時整理畫面。
   Future<void> _follow(int generation, String id) async {
+    _answerHeard = false;
+    _answerLost = false;
     final asked = _now;
     final timeout = ref.read(qaTimeoutProvider);
     final slowAfter = ref.read(qaSlowAfterProvider);
@@ -440,11 +470,16 @@ class QaController extends Notifier<QaState> {
     final download = _download(generation, id, index); // 先開始下載，輪到它播時多半已經好了
     _enqueue(generation, () async {
       final bytes = await download;
+      await _untilAudible(generation); // 下載的時候耳機可能斷線、電話可能進來
       if (bytes == null || generation != _generation) return;
-      await ref
+      _answerHeard = true;
+      _log.add('answer_play_start', {'index': index, 'bytes': bytes.length});
+      final completed = await ref
           .read(answerPlayerProvider)
           // 各段之間不釋放：其他 App 的音量先壓著，整個答案播完才恢復
-          .play(bytes, title: '回答', releaseFocus: false);
+          // 被來電打斷就從這一段的開頭接著播（主機沒給段內各句的起點）
+          .play(bytes, title: '回答', unitStarts: const [0], releaseFocus: false);
+      _log.add('answer_play_end', {'index': index, 'completed': completed});
     });
   }
 
@@ -457,6 +492,7 @@ class QaController extends Notifier<QaState> {
     } on TourApiException catch (error) {
       debugPrint('下載答案第 $index 段失敗：$error');
       if (_isOutage(error) && generation == _generation) {
+        _answerLost = true;
         ref.read(tourProvider.notifier).noteHostFailed();
       }
       return null;
@@ -467,6 +503,10 @@ class QaController extends Notifier<QaState> {
     if (generation != _generation) return;
     final reason = poll.reason;
     final failed = poll.status == AnswerStatus.failed;
+    if (!failed && !_answerHeard && _answerLost) {
+      _failUnreachable(generation, '答案下載不了：連不上主機');
+      return;
+    }
     unawaited(
       _finish(
         generation,
@@ -477,7 +517,7 @@ class QaController extends Notifier<QaState> {
   }
 
   static String _failureText(String? reason) => switch (reason) {
-    'llm_budget' => '主機的 Claude 呼叫上限用完了，這題沒辦法回答',
+    'llm_budget' => '這一趟的 Claude 呼叫次數用完了，這題沒辦法回答',
     'forbidden_model' => '主機拒絕使用不允許的模型，這題沒辦法回答',
     'no_audio' => '這題的答案沒能合成語音，再問一次看看',
     _ => '這題沒能回答，再問一次看看',
@@ -501,10 +541,28 @@ class QaController extends Notifier<QaState> {
       );
       return;
     }
-    // 和輪詢失敗一樣算一次斷線（只念一次「連不上」，並退避重試）
+    // 和輪詢失敗一樣記一次失敗（退避重試）
     ref.read(tourProvider.notifier).noteHostFailed();
     final code = error.statusCode;
-    _fail(generation, code == null ? '$what：連不上主機' : '$what：主機回應 $code');
+    _failUnreachable(
+      generation,
+      code == null ? '$what：連不上主機' : '$what：主機回應 $code',
+    );
+  }
+
+  /// 這題因為連不上而失敗：使用者問了就要聽得到回應（手機可能已經放回口袋），每題都念，
+  /// 不受背景提示的一分鐘與十分鐘限制。取消或旅程結束就不念（[_enqueue] 會略過）；
+  /// 耳機斷了或通話中也不念，只顯示在畫面上。
+  void _failUnreachable(int generation, String message) {
+    if (!_mustWait(ref.read(tourProvider))) {
+      _enqueue(generation, () async {
+        ref.read(tourProvider.notifier).noteUnreachableSaid();
+        await ref
+            .read(phrasePlayerProvider)
+            .play(FixedPhrase.hostUnreachable, releaseFocus: false);
+      });
+    }
+    _fail(generation, message);
   }
 
   void _fail(int generation, String message) =>
@@ -520,6 +578,10 @@ class QaController extends Notifier<QaState> {
     if (generation != _generation) return;
     await _audio;
     if (generation != _generation) return;
+    _log.add('question_end', {
+      'error': ?error,
+      if (quotaExhausted) 'quota': true,
+    });
     unawaited(ref.read(answerPlayerProvider).release());
     _unhold();
     _session = null;
@@ -539,6 +601,7 @@ class QaController extends Notifier<QaState> {
 
   void _enqueue(int generation, Future<void> Function() task) {
     _audio = _audio.then((_) async {
+      await _untilAudible(generation);
       if (generation != _generation) return;
       try {
         await task();
@@ -547,6 +610,16 @@ class QaController extends Notifier<QaState> {
         debugPrint('播放答案時出錯：$error');
       }
     });
+  }
+
+  static bool _mustWait(TourState tour) =>
+      tour.headphonesLost || tour.audioInterrupted;
+
+  /// 耳機斷線等使用者按繼續、通話中等通話結束。
+  Future<void> _untilAudible(int generation) async {
+    while (generation == _generation && _mustWait(ref.read(tourProvider))) {
+      await (_audible ??= Completer<void>()).future;
+    }
   }
 
   Future<void> _pause() =>

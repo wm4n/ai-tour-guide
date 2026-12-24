@@ -4,10 +4,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
+import '../audio/audio_interruptions.dart';
 import '../audio/fixed_phrase.dart';
 import '../audio/narration_player.dart';
 import '../audio/phrase_player.dart';
 import '../audio/remote_controls.dart';
+import '../diagnostics/app_log.dart';
 import '../host/host_connection.dart';
 import '../voice/voice_controller.dart';
 import 'geo.dart';
@@ -81,6 +83,8 @@ class TourState {
   const TourState({
     this.active = false,
     this.paused = false,
+    this.headphonesLost = false,
+    this.audioInterrupted = false,
     this.nowPlaying,
     this.stoppedReason,
     this.error,
@@ -93,6 +97,12 @@ class TourState {
 
   /// 使用者按了暫停鍵：主動介紹暫停，繼續之前不會開始新的。
   final bool paused;
+
+  /// 耳機斷線才停下來的：按繼續之前任何聲音（含回答）都不播，免得從喇叭出來。
+  final bool headphonesLost;
+
+  /// 被系統中斷（來電、Siri 或別的 App）：等結束，或使用者按繼續。
+  final bool audioInterrupted;
   final String? nowPlaying;
 
   /// 主機停止準備的原因（`quota` 等）；畫面提示用，不念出來。
@@ -111,6 +121,8 @@ class TourState {
   TourState copyWith({
     bool? active,
     bool? paused,
+    bool? headphonesLost,
+    bool? audioInterrupted,
     Object? nowPlaying = _keep,
     Object? stoppedReason = _keep,
     Object? error = _keep,
@@ -120,6 +132,8 @@ class TourState {
   }) => TourState(
     active: active ?? this.active,
     paused: paused ?? this.paused,
+    headphonesLost: headphonesLost ?? this.headphonesLost,
+    audioInterrupted: audioInterrupted ?? this.audioInterrupted,
     nowPlaying: identical(nowPlaying, _keep)
         ? this.nowPlaying
         : nowPlaying as String?,
@@ -144,6 +158,8 @@ final tourProvider = NotifierProvider<TourController, TourState>(
 
 /// 一趟旅程在手機端的流程：回報位置、問主機有什麼準備好了、依時機規則播放。
 class TourController extends Notifier<TourState> {
+  late AppLog _log;
+  late AudioInterruptions _interruptions;
   int _session = 0; // 每次出發／結束加一，讓遲到的非同步結果自己作廢
   StreamSubscription<RawFix>? _positions;
   Timer? _timer;
@@ -153,10 +169,9 @@ class TourController extends Notifier<TourState> {
   DateTime? _lastFinishedAt;
   int _cursor = 0;
   bool _busy = false;
+  bool _speaking = false; // 正在念短句：念完之前不開始介紹
   var _host = HostReachability();
 
-  /// 剛斷線、還沒念 [FixedPhrase.hostUnreachable]；播放中或暫停時先等，等念得出來才念，一次斷線只念一次。
-  bool _unreachableDue = false;
   final _unreportedPlayed = <String>[]; // 播完了、還沒成功告訴主機的
   static const _maxUnreportedPlayed = 20;
   bool _reportingPlayed = false;
@@ -180,6 +195,7 @@ class TourController extends Notifier<TourState> {
 
   @override
   TourState build() {
+    _log = ref.watch(appLogProvider);
     final remote = ref.watch(remoteControlsProvider);
     final commands = remote.commands.listen((command) {
       if (!state.active) return;
@@ -190,8 +206,15 @@ class TourController extends Notifier<TourState> {
           resume();
       }
     });
+    _interruptions = ref.watch(audioInterruptionsProvider);
+    final headphones = _interruptions.headphonesLost.listen(
+      (_) => _onHeadphonesLost(),
+    );
+    final interruptions = _interruptions.changes.listen(_onInterruption);
     ref.onDispose(() {
       commands.cancel();
+      headphones.cancel();
+      interruptions.cancel();
       _cancelWatching();
     });
     return const TourState();
@@ -207,7 +230,10 @@ class TourController extends Notifier<TourState> {
   /// 可以疊加，每個 begin 都要有對應的 end。
   void beginQuestion() {
     _questionHolds++;
+    // 使用者自己開口問、按試聽：知道會從手機出聲。主動介紹仍然暫停著
+    if (state.headphonesLost) state = state.copyWith(headphonesLost: false);
     if (_questionHolds == 1) unawaited(_interruptNarration());
+    _interruptions.end(); // 使用者要聽：系統沒通知中斷結束也不再等
   }
 
   void endQuestion() {
@@ -215,8 +241,11 @@ class TourController extends Notifier<TourState> {
     if (_questionHolds == 0) _evaluate();
   }
 
-  /// 問答連不上主機：和輪詢失敗一樣算一次斷線（只念一次「連不上」，並退避重試）。
+  /// 問答連不上主機：和輪詢失敗一樣記一次失敗（退避重試，持續連不上才念「連不上」）。
   void noteHostFailed() => _onHostFailed(_session);
+
+  /// 問答自己念了「連不上」：背景的提示把它算進間隔，不緊接著再念一次。
+  void noteUnreachableSaid() => _host.announced(_now);
 
   /// 問答連上了主機：結束斷線，安靜恢復。
   void noteHostReached() => _onHostReached();
@@ -261,8 +290,7 @@ class TourController extends Notifier<TourState> {
     if (!state.active) return;
     _dropInterrupted(reported);
     for (final item in _queue.where((q) => !_inCurrentVoice(q.info)).toList()) {
-      _queue.remove(item);
-      _audio.remove(item.info.id);
+      _drop(item, 'voice_changed');
       _seen.remove(item.info.id);
     }
     // 正在等音檔的那段主機也撤下了（它還沒開始播，不是 playing_id）：音檔回來時不播
@@ -278,6 +306,7 @@ class TourController extends Notifier<TourState> {
     _interrupted = null;
     final playing = interrupted.playing;
     final id = playing.item.info.id;
+    _logDropped(playing.item, 'voice_changed');
     if (!reported.contains(id)) _notePlayed(id, _session);
     // 被打斷時 _playBytes 刻意沒收尾（還在「講」這一段）：替它收尾，下一段才開得了
     _finishPlaying(playing);
@@ -326,10 +355,12 @@ class TourController extends Notifier<TourState> {
     }
     if (session != _session) return; // 等待期間已經結束或重新出發
 
+    _interruptions.end(); // 上一次的中斷可能沒有通知結束
     state = TourState(active: true, locationAccess: location.access);
+    _log.add('tour_start', {'location_access': location.access.name});
     _lastReportAt = fix.time;
     _syncRemote();
-    unawaited(ref.read(phrasePlayerProvider).play(FixedPhrase.startTour));
+    unawaited(_say(FixedPhrase.startTour));
     _positions = location.positions().listen(_onRawFix);
     _timer = Timer.periodic(ref.read(tourTickIntervalProvider), (_) => tick());
   }
@@ -347,6 +378,7 @@ class TourController extends Notifier<TourState> {
   Future<void> end() async {
     if (!state.active) return;
     final settings = ref.read(settingsProvider);
+    _log.add('tour_end', {'queued': _queue.length});
     _session++;
     _cancelWatching();
     _resetTour();
@@ -363,14 +395,35 @@ class TourController extends Notifier<TourState> {
 
   void pause() {
     if (!state.active || state.paused) return;
+    _log.add('tour_pause');
     state = state.copyWith(paused: true);
     unawaited(ref.read(narrationPlayerProvider).pause());
     _syncRemote();
   }
 
+  /// 系統中斷（來電、Siri）：看得到在等；結束後，正在播的由播放器接著播，其餘重新評估。
+  void _onInterruption(bool began) {
+    if (!state.active) return;
+    state = state.copyWith(audioInterrupted: began);
+    _syncRemote();
+    if (!began) _evaluate();
+  }
+
+  /// 使用者暫停中或系統中斷中：不開始任何聲音。
+  bool get _silenced => state.paused || state.audioInterrupted;
+
+  /// 耳機斷線：看得到地暫停，等使用者按繼續（接回耳機，或就是要用喇叭聽）。
+  void _onHeadphonesLost() {
+    if (!state.active) return;
+    pause();
+    state = state.copyWith(headphonesLost: true);
+  }
+
   void resume() {
-    if (!state.active || !state.paused) return;
-    state = state.copyWith(paused: false);
+    if (!state.active || !_silenced) return;
+    _log.add('tour_resume');
+    state = state.copyWith(paused: false, headphonesLost: false);
+    _interruptions.end(); // iOS 不保證會通知中斷結束：以使用者說的為準
     unawaited(ref.read(narrationPlayerProvider).resume());
     _syncRemote();
     _evaluate();
@@ -402,6 +455,14 @@ class TourController extends Notifier<TourState> {
           .read(tourApiProvider)
           .poll(settings, after: _cursor);
       if (session != _session) return false;
+      _log.add('poll', {
+        'ok': true,
+        'active': poll.active,
+        'preparing': poll.preparing,
+        'stopped_reason': ?poll.stoppedReason,
+        'new': poll.narrations.length,
+        'queued': _queue.length,
+      });
       _onHostReached();
       unawaited(_reportPlayed(session)); // 連得上了：把之前送不出去的補送
       // 換聲音之前送出的：裡面可能有舊聲音的介紹、或把聲音拉回去。不採用，游標不動，下一輪重抓
@@ -419,12 +480,18 @@ class TourController extends Notifier<TourState> {
         if (!_inCurrentVoice(info)) continue;
         if (_seen.add(info.id)) {
           _gone.remove(info.id); // 主機重新發布了：之前的「不存在」作廢
+          _log.add('narration_ready', {
+            'id': info.id,
+            'name': info.name,
+            'lat': info.lat,
+            'lon': info.lon,
+          });
           _queue.add(QueuedNarration(info, _now));
           _audio[info.id] = _download(info.id, session);
         }
       }
     } on TourApiException catch (error) {
-      debugPrint('輪詢主機失敗：$error');
+      _log.add('poll', {'ok': false, ..._failure(error)});
       _onHostFailed(session);
     }
     return true;
@@ -432,14 +499,19 @@ class TourController extends Notifier<TourState> {
 
   void _onHostFailed(int session) {
     if (session == _session && _host.recordFailure(_now)) {
-      _unreachableDue = true;
+      _log.add('host_link', {'reachable': false});
     }
   }
+
+  static Map<String, Object?> _failure(TourApiException error) => {
+    'status': ?error.statusCode,
+    'error': error.message,
+  };
 
   /// 連上主機：恢復是安靜的（不念），並把斷線期間沒送出的最新位置補報。
   void _onHostReached() {
     if (!_host.recordSuccess()) return;
-    _unreachableDue = false;
+    _log.add('host_link', {'reachable': true});
     final position = _position;
     if (position != null) _reportNow(position);
   }
@@ -474,10 +546,11 @@ class TourController extends Notifier<TourState> {
       final bytes = await ref
           .read(tourApiProvider)
           .downloadAudio(ref.read(settingsProvider), id);
+      _log.add('download', {'id': id, 'ok': true, 'bytes': bytes.length});
       if (session == _session) _onHostReached();
       return bytes;
     } on TourApiException catch (error) {
-      debugPrint('下載 $id 失敗：$error');
+      _log.add('download', {'id': id, 'ok': false, ..._failure(error)});
       if (error.statusCode == 404) {
         // 換聲音之後才回來的 404 是撤下的舊版：同一個 id 可能正要用新聲音重做，不記成不存在
         if (session == _session && switches == _voiceSwitches) {
@@ -506,6 +579,11 @@ class TourController extends Notifier<TourState> {
   }
 
   PositionFix _fixFrom(RawFix raw) {
+    _log.add('location', {
+      'lat': raw.lat,
+      'lon': raw.lon,
+      'accuracy_m': ?raw.accuracy,
+    });
     final fix = PositionFix(
       lat: raw.lat,
       lon: raw.lon,
@@ -530,25 +608,33 @@ class TourController extends Notifier<TourState> {
     }
   }
 
+  void _logDropped(QueuedNarration item, String reason) =>
+      _log.add('narration_dropped', {'id': item.info.id, 'reason': reason});
+
+  /// 丟掉佇列裡的一段，並記下原因。
+  void _drop(QueuedNarration item, String reason) {
+    _logDropped(item, reason);
+    _queue.remove(item);
+    _audio.remove(item.info.id);
+  }
+
   void _evaluate() {
-    if (!state.active || _questionHolds > 0) return;
+    if (!state.active || _questionHolds > 0 || _speaking) return;
     if (_interrupted != null) {
       // 被問題打斷的介紹先接著講完；使用者按了暫停就等他按繼續，正在換聲音就等換好
       // （換成了就不接）
-      if (!state.paused && _voiceHolds == 0) unawaited(_resumeInterrupted());
+      if (!_silenced && _voiceHolds == 0) unawaited(_resumeInterrupted());
       return;
     }
-    if (_unreachableDue && !_busy && !state.paused) {
-      _unreachableDue = false;
-      unawaited(
-        ref.read(phrasePlayerProvider).play(FixedPhrase.hostUnreachable),
-      );
-      return; // 短句念完前不開始介紹，下一輪再評估
+    // 播放中或暫停時先等，念得出來才念
+    if (!_busy && !_silenced && _host.shouldAnnounce(_now)) {
+      _host.announced(_now);
+      unawaited(_say(FixedPhrase.hostUnreachable));
+      return;
     }
     for (final item
         in _queue.where((q) => _gone.contains(q.info.id)).toList()) {
-      _queue.remove(item);
-      _audio.remove(item.info.id);
+      _drop(item, 'gone');
     }
     if (_host.canTry(_now)) {
       for (final item in _queue) {
@@ -558,25 +644,40 @@ class TourController extends Notifier<TourState> {
         );
       }
     }
-    final decision = ref
-        .read(playbackPolicyProvider)
-        .decide(
-          now: _now,
-          position: _position,
-          queue: List.of(_queue),
-          lastFinishedAt: _lastFinishedAt,
-          paused: state.paused || _voiceHolds > 0,
-          busy: _busy,
-        );
+    final policy = ref.read(playbackPolicyProvider);
+    final now = _now;
+    final position = _position;
+    final decision = policy.decide(
+      now: now,
+      position: position,
+      queue: List.of(_queue),
+      lastFinishedAt: _lastFinishedAt,
+      paused: _silenced || _voiceHolds > 0,
+      busy: _busy,
+    );
     for (final stale in decision.drop) {
-      _queue.remove(stale);
-      _audio.remove(stale.info.id);
+      final reason = policy.staleReason(stale, now: now, position: position!);
+      _drop(stale, reason!);
     }
     final next = decision.play;
     if (next != null) {
       _queue.remove(next);
       unawaited(_playNarration(next));
     }
+  }
+
+  /// 念短句；念完（或念不出來）才重新評估，介紹不會疊上去。
+  Future<void> _say(FixedPhrase phrase) async {
+    final session = _session;
+    _speaking = true;
+    try {
+      await ref.read(phrasePlayerProvider).play(phrase);
+    } catch (error) {
+      debugPrint('念短句 ${phrase.number} 失敗：$error');
+    }
+    if (session != _session) return;
+    _speaking = false;
+    _evaluate();
   }
 
   Future<void> _playNarration(QueuedNarration item) async {
@@ -589,16 +690,21 @@ class TourController extends Notifier<TourState> {
     _starting = null;
     if (switches != _voiceSwitches) {
       // 等音檔的時候換了聲音（即使又換回來）：主機已撤下這段、會重做，不播也不放回去
+      _logDropped(item, 'voice_changed');
       _busy = false;
       return;
     }
     if (bytes == null) {
       // 下載失敗：放回去，主機回來後 _evaluate 會再抓（已經不存在的就不放回去）
-      if (!_gone.contains(item.info.id)) _queue.insert(0, item);
+      if (_gone.contains(item.info.id)) {
+        _logDropped(item, 'gone');
+      } else {
+        _queue.insert(0, item);
+      }
       _busy = false;
       return;
     }
-    if (state.paused || _questionHolds > 0 || _voiceHolds > 0) {
+    if (_silenced || _questionHolds > 0 || _voiceHolds > 0) {
       // 等音檔的時候使用者按了暫停、開始發問、或點了新聲音：先放回去，之後再講
       _queue.insert(0, item);
       _audio[item.info.id] = Future.value(bytes);
@@ -623,10 +729,25 @@ class TourController extends Notifier<TourState> {
     _syncRemote(title: item.info.name);
     final playing = _Playing(item, bytes);
     _playing = playing;
+    _log.add('play_start', {
+      'id': item.info.id,
+      'from_ms': start.inMilliseconds,
+      'audio_seconds': item.info.audioSeconds,
+    });
     try {
       final completed = await ref
           .read(narrationPlayerProvider)
-          .play(bytes, title: item.info.name, start: start);
+          .play(
+            bytes,
+            title: item.info.name,
+            start: start,
+            unitStarts: item.info.unitStarts,
+          );
+      _log.add('play_end', {
+        'id': item.info.id,
+        'completed': completed,
+        if (!completed) 'interrupted': playing.interrupted,
+      });
       if (completed && session == _session) {
         playing.finished = true;
         // 剛好在播完的同一刻被問：已經講完了，答完不用再接
@@ -635,7 +756,11 @@ class TourController extends Notifier<TourState> {
         _notePlayed(item.info.id, session);
       }
     } on Exception catch (error) {
-      debugPrint('播放 ${item.info.id} 失敗：$error');
+      _log.add('play_end', {
+        'id': item.info.id,
+        'completed': false,
+        'error': '$error',
+      });
     } finally {
       if (session == _session && (playing.finished || !playing.interrupted)) {
         _finishPlaying(playing);
@@ -676,7 +801,7 @@ class TourController extends Notifier<TourState> {
     // 被停掉的那一次播放要先收尾完（播放器、暫存檔），才能開始下一次
     await interrupted.playing.done.future;
     if (session != _session) return;
-    if (_questionHolds > 0 || state.paused || _voiceHolds > 0) {
+    if (_questionHolds > 0 || _silenced || _voiceHolds > 0) {
       // 等收尾的時候又開始發問、使用者按了暫停、或點了新聲音：接續點留著，等之後
       _interrupted = interrupted;
       return;
@@ -723,7 +848,7 @@ class TourController extends Notifier<TourState> {
         .read(remoteControlsProvider)
         .update(
           tourActive: state.active,
-          paused: state.paused,
+          paused: _silenced, // 中斷中也算：耳機的播放鍵才會是「繼續」
           title: title ?? state.nowPlaying,
         );
   }
@@ -742,8 +867,8 @@ class TourController extends Notifier<TourState> {
     _lastFinishedAt = null;
     _cursor = 0;
     _busy = false;
+    _speaking = false;
     _host = HostReachability();
-    _unreachableDue = false;
     _polling = false;
     _unreportedPlayed.clear();
     _reportingPlayed = false;

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:buddy_tour/audio/audio_interruptions.dart';
 import 'package:buddy_tour/audio/fixed_phrase.dart';
 import 'package:buddy_tour/audio/phrase_player.dart';
 import 'package:buddy_tour/host/host_connection.dart';
@@ -25,6 +26,7 @@ class Harness {
   final location = FakeLocation();
   final narration = FakePlayer();
   final FakePlayer preview;
+  final interruptions = AudioInterruptions();
   late SharedPreferences prefs;
   late ProviderContainer container;
 
@@ -48,6 +50,7 @@ Future<Harness> makeHarness({
       voiceApiProvider.overrideWithValue(h.api),
       phraseStoreProvider.overrideWithValue(h.store),
       previewPlayerProvider.overrideWithValue(h.preview),
+      audioInterruptionsProvider.overrideWithValue(h.interruptions),
       tourApiProvider.overrideWithValue(h.tourApi),
       locationSourceProvider.overrideWithValue(h.location),
       narrationPlayerProvider.overrideWithValue(h.narration),
@@ -202,6 +205,37 @@ void main() {
       expect(h.state.previewing, isNull);
       expect(h.state.error, isNotNull);
       expect(h.narration.starts, [Duration.zero, at(1.5)]); // 照樣接著播
+    });
+
+    test('losing the headphones ends the preview', () async {
+      final h = await makeHarness();
+      await playNarration(h);
+      final done = h.voices.preview('M1');
+      await h.settle();
+      h.interruptions.loseHeadphones();
+      await done;
+      await h.settle();
+
+      expect(h.preview.events.last, 'stop');
+      expect(h.state.previewing, isNull);
+      expect(h.narration.played, ['A']); // 介紹也暫停了，等使用者按繼續
+      h.tour.resume();
+      await h.settle();
+      expect(h.narration.played, ['A', 'A']);
+    });
+
+    test('also when the preview is still downloading', () async {
+      final h = await makeHarness();
+      h.api.phraseGate = Completer<void>();
+      final done = h.voices.preview('M1');
+      await h.settle();
+      h.interruptions.loseHeadphones();
+      h.api.phraseGate!.complete();
+      await h.settle();
+
+      expect(h.preview.played, isEmpty);
+      await done;
+      expect(h.state.previewing, isNull);
     });
 
     test('a phrase the host does not have says so', () async {

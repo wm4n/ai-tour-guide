@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:buddy_tour/audio/audio_interruptions.dart';
 import 'package:buddy_tour/audio/fixed_phrase.dart';
 import 'package:buddy_tour/audio/phrase_player.dart';
+import 'package:buddy_tour/diagnostics/app_log.dart';
 import 'package:buddy_tour/host/host_connection.dart';
 import 'package:buddy_tour/qa/qa_api.dart';
 import 'package:buddy_tour/qa/photo_source.dart';
@@ -31,6 +33,8 @@ class QaHarness {
   final answerPlayer = FakePlayer();
   final remote = FakeRemote();
   final phrases = FakePhrases();
+  final log = FakeAppLog();
+  final interruptions = AudioInterruptions();
   var now = DateTime(2026, 10, 20, 15, 0);
   late ProviderContainer container;
 
@@ -46,6 +50,19 @@ class QaHarness {
     await qa.release();
     await settle();
   }
+
+  /// 這次失敗之後主機一直連不上，久到背景也該說一聲。
+  Future<void> staysUnreachable() async {
+    tourApi.pollError = TourApiException('down');
+    for (var i = 0; i < 2; i++) {
+      now = now.add(const Duration(seconds: 70));
+      await tour.tick();
+      await settle();
+    }
+  }
+
+  int get saidUnreachable =>
+      phrases.played.where((p) => p == FixedPhrase.hostUnreachable).length;
 
   /// 答案播放器把目前這一段播完，並讓下一段開始。
   Future<void> finishSegment() async {
@@ -76,6 +93,8 @@ Future<QaHarness> makeQaHarness({
       narrationPlayerProvider.overrideWithValue(h.narrationPlayer),
       remoteControlsProvider.overrideWithValue(h.remote),
       phrasePlayerProvider.overrideWithValue(h.phrases),
+      appLogProvider.overrideWithValue(h.log),
+      audioInterruptionsProvider.overrideWithValue(h.interruptions),
       clockProvider.overrideWithValue(() => h.now),
       tourTickIntervalProvider.overrideWithValue(const Duration(hours: 1)),
       qaApiProvider.overrideWithValue(h.qaApi),
@@ -109,6 +128,143 @@ NarrationInfo info(String id, {int seq = 1}) => NarrationInfo(
 );
 
 void main() {
+  group('losing the headphones while answering', () {
+    Future<QaHarness> answering({int segments = 2}) async {
+      final h = await makeQaHarness();
+      h.qaApi.answers = [poll(status: AnswerStatus.done, segments: segments)];
+      await h.ask();
+      expect(h.answerPlayer.played, ['a1:0']);
+      return h;
+    }
+
+    test('the answer waits and goes on when the user continues', () async {
+      final h = await answering();
+      h.interruptions.loseHeadphones();
+      await h.settle();
+      expect(h.answerPlayer.events.last, 'pause');
+      expect(h.container.read(tourProvider).paused, isTrue);
+
+      h.tour.resume();
+      expect(h.answerPlayer.events.last, 'resume');
+      await h.finishSegment();
+      await h.finishSegment();
+      expect(h.answerPlayer.played, ['a1:0', 'a1:1']);
+      expect(h.state.phase, QaPhase.idle);
+    });
+
+    test('the next segment does not start on the speaker', () async {
+      final h = await answering();
+      h.interruptions.loseHeadphones();
+      await h.finishSegment(); // 剛好在播完的那一刻斷線
+      expect(h.answerPlayer.played, ['a1:0']);
+
+      h.tour.resume();
+      await h.settle();
+      expect(h.answerPlayer.played, ['a1:0', 'a1:1']);
+    });
+
+    test('ending the tour while waiting leaves nothing stuck', () async {
+      final h = await answering();
+      h.interruptions.loseHeadphones();
+      await h.finishSegment();
+      await h.tour.end();
+      await h.settle();
+      expect(h.state.phase, QaPhase.idle);
+      expect(h.answerPlayer.events, isNot(contains('resume'))); // 不能從喇叭冒出來
+
+      await h.tour.start();
+      await h.ask();
+      expect(h.answerPlayer.played, ['a1:0', 'a2:0']);
+    });
+
+    test('a segment still downloading waits as well', () async {
+      final h = await makeQaHarness();
+      h.qaApi.answers = [poll(status: AnswerStatus.done, segments: 1)];
+      h.qaApi.downloadGate = Completer<void>();
+      await h.ask();
+      h.interruptions.loseHeadphones();
+      await h.settle();
+      h.qaApi.downloadGate!.complete();
+      await h.settle();
+      expect(h.answerPlayer.played, isEmpty);
+
+      h.tour.resume();
+      await h.settle();
+      expect(h.answerPlayer.played, ['a1:0']);
+    });
+
+    test('during a call nothing further is said', () async {
+      final h = await answering();
+      h.interruptions.begin();
+      await h.finishSegment();
+      expect(h.answerPlayer.played, ['a1:0']);
+
+      h.interruptions.end();
+      await h.settle();
+      expect(h.answerPlayer.played, ['a1:0', 'a1:1']);
+    });
+
+    test('while still listening the recording is left alone', () async {
+      final h = await makeQaHarness();
+      await h.qa.press();
+      h.interruptions.loseHeadphones();
+      await h.settle();
+
+      expect(h.answerPlayer.events, isEmpty);
+      expect(h.state.phase, QaPhase.listening);
+    });
+  });
+
+  test('an interrupted answer goes on from the start of its segment', () async {
+    final h = await makeQaHarness();
+    h.qaApi.answers = [poll(status: AnswerStatus.done, segments: 1)];
+    await h.ask();
+
+    expect(h.answerPlayer.unitStartsGiven.single, [0]);
+  });
+
+  test('a segment the player gave up on does not block the answer', () async {
+    final h = await makeQaHarness();
+    h.qaApi.answers = [poll(status: AnswerStatus.done, segments: 2)];
+    await h.ask();
+    h.answerPlayer.abandon();
+    await h.settle();
+    expect(h.answerPlayer.played, ['a1:0', 'a1:1']);
+    h.answerPlayer.abandon();
+    await h.settle();
+    expect(h.state.phase, QaPhase.idle);
+  });
+
+  group('diagnostics log', () {
+    test('records an answer from the question to the last segment', () async {
+      final h = await makeQaHarness();
+      h.qaApi.answers = [poll(status: AnswerStatus.done, segments: 1)];
+      await h.ask();
+      await h.finishSegment();
+
+      expect(h.log.of('question').single, containsPair('kind', 'voice'));
+      expect(h.log.of('answer_play_start').single, containsPair('index', 0));
+      expect(
+        h.log.of('answer_play_end').single,
+        containsPair('completed', true),
+      );
+      expect(h.log.of('question_end').single, isNot(contains('error')));
+      // 問了什麼不進紀錄
+      expect('${h.log.entries}', isNot(contains(h.recognizer.heard)));
+    });
+
+    test('records why a question got no answer', () async {
+      final h = await makeQaHarness();
+      h.qaApi.askError = TourApiException('no route');
+      await h.ask();
+
+      expect(
+        h.log.of('question_end').single,
+        containsPair('error', '問題送不出去：連不上主機'),
+      );
+    });
+  });
+
   group('pressing and releasing', () {
     test('listening starts on press', () async {
       final h = await makeQaHarness();
@@ -458,7 +614,19 @@ void main() {
         expect(h.state.error, isNotNull, reason: reason);
         expect(h.state.quotaExhausted, isFalse, reason: reason);
         expect(h.state.phase, QaPhase.idle, reason: reason);
+        expect(h.saidUnreachable, 0, reason: reason);
       }
+    });
+
+    test('running out of calls is about this tour only', () async {
+      final h = await makeQaHarness();
+      h.qaApi.answers = [
+        poll(status: AnswerStatus.failed, reason: 'llm_budget'),
+      ];
+
+      await h.ask();
+
+      expect(h.state.error, contains('這一趟'));
     });
 
     test('a failed answer still plays what was already made', () async {
@@ -524,14 +692,88 @@ void main() {
 
         expect(h.state.phase, QaPhase.idle);
         expect(h.state.error, contains('主機'));
-        await h.tour.tick();
-        await h.settle();
-        expect(
-          h.phrases.played.where((p) => p == FixedPhrase.hostUnreachable),
-          hasLength(1),
-        );
+        expect(h.saidUnreachable, 1); // 使用者問了，馬上要有回應
+        expect(h.phrases.played.last, FixedPhrase.hostUnreachable);
+        expect(h.phrases.focusReleasedAfter.last, isFalse);
+        expect(h.answerPlayer.events, contains('release'));
+
+        await h.staysUnreachable();
+        expect(h.saidUnreachable, 1); // 背景的提示不緊接著再念一次
       },
     );
+
+    test('every question that cannot reach the host is told so', () async {
+      final h = await makeQaHarness();
+      h.qaApi.askError = TourApiException('down');
+
+      await h.ask();
+      await h.ask();
+
+      expect(h.saidUnreachable, 2);
+    });
+
+    test('a background notice shortly before does not silence it', () async {
+      final h = await makeQaHarness();
+      await h.staysUnreachable();
+      expect(h.saidUnreachable, 1);
+      h.qaApi.askError = TourApiException('down');
+
+      await h.ask();
+
+      expect(h.saidUnreachable, 2);
+    });
+
+    test('it counts towards the ten minutes between notices', () async {
+      final h = await makeQaHarness();
+      h.qaApi.askError = TourApiException('down');
+      await h.ask();
+      h.tour.noteHostReached(); // 連上了：這次斷線結束
+
+      await h.staysUnreachable();
+      expect(h.saidUnreachable, 1);
+
+      h.now = h.now.add(const Duration(minutes: 8));
+      await h.staysUnreachable();
+      expect(h.saidUnreachable, 2);
+    });
+
+    test('nothing is said once the tour has ended', () async {
+      final h = await makeQaHarness();
+      h.qaApi.askGate = Completer<void>();
+      h.qaApi.askError = TourApiException('down');
+      await h.ask();
+      await h.tour.end();
+      h.qaApi.askGate!.complete();
+      await h.settle();
+
+      expect(h.saidUnreachable, 0);
+    });
+
+    test('without headphones it is only shown, not said aloud', () async {
+      final h = await makeQaHarness();
+      h.qaApi.askGate = Completer<void>();
+      h.qaApi.askError = TourApiException('down');
+      await h.ask();
+      h.interruptions.loseHeadphones();
+      h.qaApi.askGate!.complete();
+      await h.settle();
+
+      expect(h.saidUnreachable, 0);
+      expect(h.state.phase, QaPhase.idle);
+      expect(h.state.error, contains('連不上主機'));
+    });
+
+    test('an answer whose audio never arrives is told so too', () async {
+      final h = await makeQaHarness();
+      h.qaApi.answers = [poll(status: AnswerStatus.done, segments: 2)];
+      h.qaApi.downloadError = TourApiException('down');
+
+      await h.ask();
+
+      expect(h.saidUnreachable, 1);
+      expect(h.state.error, contains('連不上主機'));
+      expect(h.state.phase, QaPhase.idle);
+    });
 
     test(
       'a host that answers with an error status is an outage, like polling',
@@ -540,10 +782,9 @@ void main() {
         h.qaApi.askError = TourApiException('no', statusCode: 503);
 
         await h.ask();
-        await h.tour.tick();
 
         expect(h.state.error, contains('503'));
-        expect(h.phrases.played, contains(FixedPhrase.hostUnreachable));
+        expect(h.saidUnreachable, 1);
       },
     );
 
@@ -555,15 +796,11 @@ void main() {
           h.qaApi.askError = TourApiException('no', statusCode: code);
 
           await h.ask();
-          await h.tour.tick();
+          // 主機有回應：不念「連不上」，旅程也不當成斷線、位置照常回報
+          expect(h.saidUnreachable, 0, reason: '$code');
+          expect(h.log.of('host_link'), isEmpty, reason: '$code');
 
           expect(h.state.error, contains('$code'), reason: '$code');
-          // 主機有回應：不念「連不上」，旅程也不停位置回報
-          expect(
-            h.phrases.played,
-            isNot(contains(FixedPhrase.hostUnreachable)),
-            reason: '$code',
-          );
         }
       },
     );
@@ -599,10 +836,9 @@ void main() {
       h.qaApi.askError = TourApiException('gone', statusCode: 404);
 
       await h.ask();
-      await h.tour.tick();
 
       expect(h.state.error, isNotNull);
-      expect(h.phrases.played, isNot(contains(FixedPhrase.hostUnreachable)));
+      expect(h.log.of('host_link'), isEmpty);
     });
 
     test(
@@ -616,6 +852,7 @@ void main() {
         expect(h.state.phase, QaPhase.idle);
         expect(h.state.error, isNotNull);
         expect(h.qaApi.answerPolls.length, 3);
+        expect(h.saidUnreachable, 1);
       },
     );
 
@@ -985,10 +1222,9 @@ void main() {
         h.qaApi.askError = TourApiException('down');
 
         await shoot(h);
-        await h.tour.tick();
 
         expect(h.state.error, contains('主機'));
-        expect(h.phrases.played, contains(FixedPhrase.hostUnreachable));
+        expect(h.saidUnreachable, 1);
       },
     );
 

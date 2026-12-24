@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:buddy_tour/audio/audio_interruptions.dart';
 import 'package:buddy_tour/audio/fixed_phrase.dart';
 import 'package:buddy_tour/audio/phrase_player.dart';
 import 'package:buddy_tour/qa/photo_source.dart';
@@ -9,6 +11,8 @@ import 'package:buddy_tour/tour/location_permission.dart';
 import 'package:buddy_tour/tour/tour_controller.dart';
 import 'package:buddy_tour/tour/tour_api.dart';
 import 'package:buddy_tour/tour/traveler_state.dart';
+import 'package:buddy_tour/diagnostics/app_log.dart';
+import 'package:buddy_tour/diagnostics/log_section.dart';
 import 'package:buddy_tour/host/host_client.dart';
 import 'package:buddy_tour/host/host_connection.dart';
 import 'package:buddy_tour/host/host_settings.dart';
@@ -44,6 +48,10 @@ late FakeLocation location;
 late FakeVoiceApi voiceApi;
 late FakePlayer previewPlayer;
 late FakePhraseStore phraseStore;
+late FakeAppLog log;
+late AudioInterruptions interruptions;
+late List<List<File>> shared;
+Object? shareError;
 
 Future<void> pumpHome(
   WidgetTester tester,
@@ -66,6 +74,10 @@ Future<void> pumpHome(
   voiceApi = FakeVoiceApi();
   previewPlayer = FakePlayer();
   phraseStore = FakePhraseStore();
+  log = FakeAppLog();
+  interruptions = AudioInterruptions();
+  shared = [];
+  shareError = null;
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -87,6 +99,12 @@ Future<void> pumpHome(
         voiceApiProvider.overrideWithValue(voiceApi),
         previewPlayerProvider.overrideWithValue(previewPlayer),
         phraseStoreProvider.overrideWithValue(phraseStore),
+        appLogProvider.overrideWithValue(log),
+        audioInterruptionsProvider.overrideWithValue(interruptions),
+        shareFilesProvider.overrideWithValue((files, {origin}) async {
+          if (shareError != null) throw shareError!;
+          shared.add(files);
+        }),
       ],
       child: const MaterialApp(home: HomeScreen()),
     ),
@@ -126,6 +144,17 @@ void main() {
     await pumpHome(tester, ConnectionStatus.connected, configured: false);
 
     expect(find.text('尚未設定主機位址'), findsOneWidget);
+  });
+
+  testWidgets('records the connection and going to the background', (
+    tester,
+  ) async {
+    await pumpHome(tester, ConnectionStatus.connected);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+    expect(log.of('connection').last, {'status': 'connected'});
+    expect(log.of('lifecycle').map((e) => e['state']), ['inactive', 'resumed']);
   });
 
   testWidgets('出發 toggles to 結束 and back', (tester) async {
@@ -296,6 +325,66 @@ void main() {
 
       expect(find.byKey(const Key('voices-offline')), findsOneWidget);
       expect(find.text('連不上主機，還不知道目前用的是哪個聲音'), findsOneWidget);
+    });
+
+    group('diagnostics log', () {
+      Future<void> open(WidgetTester tester) async {
+        await pumpHome(tester, ConnectionStatus.connected);
+        await tester.tap(find.byKey(const Key('open-settings')));
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('log-clear')),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
+
+      testWidgets('can be shared', (tester) async {
+        await open(tester);
+        log.kept = [File('/log/a.jsonl'), File('/log/b.jsonl')];
+        await tester.tap(find.byKey(const Key('log-share')));
+        await tester.pumpAndSettle();
+
+        expect(shared.single.map((f) => f.path), [
+          '/log/a.jsonl',
+          '/log/b.jsonl',
+        ]);
+      });
+
+      testWidgets('sharing without any entries says so', (tester) async {
+        await open(tester);
+        await tester.tap(find.byKey(const Key('log-share')));
+        await tester.pumpAndSettle();
+
+        expect(shared, isEmpty);
+        expect(find.text('還沒有任何紀錄'), findsOneWidget);
+      });
+
+      testWidgets('a share that fails says so', (tester) async {
+        await open(tester);
+        log.kept = [File('/log/a.jsonl')];
+        shareError = Exception('no share sheet');
+        await tester.tap(find.byKey(const Key('log-share')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('分享失敗，再試一次'), findsOneWidget);
+      });
+
+      testWidgets('clearing asks first', (tester) async {
+        await open(tester);
+        await tester.tap(find.byKey(const Key('log-clear')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        expect(log.clears, 0);
+
+        await tester.tap(find.byKey(const Key('log-clear')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('log-clear-confirm')));
+        await tester.pumpAndSettle();
+        expect(log.clears, 1);
+        expect(find.text('已清除'), findsOneWidget);
+      });
     });
 
     testWidgets('the play button previews phrase 7 of that voice', (
@@ -469,6 +558,35 @@ void main() {
     expect(find.text('暫停介紹'), findsOneWidget);
   });
 
+  testWidgets('losing the headphones says why it went quiet', (tester) async {
+    await pumpHome(tester, ConnectionStatus.connected);
+    await tester.tap(find.byKey(const Key('tour-toggle')));
+    await tester.pumpAndSettle();
+    interruptions.loseHeadphones();
+    await tester.pump();
+    expect(find.text('耳機斷線，已暫停'), findsOneWidget);
+
+    await tester.tap(find.text('繼續介紹'));
+    await tester.pump();
+    expect(find.text('陪你走，有好內容再開口'), findsOneWidget);
+  });
+
+  testWidgets('a call shows that it is waiting and how to go on', (
+    tester,
+  ) async {
+    await pumpHome(tester, ConnectionStatus.connected);
+    await tester.tap(find.byKey(const Key('tour-toggle')));
+    await tester.pumpAndSettle();
+    interruptions.begin();
+    await tester.pump();
+    expect(find.text('聲音被來電或其他 App 打斷，等結束後接著講'), findsOneWidget);
+
+    await tester.tap(find.text('繼續介紹'));
+    await tester.pump();
+    expect(interruptions.interrupted, isFalse);
+    expect(find.text('陪你走，有好內容再開口'), findsOneWidget);
+  });
+
   testWidgets('the traveler choices are remembered and sent on departure', (
     tester,
   ) async {
@@ -547,6 +665,31 @@ void main() {
 
     expect(find.byKey(const Key('stopped-reason')), findsOneWidget);
     expect(find.textContaining('額度用完'), findsOneWidget);
+  });
+
+  testWidgets('says what to expect when the host stops preparing', (
+    tester,
+  ) async {
+    await pumpHome(tester, ConnectionStatus.connected);
+    await tester.tap(find.byKey(const Key('tour-toggle')));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomeScreen)),
+    );
+    for (final (reason, text) in [
+      ('llm_error', '準備介紹一直失敗，主機會自己再試'),
+      ('llm_budget', '這一趟的 Claude 呼叫次數用完了，先安靜陪你走；下一趟會重新計算'),
+    ]) {
+      api.queue([], stoppedReason: reason);
+      await container.read(tourProvider.notifier).tick();
+      await tester.pumpAndSettle();
+      expect(find.text(text), findsOneWidget, reason: reason);
+    }
+
+    api.queue([]); // 主機恢復了：提示自動消失
+    await container.read(tourProvider.notifier).tick();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('stopped-reason')), findsNothing);
   });
 
   testWidgets('the end of a tour shows the usage summary', (tester) async {

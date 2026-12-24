@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
 
+import '../diagnostics/app_log.dart';
 import 'audio_focus.dart';
+import 'audio_interruptions.dart';
 import 'fixed_phrase.dart';
 
 abstract class PhrasePlayer {
@@ -25,16 +29,40 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
     String? Function(FixedPhrase phrase)? localFile,
     Future<void> Function()? releaseFocus,
     this.grace = const Duration(seconds: 2),
+    this.loadTimeout = const Duration(seconds: 10),
+    this.log = const NoAppLog(),
+    AudioInterruptions? interruptions,
   }) : _localFile = localFile,
-       _releaseFocus = releaseFocus ?? releaseAudioFocus;
+       _releaseFocus = releaseFocus ?? releaseAudioFocus,
+       _interruptions = interruptions ?? AudioInterruptions() {
+    _subscriptions = [
+      // 來電或耳機斷線：短句過了就過了，不補念，也不從喇叭念
+      _interruptions.changes.listen((began) {
+        if (began) unawaited(stop());
+      }),
+      _interruptions.headphonesLost.listen((_) => unawaited(stop())),
+      _interruptions.routeChecks.listen((checking) {
+        if (!checking) return;
+        _held = true;
+        unawaited(_player.pause());
+      }),
+    ];
+  }
 
   /// 念完該到的時間之後再等多久；還沒念完就當作被系統掐斷。
   final Duration grace;
 
+  /// 載入最多等多久：卡住的話，排在後面的短句和答案就全部出不來。
+  final Duration loadTimeout;
+  final AppLog log;
+
   /// 念的當下才問：換了聲音，下一句就念新聲音的。
   final String? Function(FixedPhrase phrase)? _localFile;
   final Future<void> Function() _releaseFocus;
-  final AudioPlayer _player = AudioPlayer();
+  final AudioInterruptions _interruptions;
+  late final List<StreamSubscription<void>> _subscriptions;
+  final AudioPlayer _player = AudioPlayer(handleInterruptions: false);
+  bool _held = false; // 念到一半停下來確認耳機還在不在
   Future<void> _tail = Future.value();
   int _stops = 0; // stop() 的次數：排隊中的短句看到它變了就不念
 
@@ -42,27 +70,39 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
   Future<void> play(FixedPhrase phrase, {bool releaseFocus = true}) {
     final stops = _stops;
     final next = _tail.then((_) async {
-      if (stops != _stops) return; // 排隊的時候已經被 stop() 取消了
+      // 排隊的時候已經被 stop() 取消了；中斷中（例如通話）也不念
+      if (stops != _stops || _interruptions.interrupted) return;
       try {
         final local = _localFile?.call(phrase);
-        final length = local != null
-            ? await _player.setFilePath(local)
-            : await _player.setAsset(phrase.assetPath);
+        final length =
+            await (local != null
+                    ? _player.setFilePath(local)
+                    : _player.setAsset(phrase.assetPath))
+                .timeout(loadTimeout);
         if (stops != _stops) return; // 載入的時候被 stop() 取消了
+        log.add('phrase_start', {'number': phrase.number});
         try {
           // audio session 在途中被停用（語音辨識收尾、來電）時，原生端不會回報念完；
           // 一直等下去，排在後面的短句和答案就全部出不來
-          await _player.play().timeout(
-            (length ?? const Duration(seconds: 8)) + grace,
-            onTimeout: () => debugPrint('固定短句 ${phrase.number} 沒有念完，略過'),
-          );
+          do {
+            await _interruptions.routeSettled; // 耳機可能剛斷線：確認還在才出聲
+            if (stops != _stops) return;
+            _held = false;
+            await _player.play().timeout(
+              (length ?? const Duration(seconds: 8)) + grace,
+              onTimeout: () => debugPrint('固定短句 ${phrase.number} 沒有念完，略過'),
+            );
+          } while (_held &&
+              _player.processingState != ProcessingState.completed);
         } finally {
           // just_audio 念完仍算「播放中」：不停下的話，下一句的 play() 會立刻返回，
           // 緊接著放掉 audio focus，iOS 就把那句掐斷
           await _player.stop();
+          log.add('phrase_end', {'number': phrase.number});
         }
         if (releaseFocus) await _releaseFocus();
       } catch (error) {
+        unawaited(_player.stop()); // 載入卡住的話丟掉原生播放器，下一句才載得進來
         debugPrint(
           '固定短句 ${phrase.number} 無法播放（手機裡沒有、也沒放進 assets/phrases/？）：$error',
         );
@@ -79,7 +119,12 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
   }
 
   @override
-  Future<void> dispose() => _player.dispose();
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    await _player.dispose();
+  }
 }
 
 final phrasePlayerProvider = Provider<PhrasePlayer>((ref) {

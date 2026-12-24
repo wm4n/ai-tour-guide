@@ -4,10 +4,13 @@ import 'location_permission.dart';
 
 /// 一次原始定位，尚未加上行進方向；時間由控制器補上。
 class RawFix {
-  const RawFix(this.lat, this.lon);
+  const RawFix(this.lat, this.lon, {this.accuracy});
 
   final double lat;
   final double lon;
+
+  /// 水平誤差（公尺）；不知道是 null。只進診斷紀錄。
+  final double? accuracy;
 }
 
 abstract class LocationSource {

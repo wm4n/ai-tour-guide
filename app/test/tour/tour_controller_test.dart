@@ -394,6 +394,9 @@ void main() {
       final h = await makeHarness(api: api);
       await h.tour.start();
       await h.tick();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix());
+      }
       expect(h.log.of('narration_dropped').single, {
         'id': 'far',
         'reason': 'too_far',
@@ -1217,6 +1220,230 @@ void main() {
 
       expect(h.log.of('download').last, containsPair('ok', true));
       expect(h.log.of('download').last, contains('ms'));
+    });
+  });
+
+  group('a position that cannot be trusted', () {
+    test('is neither used nor reported, but it is in the log', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(farFix(300));
+      final reported = h.api.reported.length;
+      final before = h.tour.position;
+
+      await h.moveTo(RawFix(nearFix().lat, placeLon, accuracy: 600));
+
+      expect(h.api.reported, hasLength(reported));
+      expect(h.tour.position, same(before));
+      expect(h.log.of('location').last, containsPair('rejected', 'inaccurate'));
+    });
+
+    test('neither is one that jumped faster than anything moves', () async {
+      final h = await makeHarness();
+      h.location.first = RawFix(farFix().lat, placeLon, time: h.now);
+      await h.tour.start();
+      await h.moveTo(
+        RawFix(
+          farFix(900).lat,
+          placeLon,
+          time: h.now.add(const Duration(seconds: 5)),
+        ),
+      );
+
+      expect(h.api.reported, isEmpty);
+      expect(h.log.of('location').last, containsPair('rejected', 'jump'));
+    });
+
+    test('leaving for good: nothing is said about the old place', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      h.tour.pause();
+      h.api.queue([info('A')]);
+      await h.tick();
+      // 搭上捷運：只剩很粗的定位，但看得出已經不在原地
+      await h.moveTo(RawFix(farFix(2000).lat, placeLon, accuracy: 400));
+      h.tour.resume();
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      await h.moveTo(nearFix()); // 又回來了
+      expect(h.player.played, ['A']);
+    });
+
+    test('keeps being rough: the screen says so until it is better', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      expect(h.state.locationPoor, isFalse);
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(RawFix(farFix().lat, placeLon, accuracy: 3000));
+      }
+      expect(h.state.locationPoor, isTrue);
+
+      await h.moveTo(farFix(300));
+      expect(h.state.locationPoor, isFalse);
+    });
+
+    group('at the start', () {
+      Future<Harness> startedRough() async {
+        final h = await makeHarness();
+        h.location.first = RawFix(farFix(1200).lat, placeLon, accuracy: 1400);
+        await h.tour.start();
+        return h;
+      }
+
+      test('sets off, and tells the host once it knows where we are', () async {
+        final h = await startedRough();
+        expect(h.state.active, isTrue);
+        expect(h.state.locationPoor, isTrue);
+        expect(h.phrases.played, [FixedPhrase.startTour]);
+        await h.tick();
+        expect(h.api.calls, isEmpty); // 不拿錯的位置去準備
+
+        await h.moveTo(farFix());
+        await h.tick();
+        expect(h.api.started.single.$1.lat, closeTo(farFix().lat, 1e-9));
+        expect(h.state.locationPoor, isFalse);
+      });
+
+      test('does so even when the host still has an old tour open', () async {
+        final h = await startedRough();
+        await h.moveTo(farFix());
+        expect(h.api.reported, isEmpty); // 不回報給上一趟
+        h.api.queue([info('old')]); // 主機說還在旅程中：那是上一趟的
+        await h.tick();
+
+        expect(h.api.started, hasLength(1));
+        expect(h.api.downloads, isEmpty);
+        await h.tick();
+        expect(h.api.started, hasLength(1));
+      });
+    });
+  });
+
+  group('walking away from a place', () {
+    Future<Harness> prepared() async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A')]);
+      await h.tick();
+      expect(h.api.downloads, ['A']);
+      return h;
+    }
+
+    test('one or two far fixes do not throw the narration away', () async {
+      final h = await prepared();
+      await h.moveTo(farFix(900));
+      await h.moveTo(farFix(900));
+      await h.tick();
+      await h.moveTo(farFix(300)); // 原來是漂移
+      await h.moveTo(farFix(900));
+      await h.moveTo(farFix(900));
+      await h.tick();
+      await h.moveTo(nearFix());
+
+      expect(h.log.of('narration_dropped'), isEmpty);
+      expect(h.api.downloads, ['A']);
+      expect(h.player.played, ['A']);
+    });
+
+    test('really gone, then back an hour later: it still plays', () async {
+      final h = await prepared();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      expect(h.log.of('narration_dropped').single, {
+        'id': 'A',
+        'reason': 'too_far',
+      });
+      await h.tick(after: const Duration(hours: 1));
+      expect(h.api.downloads, ['A']); // 收起來的不占流量
+
+      await h.moveTo(farFix(340)); // 走回來的路上就先抓
+      expect(h.log.of('narration_back').single, {'id': 'A'});
+      await h.tick();
+      expect(h.api.downloads, ['A', 'A']);
+      await h.moveTo(nearFix());
+      expect(h.player.played, ['A']);
+    });
+
+    test(
+      'hanging around at the edge does not fetch it over and over',
+      () async {
+        final h = await prepared();
+        for (var i = 0; i < 20; i++) {
+          await h.moveTo(farFix(i.isEven ? 510 : 490));
+          await h.moveTo(farFix(510));
+          await h.moveTo(farFix(510));
+          await h.tick();
+        }
+
+        expect(h.api.downloads, ['A']);
+      },
+    );
+
+    test('back, but the host no longer has it: a new one can come', () async {
+      final h = await prepared();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      h.api.downloadErrorOnce = TourApiException('gone', statusCode: 404);
+      await h.moveTo(nearFix());
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      h.api.queue([info('A', seq: 2)]);
+      await h.tick();
+      expect(h.player.played, ['A']);
+    });
+
+    test('a new voice: the redo comes in, the old one stays away', () async {
+      const old = NarrationInfo(
+        seq: 1,
+        id: 'A',
+        name: '景點A',
+        lat: placeLat,
+        lon: placeLon,
+        audioSeconds: 30,
+        voice: 'F2@1.2',
+      );
+      const redo = NarrationInfo(
+        seq: 2,
+        id: 'A',
+        name: '景點A（新）',
+        lat: placeLat,
+        lon: placeLon,
+        audioSeconds: 30,
+        voice: 'M1@1.2',
+      );
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([old], voice: 'F2@1.2');
+      await h.tick();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      h.tour.useVoice('M1@1.2');
+      await h.moveTo(nearFix());
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      h.api.queue([redo], voice: 'M1@1.2');
+      await h.tick();
+      expect(h.player.events, ['play:景點A（新）']);
+    });
+
+    test('a new tour does not bring back what the last one put away', () async {
+      final h = await prepared();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      await h.tour.end();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      await h.tick();
+
+      expect(h.api.downloads, ['A']);
     });
   });
 

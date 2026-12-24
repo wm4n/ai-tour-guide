@@ -8,6 +8,7 @@ import 'package:buddy_tour/qa/photo_source.dart';
 import 'package:buddy_tour/qa/qa_api.dart';
 import 'package:buddy_tour/qa/qa_controller.dart';
 import 'package:buddy_tour/tour/location_permission.dart';
+import 'package:buddy_tour/tour/location_source.dart';
 import 'package:buddy_tour/tour/tour_controller.dart';
 import 'package:buddy_tour/tour/tour_api.dart';
 import 'package:buddy_tour/tour/traveler_state.dart';
@@ -114,6 +115,18 @@ Future<void> pumpHome(
 }
 
 void main() {
+  testWidgets('says when the position is too rough to use', (tester) async {
+    await pumpHome(tester, ConnectionStatus.connected);
+    location.first = RawFix(placeLat, placeLon, accuracy: 3000);
+    await tester.tap(find.byKey(const Key('tour-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('location-poor')), findsOneWidget);
+
+    location.controller.add(farFix());
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('location-poor')), findsNothing);
+  });
+
   testWidgets('shows 主機已連線 and enables 出發 when connected', (tester) async {
     await pumpHome(tester, ConnectionStatus.connected);
 

@@ -18,6 +18,7 @@ import 'host_reachability.dart';
 import 'location_permission.dart';
 import 'location_source.dart';
 import 'playback_policy.dart';
+import 'position_filter.dart';
 import 'resume_point.dart';
 import 'tour_api.dart';
 import 'traveler_state.dart';
@@ -92,6 +93,7 @@ class TourState {
     this.summary,
     this.locationAccess = LocationAccess.always,
     this.voiceChanging = false,
+    this.locationPoor = false,
   });
 
   final bool active;
@@ -119,6 +121,9 @@ class TourState {
   /// 旅程中換了聲音、新聲音的介紹還沒開始：畫面提示「這段播完就換，下一段準備中…」。
   final bool voiceChanging;
 
+  /// 定位一直太粗、沒有採用：畫面提示，也說明怎麼打開「精確位置」。
+  final bool locationPoor;
+
   TourState copyWith({
     bool? active,
     bool? paused,
@@ -130,6 +135,7 @@ class TourState {
     Object? summary = _keep,
     LocationAccess? locationAccess,
     bool? voiceChanging,
+    bool? locationPoor,
   }) => TourState(
     active: active ?? this.active,
     paused: paused ?? this.paused,
@@ -145,6 +151,7 @@ class TourState {
     summary: identical(summary, _keep) ? this.summary : summary as TourSummary?,
     locationAccess: locationAccess ?? this.locationAccess,
     voiceChanging: voiceChanging ?? this.voiceChanging,
+    locationPoor: locationPoor ?? this.locationPoor,
   );
 }
 
@@ -165,7 +172,9 @@ class TourController extends Notifier<TourState> {
   StreamSubscription<RawFix>? _positions;
   Timer? _timer;
   var _heading = HeadingTracker();
-  PositionFix? _position;
+  var _filter = PositionFilter();
+  PositionFix? _position; // 最近一筆採用的定位
+  bool _startPending = false; // 已經出發，但還沒有夠準的位置可以告訴主機
   DateTime? _lastReportAt;
   DateTime? _lastFinishedAt;
   int _cursor = 0;
@@ -179,6 +188,9 @@ class TourController extends Notifier<TourState> {
   bool _polling = false; // 輪詢逾時比 tick 間隔長，不讓它們疊在一起
   final _queue = <QueuedNarration>[];
   final _audio = <String, _Audio>{}; // 佇列裡每一段的音檔：抓好了才輪得到它播
+  final _farFixes = <String, int>{}; // 佇列裡的介紹連續幾筆定位都太遠
+  static const _farFixesToDrop = 3; // 一兩筆可能只是漂移
+  final _setAside = <NarrationInfo>[]; // 走遠了收起來的：走回來再抓一次音檔
   final _seen = <String>{};
   int _questionHolds = 0; // 使用者正在發問、等答案或聽答案：不開始新的主動介紹
   // 使用者點了新聲音、還沒換好或失敗：不開始任何介紹（正在播的照常播完）。
@@ -292,6 +304,11 @@ class TourController extends Notifier<TourState> {
       _drop(item, 'voice_changed');
       _seen.remove(item.info.id);
     }
+    _setAside.removeWhere((info) {
+      if (_inCurrentVoice(info)) return false;
+      _seen.remove(info.id);
+      return true;
+    });
   }
 
   /// 換了聲音：被打斷的舊聲音介紹不接著講（也不用新聲音重講），當作講完了。
@@ -340,21 +357,30 @@ class TourController extends Notifier<TourState> {
     final session = ++_session;
     _resetTour();
     _voiceKey = ref.read(voiceProvider).current?.key;
-    final fix = _fixFrom(first);
-    try {
-      await ref
-          .read(tourApiProvider)
-          .start(settings, fix, ref.read(travelerProvider));
-    } on TourApiException catch (error) {
-      state = state.copyWith(error: '連不上主機：${error.message}');
-      return;
+    final fix = _accept(first);
+    if (fix == null) {
+      // 剛打開定位時第一筆常常很粗。照常出發，等有夠準的位置再告訴主機（tick）
+      _startPending = true;
+    } else {
+      try {
+        await ref
+            .read(tourApiProvider)
+            .start(settings, fix, ref.read(travelerProvider));
+      } on TourApiException catch (error) {
+        state = state.copyWith(error: '連不上主機：${error.message}');
+        return;
+      }
     }
     if (session != _session) return; // 等待期間已經結束或重新出發
 
     _interruptions.end(); // 上一次的中斷可能沒有通知結束
-    state = TourState(active: true, locationAccess: location.access);
+    state = TourState(
+      active: true,
+      locationAccess: location.access,
+      locationPoor: _filter.poor,
+    );
     _log.add('tour_start', {'location_access': location.access.name});
-    _lastReportAt = fix.time;
+    _lastReportAt = fix?.time;
     _syncRemote();
     unawaited(_say(FixedPhrase.startTour));
     _positions = location.positions().listen(_onRawFix);
@@ -466,7 +492,7 @@ class TourController extends Notifier<TourState> {
       // 換聲音之前送出的：裡面可能有舊聲音的介紹、或把聲音拉回去。不採用，游標不動，下一輪重抓
       if (switches != _voiceSwitches) return true;
       state = state.copyWith(stoppedReason: poll.stoppedReason);
-      if (!poll.active) {
+      if (!poll.active || _startPending) {
         await _restartOnHost(session);
         return false;
       }
@@ -483,8 +509,7 @@ class TourController extends Notifier<TourState> {
             'lat': info.lat,
             'lon': info.lon,
           });
-          _queue.add(QueuedNarration(info, _now));
-          _audio[info.id] = _Audio();
+          _enqueue(info);
         }
       }
     } on TourApiException catch (error) {
@@ -517,6 +542,7 @@ class TourController extends Notifier<TourState> {
   }
 
   void _reportNow(PositionFix fix) {
+    if (_startPending) return; // 主機還不知道這一趟：出發時會帶上位置
     _lastReportAt = fix.time;
     unawaited(_report(fix));
   }
@@ -532,7 +558,9 @@ class TourController extends Notifier<TourState> {
             position,
             ref.read(travelerProvider),
           );
-      if (session == _session) _cursor = 0; // 主機重新開始計數
+      if (session != _session) return;
+      _startPending = false;
+      _cursor = 0; // 主機重新開始計數
     } on TourApiException catch (error) {
       debugPrint('重新通知主機出發失敗：$error');
     }
@@ -592,7 +620,12 @@ class TourController extends Notifier<TourState> {
 
   void _onRawFix(RawFix raw) {
     if (!state.active) return;
-    final fix = _fixFrom(raw);
+    final fix = _accept(raw);
+    if (state.locationPoor != _filter.poor) {
+      state = state.copyWith(locationPoor: _filter.poor);
+    }
+    if (fix == null) return;
+    _sortByDistance(fix);
     final lastReport = _lastReportAt;
     if (_host.reachable &&
         (lastReport == null ||
@@ -603,12 +636,41 @@ class TourController extends Notifier<TourState> {
     _evaluate();
   }
 
-  PositionFix _fixFrom(RawFix raw) {
+  /// 太遠的收起來（音檔放掉，也不再重抓）、走回來的放回佇列。
+  void _sortByDistance(PositionFix fix) {
+    final policy = ref.read(playbackPolicyProvider);
+    for (final item in _queue.toList()) {
+      final id = item.info.id;
+      if (!policy.isTooFar(item.info, fix)) {
+        _farFixes.remove(id);
+      } else if ((_farFixes[id] = (_farFixes[id] ?? 0) + 1) >=
+          _farFixesToDrop) {
+        _drop(item, 'too_far');
+        _setAside.add(item.info);
+      }
+    }
+    for (final info in _setAside.where((i) => policy.isBack(i, fix)).toList()) {
+      _setAside.remove(info);
+      _log.add('narration_back', {'id': info.id});
+      _enqueue(info);
+    }
+  }
+
+  void _enqueue(NarrationInfo info) {
+    _queue.add(QueuedNarration(info, _now));
+    _audio[info.id] = _Audio();
+  }
+
+  /// 定位夠可信才採用；不採用的只進診斷紀錄，回傳 null。
+  PositionFix? _accept(RawFix raw) {
+    final rejected = _filter.reject(raw);
     _log.add('location', {
       'lat': raw.lat,
       'lon': raw.lon,
       'accuracy_m': ?raw.accuracy,
+      'rejected': ?rejected,
     });
+    if (rejected != null) return null;
     final fix = PositionFix(
       lat: raw.lat,
       lon: raw.lon,
@@ -641,6 +703,7 @@ class TourController extends Notifier<TourState> {
     _logDropped(item, reason);
     _queue.remove(item);
     _audio.remove(item.info.id);
+    _farFixes.remove(item.info.id);
   }
 
   void _evaluate() {
@@ -658,20 +721,17 @@ class TourController extends Notifier<TourState> {
       return;
     }
     final policy = ref.read(playbackPolicyProvider);
-    final now = _now;
-    final position = _position;
     final decision = policy.decide(
-      now: now,
-      position: position,
+      now: _now,
+      position: _position,
       queue: List.of(_queue),
       lastFinishedAt: _lastFinishedAt,
-      paused: _silenced || _voiceHolds > 0,
+      paused: _silenced || _voiceHolds > 0 || _filter.leftBehind,
       busy: _busy,
       ready: (item) => _audio[item.info.id]?.bytes != null,
     );
     for (final stale in decision.drop) {
-      final reason = policy.staleReason(stale, now: now, position: position!);
-      _drop(stale, reason!);
+      _drop(stale, 'too_old');
     }
     final next = decision.play;
     if (next != null) {
@@ -844,7 +904,9 @@ class TourController extends Notifier<TourState> {
 
   void _resetTour() {
     _heading = HeadingTracker();
+    _filter = PositionFilter();
     _position = null;
+    _startPending = false;
     _lastReportAt = null;
     _lastFinishedAt = null;
     _cursor = 0;
@@ -856,6 +918,8 @@ class TourController extends Notifier<TourState> {
     _reportingPlayed = false;
     _queue.clear();
     _audio.clear();
+    _farFixes.clear();
+    _setAside.clear();
     _seen.clear();
     _questionHolds = 0;
     _playing = null;

@@ -107,6 +107,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     ),
                   ),
                 ],
+                if (tour.locationPoor) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    '定位還不夠準，準了就接著介紹。'
+                    '一直這樣的話，請到「設定 → Buddy Tour → 位置」打開「精確位置」。',
+                    key: const Key('location-poor'),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
                 if (tour.stoppedReason != null) ...[
                   const SizedBox(height: 12),
                   Text(

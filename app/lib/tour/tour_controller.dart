@@ -304,9 +304,7 @@ class TourController extends Notifier<TourState> {
           ? null
           : playing.item.info.id,
       playedIds: [..._unreportedPlayed.keys, ?interrupted?.item.info.id],
-      playedAgo: _unreportedPlayed.map(
-        (id, at) => MapEntry(id, _now.difference(at)),
-      ),
+      playedAgo: _unreportedPlayed.map((id, at) => MapEntry(id, _since(at))),
     );
   }
 
@@ -1104,6 +1102,12 @@ class TourController extends Notifier<TourState> {
     unawaited(_reportPlayed(session));
   }
 
+  /// 手機時鐘可能往回調：主機不收負的，會連後面的回報一起卡住。
+  Duration _since(DateTime at) {
+    final elapsed = _now.difference(at);
+    return elapsed.isNegative ? Duration.zero : elapsed;
+  }
+
   /// 一次一個、照順序送；送不出去就留著，下次輪詢連上時再送。不算斷線（輪詢才是心跳）。
   Future<void> _reportPlayed(int session) {
     final running = _reportingPlayed;
@@ -1121,11 +1125,7 @@ class TourController extends Notifier<TourState> {
         final MapEntry(key: id, value: at) = _unreportedPlayed.entries.first;
         await ref
             .read(tourApiProvider)
-            .markPlayed(
-              ref.read(settingsProvider),
-              id,
-              ago: _now.difference(at),
-            );
+            .markPlayed(ref.read(settingsProvider), id, ago: _since(at));
         if (session != _session) return;
         _unreportedPlayed.remove(id);
         _saveTrip();

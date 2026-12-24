@@ -55,6 +55,9 @@ DEFAULT_RETRY_AFTER_FAILURE_S = 60.0
 FAILURES_TO_TELL = 3  # 連續幾次準備失敗才告訴使用者：偶爾一次不打擾
 MAX_RETRY_DOUBLINGS = 3  # 重試間隔 60、60、120、240 秒，之後都是 480 秒
 REWRITES_AT_ONCE = 2  # 和一般準備一次的段數相同
+# 久坐或一直寫不成時，不把這一趟的呼叫次數耗在重寫上。失敗的也算，所以要夠撐過短暫的故障：
+# 兩段一起重試約可撐 20 分鐘
+REWRITES_PER_TRIP = 12
 EXPIRY_GRACE_S = 60.0  # 過期後多留一下才撤下：App 先發現，正在播的也播得完
 DEFAULT_QUOTA_RETRY_AFTER_S = 900.0  # 不知道額度何時恢復時，隔這麼久再試一次（沒傳入共用閘門時）
 
@@ -193,6 +196,7 @@ class TourSession:
         self._withdrawn: set[str] = set()
         self._expires: dict[str, float] = {}  # 會過期的稿子 → 什麼時候
         self._expired: set[str] = set()  # 過期撤下、還沒有新稿的
+        self._rewrites = 0  # 這一趟重寫過幾段（失敗的也算）
         self._latest_at = 0.0  # 收到 _latest 的時間
         self.active = False
         self._stopped_reason: str | None = None  # 額度以外的停止原因；額度看共用閘門
@@ -368,6 +372,7 @@ class TourSession:
         self._withdrawn = set()
         self._expires = {}
         self._expired = set()
+        self._rewrites = 0
         self.active = False
         self._stopped_reason = None
 
@@ -378,7 +383,8 @@ class TourSession:
                 return None
         if self._area_is_new(fix):
             return _Job()
-        if not self._expired or self.preparing:
+        allowed = min(REWRITES_AT_ONCE, REWRITES_PER_TRIP - self._rewrites)
+        if not self._expired or self.preparing or allowed <= 0:
             return None
         here = fix.location
         places = [self._published[id] for id in self._expired]
@@ -387,7 +393,7 @@ class TourSession:
             for place in places
         )
         ids = [id for distance, id in by_distance if distance <= DEFAULT_RADIUS_M]
-        return _Job(frozenset(ids[:REWRITES_AT_ONCE])) if ids else None
+        return _Job(frozenset(ids[:allowed])) if ids else None
 
     def _area_is_new(self, fix: TourFix) -> bool:
         anchor = self._anchor
@@ -489,6 +495,7 @@ class TourSession:
                 logger.info("額度還沒恢復，這次先不準備")
                 self._not_prepared(job)
                 return
+            self._rewrites += len(job.only_ids or ())
             fix = self._fix_now()
             where = f"{fix.location.lat:.4f},{fix.location.lon:.4f}"
             logger.info("開始準備介紹：%s", where)
@@ -564,8 +571,8 @@ class TourSession:
     def _not_prepared(self, job: _Job) -> None:
         """這次沒準備成。這一帶要再準備一次，不必等人走滿重新準備的距離；準備途中走到的新位置也
         等到能再試的時候再說。過期的本來就還記著。"""
-        self._pending = None
-        if job.only_ids is None:
+        waiting, self._pending = self._pending, None
+        if job.only_ids is None or (waiting and waiting.only_ids is None):
             self._anchor = None
 
     def _elapsed(self, started: float) -> float:

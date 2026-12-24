@@ -1256,7 +1256,7 @@ async def test_one_of_two_rewrites_failing_is_tried_again_with_growing_pauses(tm
     stop.llm.requests.clear()
     stop.llm.broken = frozenset("B")
 
-    await stop.sit(70)  # 到 18:00：過期後約一小時
+    await stop.sit(50)  # 到 17:40：過期後約 40 分鐘
     tries = [r for r in stop.llm.requests if "「B」" in r.prompt]
     assert len(stop.llm.requests) - len(tries) == 1  # A 只重寫一次
     assert 5 <= len(tries) <= 13  # 有再試，但愈隔愈久

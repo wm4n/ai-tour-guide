@@ -1797,6 +1797,49 @@ async def test_a_failed_rewrite_backs_off_and_asks_only_for_the_same_place_again
     assert session.stopped_reason == "llm_error"
 
 
+async def test_rewrites_are_limited_per_trip(tmp_path):
+    meters = list(range(110, 270, 10))  # 16 段
+    clock, mono, preparer, session = await several_expired(
+        tmp_path,
+        meters,
+        [
+            [near(f"B{m}", tmp_path, "兩百年的廟", m) for m in meters[i : i + 2]]
+            for i in range(0, 16, 2)
+        ],
+    )
+
+    for _ in range(10):
+        session.prepare_if_needed()
+        await session.wait_idle()
+    assert sum(len(ids) for ids in only(preparer)) == 12
+
+    session.end()
+    session.start(fix())  # 新的一趟重新算
+    await session.wait_idle()
+    assert session._rewrites == 0
+
+
+@pytest.mark.parametrize(
+    "error", [ScriptsFailedError("x"), VoicesFailedError("x"), QuotaExceededError("x")]
+)
+async def test_a_new_area_reached_during_a_failing_rewrite_is_still_prepared(tmp_path, error):
+    clock, mono, preparer, session = await several_expired(tmp_path, [130], [error, ["C"], []])
+    preparer.gate = asyncio.Event()
+    session.prepare_if_needed()
+    await asyncio.sleep(0)
+    session.report(fix(north_of(START, 400)))  # 重寫到一半走到新的一帶
+    preparer.gate.set()
+    await session.wait_idle()
+
+    clock.now += 1000  # 夠久：重試的間隔、額度的探測都到了
+    mono.now += 1000
+    session.prepare_if_needed()
+    await session.wait_idle()
+
+    assert only(preparer)[:2] == [{"wiki:B130"}, None]
+    assert "C" in [e.name for e in session.narrations_after(0)]
+
+
 async def test_a_script_expiring_during_a_failing_preparation_does_not_lose_the_retry(tmp_path):
     clock, mono, preparer, session = await several_expired(
         tmp_path, [130], [RuntimeError("查不到景點"), ["C"], []]

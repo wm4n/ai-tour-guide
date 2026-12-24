@@ -2279,6 +2279,17 @@ void main() {
         'A': const Duration(minutes: 40),
       });
     });
+
+    // 主機不收負的秒數，整列回報會跟著卡住
+    test('is never negative when the phone clock was set back', () async {
+      final h = await heardWithoutHost();
+      h.now = h.now.subtract(const Duration(minutes: 10));
+      expect(h.tour.playbackReport.playedAgo, {'A': Duration.zero});
+
+      h.api.playedError = null;
+      await h.tick(after: const Duration(minutes: 1));
+      expect(h.api.playedAgo, [Duration.zero]);
+    });
   });
 
   group('host unreachable', () {

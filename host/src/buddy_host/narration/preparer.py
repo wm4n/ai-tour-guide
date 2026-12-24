@@ -212,12 +212,13 @@ class AreaPreparer:
         稿子都不浪費。
 
         部分失敗就略過失敗的，不影響同一批的其他段；有景點卻每一段都寫稿失敗時丟
-        `ScriptsFailedError`，有稿子卻一段聲音都沒做成時丟 `VoicesFailedError`。寫好但沒做成聲音的
+        `ScriptsFailedError`（指定 `only_ids` 時少一段就算：那幾段都是等著要的，做好的已經用
+        `on_ready` 交出去了），有稿子卻一段聲音都沒做成時丟 `VoicesFailedError`。寫好但沒做成聲音的
         稿子會留著，重試時不必再找 Claude。
         """
         ranked = await self._ranked(
             location,
-            self._limit if only_ids is None else len(only_ids),
+            self._limit,
             exclude_ids=exclude_ids,
             recent_themes=recent_themes,
             only_ids=only_ids,
@@ -324,8 +325,8 @@ class AreaPreparer:
         finally:
             for task in scripts.values():
                 task.cancel()
-        if unwritten and unwritten == len(ranked):
-            raise ScriptsFailedError(f"{unwritten} 段寫稿全部失敗")
+        if unwritten and (unwritten == len(ranked) or only_ids is not None):
+            raise ScriptsFailedError(f"{len(ranked)} 段中有 {unwritten} 段寫稿失敗")
         if unspoken and not prepared:
             raise VoicesFailedError(f"{unspoken} 段有稿子，但沒有一段做成聲音")
         return prepared

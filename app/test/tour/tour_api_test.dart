@@ -163,7 +163,24 @@ void main() {
     expect(seen.method, 'POST');
     expect(seen.url.path, '/v1/tour/played');
     expect(seen.headers['X-Buddy-Token'], 's3cret');
-    expect(jsonDecode(seen.body), {'id': 'wiki:霞海城隍廟'});
+    expect(jsonDecode(seen.body), {'id': 'wiki:霞海城隍廟', 'seconds_ago': 0});
+  });
+
+  test('markPlayed says how long ago it was heard (contract)', () async {
+    late http.Request seen;
+    final api = apiWith((request) async {
+      seen = request;
+      return http.Response('{"status":"ok"}', 200);
+    });
+
+    await api.markPlayed(
+      settings,
+      'wiki:霞海城隍廟',
+      ago: const Duration(minutes: 20),
+    );
+
+    final contract = File('../contract/tour-played.json').readAsStringSync();
+    expect(jsonDecode(seen.body), jsonDecode(contract));
   });
 
   test('poll asks for narrations after the cursor and parses them', () async {

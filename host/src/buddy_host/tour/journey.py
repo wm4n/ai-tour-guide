@@ -116,16 +116,18 @@ class JourneyMemory:
             self._trip.last_activity_at = now
             self._save(now)
 
-    def record_told(self, now: float, candidate_id: str, name: str, script: str) -> None:
+    def record_told(self, at: float, candidate_id: str, name: str, script: str) -> None:
+        """`at`：播完的時間。斷線時播完的可能過很久才送到，所以可以比最後活動還早。"""
         trip = self._trip
         if trip is None or trip.ended or candidate_id in self.stop_ids():
             return
-        trip.stops.append(Stop(candidate_id, name, now))
-        trip.last_activity_at = now
+        at = max(at, trip.started_at)
+        trip.stops.append(Stop(candidate_id, name, at))
+        trip.last_activity_at = max(trip.last_activity_at, at)
         place = self._visited.setdefault(candidate_id, {"name": name, "told": []})
         place["name"] = name
-        place["told"] = [*place["told"], {"at": now, "script": script}][-KEPT_TELLINGS:]
-        self._save(now)
+        place["told"] = [*place["told"], {"at": at, "script": script}][-KEPT_TELLINGS:]
+        self._save(trip.last_activity_at)
 
     def stop_ids(self) -> set[str]:
         return {stop.id for stop in self._trip.stops} if self._trip else set()

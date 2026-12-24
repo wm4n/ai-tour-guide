@@ -173,6 +173,17 @@ def test_the_narrations_response_matches_the_contract_the_app_is_tested_against(
     assert body == json.loads(contract.read_text(encoding="utf-8"))
 
 
+def test_a_late_report_says_how_long_ago_it_was_heard(client):
+    body = json.loads(
+        (Path(__file__).parents[3] / "contract" / "tour-played.json").read_text(encoding="utf-8")
+    )
+    client.post("/v1/tour/start", json=BODY)
+    wait_for(client, 1)
+
+    assert client.post("/v1/tour/played", json=body).status_code == 200
+    assert client.post("/v1/tour/played", json={**body, "seconds_ago": -1}).status_code == 422
+
+
 def test_the_app_is_told_how_long_a_script_stays_true(client, preparer):
     preparer.script = "這個下午很適合來走走"
     client.post("/v1/tour/start", json=BODY)

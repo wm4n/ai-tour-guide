@@ -1704,3 +1704,168 @@ async def test_a_new_script_after_a_long_break_does_not_hear_about_just_now(tmp_
     await session.wait_idle()
 
     assert preparer.calls[2]["recent_topics"] == ()
+
+
+async def heard_late(tmp_path, seconds_ago):
+    clock = WallClock()
+    preparer = FakePreparer(tmp_path, [["A"], ["B"]])
+    session = TourSession(
+        preparer, reprepare_distance_m=100, wall_clock=clock, journey=JourneyMemory(None)
+    )
+    session.start(fix())
+    await session.wait_idle()
+    clock.now += 2 * HOUR
+    session.mark_played("wiki:A", seconds_ago=seconds_ago)
+    session.report(fix(north_of(START, 150)))
+    await session.wait_idle()
+    return preparer.calls[1]
+
+
+async def test_what_was_heard_long_ago_is_not_just_told_when_the_report_is_late(tmp_path):
+    late = await heard_late(tmp_path, HOUR)
+    assert late["recent_topics"] == ()
+    assert "wiki:A" in late["told_before"]  # 還是講過的
+    assert (await heard_late(tmp_path, 60))["recent_topics"] == ("A",)
+
+
+async def several_expired(tmp_path, meters, later):
+    """附近有好幾段都說「剛剛的 A」，一起過期。"""
+    clock, mono = WallClock(), WallClock()
+    places = [near(f"B{m}", tmp_path, "跟剛剛的 A 比", m) for m in meters]
+    preparer = FakePreparer(tmp_path, [["A"], places, *later])
+    session = TourSession(
+        preparer,
+        reprepare_distance_m=100,
+        wall_clock=clock,
+        monotonic=mono,
+        journey=JourneyMemory(None),
+    )
+    session.start(fix())
+    await session.wait_idle()
+    session.mark_played("wiki:A")
+    session.report(fix(north_of(START, 120)))
+    await session.wait_idle()
+    clock.now += 50 * 60
+    return clock, mono, preparer, session
+
+
+def only(preparer) -> list:
+    return [call["only_ids"] for call in preparer.calls[2:]]
+
+
+async def test_expired_scripts_are_rewritten_two_at_a_time_nearest_first(tmp_path):
+    later = [
+        [near(f"B{m}", tmp_path, "兩百年的廟", m) for m in pair]
+        for pair in ([130, 200], [300, 400], [500])
+    ]
+    clock, mono, preparer, session = await several_expired(
+        tmp_path, [500, 300, 130, 400, 200], later
+    )
+
+    for _ in range(10):
+        session.prepare_if_needed()
+        await session.wait_idle()
+
+    assert only(preparer) == [{"wiki:B130", "wiki:B200"}, {"wiki:B300", "wiki:B400"}, {"wiki:B500"}]
+
+
+async def test_a_new_area_goes_before_the_expired_ones(tmp_path):
+    again = [near("B130", tmp_path, "兩百年的廟", 130)]
+    clock, mono, preparer, session = await several_expired(tmp_path, [130], [["C"], again])
+
+    session.report(fix(north_of(START, 300)))  # 過期的同時走到新的一帶
+    await session.wait_idle()
+    session.prepare_if_needed()
+    await session.wait_idle()
+
+    assert only(preparer) == [None, {"wiki:B130"}]
+
+
+async def test_a_failed_rewrite_backs_off_and_asks_only_for_the_same_place_again(tmp_path):
+    clock, mono, preparer, session = await several_expired(
+        tmp_path, [130], [ScriptsFailedError("x") for _ in range(20)]
+    )
+
+    for _ in range(720):  # 一小時，每 5 秒輪詢一次
+        clock.now += 5
+        mono.now += 5
+        session.prepare_if_needed()
+        await session.wait_idle()
+
+    # 60、60、120、240 秒之後每 480 秒
+    assert only(preparer) == [{"wiki:B130"}] * 11
+    assert session.stopped_reason == "llm_error"
+
+
+async def test_a_script_expiring_during_a_failing_preparation_does_not_lose_the_retry(tmp_path):
+    clock, mono, preparer, session = await several_expired(
+        tmp_path, [130], [RuntimeError("查不到景點"), ["C"], []]
+    )
+    clock.now -= 50 * 60  # 還沒過期
+    preparer.gate = asyncio.Event()
+    session.report(fix(north_of(START, 300)))
+    await asyncio.sleep(0)
+    clock.now += 50 * 60
+    session.prepare_if_needed()  # 準備到一半，手上的過期了
+    preparer.gate.set()
+    await session.wait_idle()
+    session.prepare_if_needed()
+    await session.wait_idle()
+    assert only(preparer) == [None]  # 等重試，不提早
+
+    mono.now += 60
+    session.prepare_if_needed()
+    await session.wait_idle()
+    assert only(preparer) == [None, None]  # 一般準備重試了
+
+
+async def test_a_place_that_cannot_be_found_again_is_given_up(tmp_path):
+    clock, mono, preparer, session = await several_expired(tmp_path, [130], [[]])
+
+    for _ in range(20):
+        session.prepare_if_needed()
+        await session.wait_idle()
+
+    assert only(preparer) == [{"wiki:B130"}]
+
+
+async def test_polling_during_a_rewrite_does_not_ask_for_it_again(tmp_path):
+    again = [near("B130", tmp_path, "兩百年的廟", 130)]
+    clock, mono, preparer, session = await several_expired(tmp_path, [130], [again])
+    preparer.gate = asyncio.Event()
+
+    for _ in range(5):
+        session.prepare_if_needed()
+        await asyncio.sleep(0)
+    preparer.gate.set()
+    await session.wait_idle()
+
+    assert only(preparer) == [{"wiki:B130"}]
+
+
+async def test_one_heard_after_it_expired_is_not_rewritten(tmp_path):
+    clock, mono, preparer, session = await several_expired(tmp_path, [650], [])
+    session.prepare_if_needed()  # 過期撤下，但人在別處
+    session.mark_played("wiki:B650")  # App 暫停了很久才播完
+    session.report(fix(north_of(START, 200)))  # 近到算附近，還不到新的一帶
+    await session.wait_idle()
+    session.report(fix(north_of(START, 210)))
+    await session.wait_idle()
+
+    assert only(preparer) == []
+
+
+async def test_sitting_on_into_the_evening_prepares_the_area_only_once(tmp_path):
+    clock, mono = WallClock(), WallClock()
+    preparer = FakePreparer(tmp_path, [RuntimeError("查不到景點"), [], ["C"]])
+    session = TourSession(preparer, wall_clock=clock, monotonic=mono, journey=JourneyMemory(None))
+    session.start(fix())  # 15:00
+    await session.wait_idle()
+    clock.now += 2.5 * HOUR  # 主機忙別的，傍晚才重試
+    mono.now += 2.5 * HOUR
+
+    for _ in range(20):
+        session.prepare_if_needed()
+        await session.wait_idle()
+
+    assert len(preparer.calls) == 2

@@ -1265,7 +1265,7 @@ void main() {
       await h.moveTo(RawFix(nearFix().lat, placeLon, accuracy: 600));
 
       expect(h.api.reported, hasLength(reported));
-      expect(h.tour.position, same(before));
+      expect(h.tour.position?.lat, before?.lat);
       expect(h.log.of('location').last, containsPair('rejected', 'inaccurate'));
     });
 
@@ -2005,6 +2005,22 @@ void main() {
       expect(h.api.calls, ['start']);
     });
 
+    test('ending while it is being sent: the next tour is not begun', () async {
+      final h = await endedOffline();
+      h.location.first = RawFix(farFix().lat, placeLon, accuracy: 1400);
+      await h.tour.start(); // 等有位置才告訴主機
+      await h.moveTo(farFix());
+      final gate = h.api.endGate = Completer<void>();
+      final ticked = h.tour.tick(); // 先補送上一趟的結束
+      await h.settle();
+      expect(h.api.calls, ['end']);
+      final ended = h.tour.end();
+      gate.complete();
+      await Future.wait([ticked, ended]);
+
+      expect(h.api.calls, isNot(contains('start')));
+    });
+
     test('after two hours the host closes that tour by itself', () async {
       final h = await endedOffline();
       h.now = h.now.add(const Duration(hours: 2));
@@ -2096,6 +2112,7 @@ void main() {
       h.api.queue([info('A', seq: 2)]);
       await h.tick(after: half);
       await h.moveTo(nearFix());
+      await h.tick();
 
       expect(h.player.played, ['A']);
     });
@@ -2116,6 +2133,151 @@ void main() {
 
       expect(h.player.played, ['A']);
       expect(h.api.played, ['A']);
+    });
+  });
+
+  group('sitting still, the time still moves on', () {
+    // 沒有新的定位，主機卻要靠當地時間知道已經傍晚了
+    test('what is caught up after an outage says what time it is', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.pollError = TourApiException('down');
+      await h.tick();
+      h.api.pollError = null;
+      await h.tick(after: const Duration(hours: 3));
+
+      expect(h.api.reported.last.$1.time, h.now);
+    });
+
+    test('so does setting off again on a host that restarted', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queueInactive();
+      await h.tick(after: const Duration(hours: 3));
+
+      expect(h.api.started.last.$1.time, h.now);
+    });
+
+    test('and a question', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.now = h.now.add(const Duration(hours: 3));
+
+      expect(h.tour.position!.time, h.now);
+    });
+  });
+
+  group('a new script for a place we already have one for', () {
+    NarrationInfo rewritten({double seconds = 40}) => NarrationInfo(
+      seq: 2,
+      id: 'A',
+      name: '景點A',
+      lat: placeLat,
+      lon: placeLon,
+      audioSeconds: seconds,
+    );
+
+    Future<Harness> having({Duration? freshFor}) async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A', freshFor: freshFor)]);
+      await h.tick();
+      expect(h.api.downloads, ['A']);
+      return h;
+    }
+
+    test('takes its place even if the old one is not stale yet', () async {
+      final h = await having(freshFor: const Duration(minutes: 30));
+      h.api.queue([rewritten()]);
+      await h.tick(after: const Duration(minutes: 29));
+      expect(h.api.downloads, ['A', 'A']);
+      await h.tick(after: const Duration(minutes: 2)); // 舊的這時才過期
+      await h.moveTo(nearFix());
+
+      expect(h.player.played, ['A']);
+      expect(h.log.of('play_start').single['audio_seconds'], 40);
+      expect(h.log.of('narration_dropped'), isEmpty);
+    });
+
+    test('also for one that was put away', () async {
+      final h = await having();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      h.api.queue([rewritten()]);
+      await h.tick();
+      expect(h.api.downloads, ['A']); // 還在遠處：不必現在抓
+      await h.moveTo(nearFix());
+      await h.tick();
+
+      expect(h.log.of('play_start').single['audio_seconds'], 40);
+      expect(h.player.played, ['A']);
+    });
+
+    test('the same audio is not fetched again', () async {
+      final h = await having(freshFor: const Duration(minutes: 30));
+      h.api.queue([rewritten(seconds: 30)]); // 主機重啟後重新發布同一份
+      await h.tick(after: const Duration(minutes: 29));
+      h.api.downloadError = TourApiException('no signal');
+      await h.tick(after: const Duration(minutes: 5));
+      await h.moveTo(nearFix());
+
+      expect(h.api.downloads, ['A']);
+      expect(h.player.played, ['A']);
+    });
+
+    test('the one being played is left alone', () async {
+      final h = await having();
+      await h.moveTo(nearFix());
+      expect(h.player.played, ['A']);
+      h.api.queue([rewritten()]);
+      await h.tick();
+      h.player.finish();
+      await h.settle();
+      await h.tick(after: const Duration(minutes: 10));
+
+      expect(h.player.played, ['A']);
+    });
+  });
+
+  group('how long ago it was heard', () {
+    Future<Harness> heardWithoutHost() async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      h.api.queue([info('A')]);
+      await h.tick();
+      h.api.playedError = TourApiException('down');
+      h.player.finish();
+      await h.settle();
+      return h;
+    }
+
+    test('goes with a report that comes late', () async {
+      final h = await heardWithoutHost();
+      h.api.playedError = null;
+      await h.tick(after: const Duration(minutes: 40));
+
+      expect(h.api.playedAgo, [const Duration(minutes: 40)]);
+    });
+
+    test('also when the app was closed in between', () async {
+      final h = await relaunch(await heardWithoutHost());
+      await h.tour.resumeTrip();
+      await h.moveTo(nearFix());
+      await h.tick();
+
+      expect(h.api.playedAgo, [const Duration(minutes: 10)]);
+    });
+
+    test('and when it is told along with a change of voice', () async {
+      final h = await heardWithoutHost();
+      h.now = h.now.add(const Duration(minutes: 40));
+
+      expect(h.tour.playbackReport.playedIds, ['A']);
+      expect(h.tour.playbackReport.playedAgo, {
+        'A': const Duration(minutes: 40),
+      });
     });
   });
 

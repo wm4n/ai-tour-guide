@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show listEquals;
+
 import 'geo.dart';
 
 /// 一次定位：位置、時間，以及自己算出來的行進方向（可能還沒有）。
@@ -17,6 +19,10 @@ class PositionFix {
   /// 同一個位置換一個方向（拍照時用指南針方向取代走路的方向）；[heading] 為 null 就是不帶方向。
   PositionFix withHeading(double? heading) =>
       PositionFix(lat: lat, lon: lon, time: time, heading: heading);
+
+  /// 人還在這個位置、時間換成現在：站著不動就沒有新的定位，主機卻要靠當地時間知道已經傍晚了。
+  PositionFix at(DateTime now) =>
+      PositionFix(lat: lat, lon: lon, time: now, heading: heading);
 }
 
 /// 主機通知「這一段準備好了」。
@@ -70,6 +76,13 @@ class NarrationInfo {
 
   /// 稿子從拿到起多久內不會說錯（「剛剛的某某」、時段會過期）；null＝一直都對。
   final Duration? freshFor;
+
+  /// 內容相同、手上的音檔可以沿用（主機重啟後會把同一份重新發布）。
+  bool hasSameAudio(NarrationInfo other) =>
+      id == other.id &&
+      voice == other.voice &&
+      audioSeconds == other.audioSeconds &&
+      listEquals(unitStarts, other.unitStarts);
 }
 
 class QueuedNarration {

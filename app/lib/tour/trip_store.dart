@@ -9,7 +9,7 @@ class OpenTrip {
     required this.aliveAt,
     this.paused = false,
     this.speaker = false,
-    this.heard = const [],
+    this.heard = const {},
   });
 
   /// App 最後確定還在跑的時間。
@@ -21,8 +21,8 @@ class OpenTrip {
   /// 使用者就是用手機喇叭聽的；不是的話，接續時只剩喇叭就不能直接出聲。
   final bool speaker;
 
-  /// 播完了、主機還不知道的介紹：接續後要補報，也不能再播一次。
-  final List<String> heard;
+  /// 播完了、主機還不知道的介紹（id → 什麼時候播完）：接續後要補報，也不能再播一次。
+  final Map<String, DateTime> heard;
 }
 
 final tripStoreProvider = Provider<TripStore>(
@@ -51,15 +51,30 @@ class TripStore {
       aliveAt: aliveAt,
       paused: _read<bool>(pausedKey) ?? false,
       speaker: _read<bool>(speakerKey) ?? false,
-      heard: [...?_read<List<Object?>>(heardKey)?.whereType<String>()],
+      heard: _heard(aliveAt),
     );
   }
 
   void save(OpenTrip trip) {
     _prefs.setBool(pausedKey, trip.paused);
     _prefs.setBool(speakerKey, trip.speaker);
-    _prefs.setStringList(heardKey, trip.heard);
+    _prefs.setStringList(heardKey, [
+      for (final MapEntry(key: id, value: at) in trip.heard.entries)
+        '${at.millisecondsSinceEpoch} $id',
+    ]);
     _prefs.setInt(aliveAtKey, trip.aliveAt.millisecondsSinceEpoch);
+  }
+
+  /// 每筆是「播完的時間 id」；沒有時間、或時間不合理的當作 App 最後還在跑的時候。
+  Map<String, DateTime> _heard(DateTime aliveAt) {
+    final saved = _read<List<Object?>>(heardKey) ?? const [];
+    return {
+      for (final entry in saved.whereType<String>())
+        if (RegExp(r'^(\d+) (.+)$').firstMatch(entry) case final match?)
+          match[2]!: _fromMs(int.tryParse(match[1]!)) ?? aliveAt
+        else
+          entry: aliveAt,
+    };
   }
 
   void clear() => _prefs.remove(aliveAtKey);
@@ -75,11 +90,11 @@ class TripStore {
     }
   }
 
-  DateTime? _time(String key) {
-    final value = _read<int>(key);
-    if (value == null || value.abs() > _maxMs) return null;
-    return DateTime.fromMillisecondsSinceEpoch(value);
-  }
+  DateTime? _time(String key) => _fromMs(_read<int>(key));
+
+  static DateTime? _fromMs(int? value) => value == null || value.abs() > _maxMs
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(value);
 
   static const _maxMs = 8640000000000000; // DateTime 能表示的範圍
 

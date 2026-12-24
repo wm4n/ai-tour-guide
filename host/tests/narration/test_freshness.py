@@ -31,7 +31,20 @@ def test_words_that_only_look_like_just_now(words):
     assert expires_at(words, now=NOW, told_at=NOW, local_time=None) is None
 
 
-@pytest.mark.parametrize("words", ["這個下午很適合", "午後的光", "再過一下就傍晚了", "三點半剛到"])
+@pytest.mark.parametrize(
+    "words",
+    [
+        "這個下午很適合",
+        "午後的光",
+        "再過一下就傍晚了",
+        "三點半剛到",
+        "看看夕陽",
+        "等日落",
+        "天黑以前",
+        "入夜的街",
+        "吃個宵夜",
+    ],
+)
 def test_a_time_of_day_holds_until_that_part_of_the_day_is_over(words):
     # 15:00 是下午，到 17:00 為止
     assert expires_at(words, now=NOW, told_at=None, local_time=AFTERNOON) == NOW + 120 * MIN

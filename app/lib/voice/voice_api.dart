@@ -67,12 +67,14 @@ abstract class VoiceApi {
   /// 請主機改用這個聲音；回傳主機的目前聲音。不存在是 404、短句沒準備好是 409。
   ///
   /// [playingId] 是正在播的介紹：它會用舊聲音播完，主機不必用新聲音重做。
-  /// [playedIds] 是主機該先記成講過的（還沒送達的播完回報、被打斷不再接續的那段）。
+  /// [playedIds] 是主機該先記成講過的（還沒送達的播完回報、被打斷不再接續的那段）；
+  /// [playedAgo] 是其中較早播完的是多久以前。
   Future<String> choose(
     HostSettings settings,
     String name, {
     String? playingId,
     List<String> playedIds = const [],
+    Map<String, Duration> playedAgo = const {},
   });
 }
 
@@ -101,6 +103,7 @@ class HttpVoiceApi implements VoiceApi {
     String name, {
     String? playingId,
     List<String> playedIds = const [],
+    Map<String, Duration> playedAgo = const {},
   }) async {
     final response = await _host.post(
       settings,
@@ -109,6 +112,10 @@ class HttpVoiceApi implements VoiceApi {
         'name': name,
         'playing_id': ?playingId,
         if (playedIds.isNotEmpty) 'played_ids': playedIds,
+        if (playedAgo.isNotEmpty)
+          'played_seconds_ago': playedAgo.map(
+            (id, ago) => MapEntry(id, ago.inSeconds),
+          ),
       },
     );
     try {

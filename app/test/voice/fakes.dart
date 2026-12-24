@@ -81,6 +81,7 @@ class FakeVoiceApi implements VoiceApi {
     String name, {
     String? playingId,
     List<String> playedIds = const [],
+    Map<String, Duration> playedAgo = const {},
   }) async {
     chosen.add(name);
     playingIds.add(playingId);

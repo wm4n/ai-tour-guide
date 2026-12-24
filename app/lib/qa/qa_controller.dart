@@ -126,6 +126,8 @@ class QaController extends Notifier<QaState> {
   Future<void> _audio = Future.value(); // 要念、要播的東西排成一列，一件一件來
   Future<void>? _starting; // 最近一次「開麥克風」；沒收乾淨之前，下一次不能開始
   String? _answerId; // 主機已經收下、還在等的答案；放棄時要通知主機
+  bool _answerHeard = false; // 這題至少有一段開始播了
+  bool _answerLost = false; // 這題有某一段因為連不上而下載不到
   Completer<void>? _headphones; // 耳機斷了：要播的東西等在這裡
   bool _disposed = false;
 
@@ -391,6 +393,8 @@ class QaController extends Notifier<QaState> {
 
   /// 輪詢答案：出現一段就下載一段、排進播放；等不到時補短句；結束時整理畫面。
   Future<void> _follow(int generation, String id) async {
+    _answerHeard = false;
+    _answerLost = false;
     final asked = _now;
     final timeout = ref.read(qaTimeoutProvider);
     final slowAfter = ref.read(qaSlowAfterProvider);
@@ -465,6 +469,7 @@ class QaController extends Notifier<QaState> {
     _enqueue(generation, () async {
       final bytes = await download;
       if (bytes == null || generation != _generation) return;
+      _answerHeard = true;
       _log.add('answer_play_start', {'index': index, 'bytes': bytes.length});
       final completed = await ref
           .read(answerPlayerProvider)
@@ -484,6 +489,7 @@ class QaController extends Notifier<QaState> {
     } on TourApiException catch (error) {
       debugPrint('下載答案第 $index 段失敗：$error');
       if (_isOutage(error) && generation == _generation) {
+        _answerLost = true;
         ref.read(tourProvider.notifier).noteHostFailed();
       }
       return null;
@@ -494,6 +500,10 @@ class QaController extends Notifier<QaState> {
     if (generation != _generation) return;
     final reason = poll.reason;
     final failed = poll.status == AnswerStatus.failed;
+    if (!failed && !_answerHeard && _answerLost) {
+      _failUnreachable(generation, '答案下載不了：連不上主機');
+      return;
+    }
     unawaited(
       _finish(
         generation,
@@ -528,10 +538,28 @@ class QaController extends Notifier<QaState> {
       );
       return;
     }
-    // 和輪詢失敗一樣記一次失敗（退避重試，持續連不上才念「連不上」）
+    // 和輪詢失敗一樣記一次失敗（退避重試）
     ref.read(tourProvider.notifier).noteHostFailed();
     final code = error.statusCode;
-    _fail(generation, code == null ? '$what：連不上主機' : '$what：主機回應 $code');
+    _failUnreachable(
+      generation,
+      code == null ? '$what：連不上主機' : '$what：主機回應 $code',
+    );
+  }
+
+  /// 這題因為連不上而失敗：使用者問了就要聽得到回應（手機可能已經放回口袋），每題都念，
+  /// 不受背景提示的一分鐘與十分鐘限制。取消或旅程結束就不念（[_enqueue] 會略過）；
+  /// 耳機斷了也不念，只顯示在畫面上。
+  void _failUnreachable(int generation, String message) {
+    if (!ref.read(tourProvider).headphonesLost) {
+      _enqueue(generation, () async {
+        ref.read(tourProvider.notifier).noteUnreachableSaid();
+        await ref
+            .read(phrasePlayerProvider)
+            .play(FixedPhrase.hostUnreachable, releaseFocus: false);
+      });
+    }
+    _fail(generation, message);
   }
 
   void _fail(int generation, String message) =>

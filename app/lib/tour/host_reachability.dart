@@ -58,9 +58,9 @@ class HostReachability {
         (previous == null || now.difference(previous) >= announceGap);
   }
 
-  /// 說過了（[shouldAnnounce] 為 true 而且真的開口時呼叫）。
+  /// 說過了。發問連不上時會直接說（不問 [shouldAnnounce]），也要算進間隔裡。
   void announced(DateTime now) {
-    _announced = true;
+    _announced = !reachable; // 開口時可能已經恢復：不能算到下一次斷線頭上
     _announcedAt = now;
   }
 

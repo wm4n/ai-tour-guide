@@ -233,6 +233,9 @@ class TourController extends Notifier<TourState> {
   /// 問答連不上主機：和輪詢失敗一樣記一次失敗（退避重試，持續連不上才念「連不上」）。
   void noteHostFailed() => _onHostFailed(_session);
 
+  /// 問答自己念了「連不上」：背景的提示把它算進間隔，不緊接著再念一次。
+  void noteUnreachableSaid() => _host.announced(_now);
+
   /// 問答連上了主機：結束斷線，安靜恢復。
   void noteHostReached() => _onHostReached();
 

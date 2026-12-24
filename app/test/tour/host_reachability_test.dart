@@ -46,6 +46,16 @@ void main() {
       expect(link.shouldAnnounce(at(3600)), isFalse);
     });
 
+    test('saying it while the host is back does not mute the next outage', () {
+      // 發問失敗時念的，念到一半背景可能已經連上了
+      final link = HostReachability()
+        ..announced(at(0))
+        ..recordFailure(at(600))
+        ..recordFailure(at(660));
+
+      expect(link.shouldAnnounce(at(660)), isTrue);
+    });
+
     test('a single success starts the minute over', () {
       final link = HostReachability()
         ..recordFailure(at(0))

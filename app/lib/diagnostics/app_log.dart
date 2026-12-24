@@ -115,12 +115,13 @@ class FileAppLog implements AppLog {
 
 final _addresses = [
   // 網址的主機與埠：留下後面的路徑，看得出是哪個請求
-  RegExp(r'''\b[a-z][a-z0-9+.-]*://[^/\s,'")]+''', caseSensitive: false),
+  RegExp(r'''(?<=://)[^/\s,'")]+'''),
   RegExp(r"(?<=host lookup: ')[^']+"),
   RegExp(r'(?<=address = )[^,\s)]+'),
   RegExp(r'(?<=\bhost: )[^,\s)]+'),
   RegExp(r'\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b'),
-  RegExp(r'\b[\w-]+(?:\.[\w-]+)*\.ts\.net\b', caseSensitive: false),
+  // 左邊界不能省：少了它，一長串 a.a.a. 會從每個字重新比對一次，卡住畫面
+  RegExp(r'(?<![\w.-])[\w.-]+\.ts\.net\b', caseSensitive: false),
 ];
 
 /// 拿掉 [secrets] 與任何看起來像主機位址的東西；例外訊息常帶著整個網址。

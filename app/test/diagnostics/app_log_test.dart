@@ -126,7 +126,7 @@ void main() {
       final text = await logged(
         "Failed host lookup: 'my-mac.tail1234.ts.net' "
         'uri=http://my-mac.tail1234.ts.net:8765/v1/status, '
-        "Failed host lookup: 'my-mac'",
+        "Failed host lookup: 'my-mac', retry.http://my-mac:8765/v1/status",
       );
 
       expect(text, isNot(contains('my-mac')));
@@ -142,6 +142,14 @@ void main() {
 
       expect(text, isNot(contains('fd7a')));
       expect(text, isNot(contains('a1e0')));
+    });
+
+    test('without holding up the app on long text', () {
+      for (final text in ['a.' * 8000, 'a-' * 8000, 'a' * 16000]) {
+        final elapsed = Stopwatch()..start();
+        redact(text, const []);
+        expect(elapsed.elapsedMilliseconds, lessThan(300));
+      }
     });
 
     test('whatever the configured values look like', () async {

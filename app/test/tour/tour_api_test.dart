@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:buddy_tour/host/host_settings.dart';
 import 'package:buddy_tour/tour/playback_policy.dart';
@@ -356,7 +357,7 @@ void main() {
       );
 
       await expectLater(
-        api.downloadAudio(settings, 'A'),
+        api.poll(settings, after: 0),
         throwsA(isA<TourApiException>()),
       );
       expect(requests, 1);
@@ -373,11 +374,153 @@ void main() {
       );
 
       await expectLater(
-        api.downloadAudio(settings, 'A').timeout(const Duration(seconds: 20)),
+        api.poll(settings, after: 0).timeout(const Duration(seconds: 20)),
         throwsA(isA<TourApiException>()),
       );
       expect(requests, 2);
     });
+  });
+
+  group('downloading audio from a real socket', () {
+    late ServerSocket server;
+    var connections = 0;
+
+    /// 主機先說有 [length] 個位元組，再由 [body] 決定怎麼給。
+    Future<HttpTourApi> serve(
+      int length,
+      Future<void> Function(Socket socket) body, {
+      Duration idle = const Duration(milliseconds: 400),
+      String status = '200 OK',
+      void Function()? onHungUp,
+    }) async {
+      connections = 0;
+      server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((socket) {
+        connections++;
+        socket.done.ignore();
+        socket.listen(
+          (_) async {
+            socket.write(
+              'HTTP/1.1 $status\r\ncontent-type: audio/wav\r\n'
+              'content-length: $length\r\n\r\n',
+            );
+            await body(socket);
+          },
+          onError: (_) {},
+          onDone: onHungUp,
+        );
+      });
+      final client = http.Client();
+      addTearDown(() async {
+        client.close();
+        await server.close();
+      });
+      return HttpTourApi(
+        client,
+        timeout: const Duration(milliseconds: 400),
+        downloadIdle: idle,
+      );
+    }
+
+    HostSettings local() =>
+        HostSettings(url: 'http://127.0.0.1:${server.port}', token: '');
+
+    test('slow is fine as long as data keeps coming', () async {
+      final api = await serve(10, (socket) async {
+        for (var i = 0; i < 10; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          socket.add([i]);
+          await socket.flush();
+        }
+      });
+
+      // 全部要 1 秒，比任何一個逾時都長
+      final bytes = await api.downloadAudio(local(), 'A');
+
+      expect(bytes, Uint8List.fromList(List.generate(10, (i) => i)));
+      expect(connections, 1);
+    });
+
+    test('data that stops coming is given up on', () async {
+      final api = await serve(10, (socket) async {
+        socket.add([1, 2, 3]);
+        await socket.flush(); // 之後就沒有了，也不掛斷
+      });
+
+      await expectLater(
+        api.downloadAudio(local(), 'A').timeout(const Duration(seconds: 10)),
+        throwsA(isA<TourApiException>()),
+      );
+      expect(connections, 1); // 已經等夠久了，不馬上再來一次
+    });
+
+    test('a refused download lets go of the connection', () async {
+      final hungUp = Completer<void>();
+      final api = await serve(
+        1000,
+        (socket) async {
+          socket.add([1, 2, 3]); // 說明還沒給完
+          await socket.flush();
+        },
+        status: '503 Service Unavailable',
+        onHungUp: hungUp.complete,
+      );
+
+      await expectLater(
+        api.downloadAudio(local(), 'A'),
+        throwsA(
+          isA<TourApiException>().having((e) => e.statusCode, 'code', 503),
+        ),
+      );
+      await hungUp.future.timeout(const Duration(seconds: 2));
+    });
+
+    test('half a file is an error, never half a narration', () async {
+      final api = await serve(10, (socket) async {
+        socket.add([1, 2, 3]);
+        await socket.flush();
+        socket.destroy();
+      });
+
+      await expectLater(
+        api.downloadAudio(local(), 'A'),
+        throwsA(isA<TourApiException>()),
+      );
+    });
+  });
+
+  test('audio shorter than the host announced is an error', () async {
+    final api = HttpTourApi(
+      MockClient.streaming(
+        (request, _) async => http.StreamedResponse(
+          Stream.value([1, 2, 3]),
+          200,
+          contentLength: 10,
+        ),
+      ),
+    );
+
+    await expectLater(
+      api.downloadAudio(settings, 'A'),
+      throwsA(isA<TourApiException>()),
+    );
+  });
+
+  test('giving up on a download aborts the request', () async {
+    Future<void>? aborted;
+    final api = HttpTourApi(
+      MockClient.streaming((request, _) async {
+        aborted = (request as http.Abortable).abortTrigger;
+        return http.StreamedResponse(StreamController<List<int>>().stream, 200);
+      }),
+      downloadIdle: const Duration(milliseconds: 20),
+    );
+
+    await expectLater(
+      api.downloadAudio(settings, 'A'),
+      throwsA(isA<TourApiException>()),
+    );
+    await aborted!.timeout(const Duration(seconds: 1));
   });
 
   test('a network failure is an error too', () async {

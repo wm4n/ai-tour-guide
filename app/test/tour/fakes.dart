@@ -10,6 +10,7 @@ import 'package:buddy_tour/diagnostics/app_log.dart';
 import 'package:buddy_tour/tour/location_permission.dart';
 import 'package:buddy_tour/tour/location_source.dart';
 import 'package:buddy_tour/tour/playback_policy.dart';
+import 'package:buddy_tour/tour/stop_reminder.dart';
 import 'package:buddy_tour/tour/tour_api.dart';
 import 'package:buddy_tour/tour/traveler_state.dart';
 
@@ -33,6 +34,9 @@ class FakeTourApi implements TourApi {
   Object? pollError;
   Object? reportError;
   Object? endError;
+  Completer<void>? endGate;
+  Completer<void>? startGate;
+  Completer<void>? playedGate;
   TourSummary? summary;
   Object? downloadError;
   Object? downloadErrorOnce; // 下一次下載丟這個（只丟一次）
@@ -69,6 +73,7 @@ class FakeTourApi implements TourApi {
   @override
   Future<void> start(s, PositionFix fix, TravelerState traveler) async {
     calls.add('start');
+    await startGate?.future;
     if (startError != null) throw startError!;
     started.add((fix, traveler));
   }
@@ -87,6 +92,7 @@ class FakeTourApi implements TourApi {
   @override
   Future<TourSummary?> end(s) async {
     calls.add('end');
+    await endGate?.future;
     if (endError != null) throw endError!;
     return summary;
   }
@@ -94,6 +100,7 @@ class FakeTourApi implements TourApi {
   @override
   Future<void> markPlayed(s, String id) async {
     calls.add('played');
+    await playedGate?.future;
     if (playedError != null) throw playedError!;
     played.add(id);
   }
@@ -170,6 +177,29 @@ class FakeLocation implements LocationSource {
 
   @override
   Stream<RawFix> positions() => controller.stream;
+}
+
+/// 記下提醒被延到什麼時候；null＝沒有提醒。
+class FakeReminder implements StopReminder {
+  DateTime? due;
+  var postponed = 0;
+  var cancels = 0;
+  var asked = 0;
+
+  @override
+  Future<void> askPermission() async => asked++;
+
+  @override
+  Future<void> postpone(DateTime until) async {
+    postponed++;
+    due = until;
+  }
+
+  @override
+  Future<void> cancel() async {
+    cancels++;
+    due = null;
+  }
 }
 
 class FakePlayer implements NarrationPlayer {

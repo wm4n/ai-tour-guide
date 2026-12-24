@@ -126,11 +126,13 @@ void main() {
   });
 
   group('stale narrations are dropped', () {
-    test('the user has walked far away from the place', () {
-      final result = decide(policy, [queued('A', metersNorth: 700)]);
+    test('far away it is put away, and taken out again well inside', () {
+      bool tooFar(double meters) =>
+          policy.isTooFar(queued('A').info, at(meters));
+      bool back(double meters) => policy.isBack(queued('A').info, at(meters));
 
-      expect(result.drop.map((e) => e.info.id), ['A']);
-      expect(result.play, isNull);
+      expect([tooFar(499), tooFar(501)], [false, true]);
+      expect([back(349), back(351)], [true, false]);
     });
 
     test('the narration is too old', () {
@@ -143,7 +145,7 @@ void main() {
 
     test('a stale one is dropped even while paused, and a fresh one stays', () {
       final result = decide(policy, [
-        queued('old', metersNorth: 700, seq: 1),
+        queued('old', receivedAt: t0.subtract(const Duration(minutes: 31))),
         queued('fresh', metersNorth: 100, seq: 2),
       ], paused: true);
 
@@ -153,7 +155,7 @@ void main() {
 
     test('a stale one never blocks a fresh one in the same decision', () {
       final result = decide(policy, [
-        queued('old', metersNorth: 700, seq: 1),
+        queued('old', receivedAt: t0.subtract(const Duration(minutes: 31))),
         queued('fresh', metersNorth: 100, seq: 2),
       ]);
 

@@ -98,10 +98,14 @@ class HttpTourApi implements TourApi {
   HttpTourApi(
     http.Client client, {
     Duration timeout = const Duration(seconds: 10),
+    this.downloadIdle = const Duration(seconds: 20),
     this.offset,
   }) : _host = HostHttp(client, timeout: timeout);
 
   final HostHttp _host;
+
+  /// 下載音檔（45 秒約 2.1 MB）時，這麼久沒收到新資料才放棄；不限總時間。
+  final Duration downloadIdle;
 
   /// 回報當地時間用的時區偏移；測試時固定，平常用裝置的時區。
   final Duration? offset;
@@ -176,12 +180,11 @@ class HttpTourApi implements TourApi {
   }
 
   @override
-  Future<Uint8List> downloadAudio(HostSettings settings, String id) async {
-    final response = await _host.get(
-      settings,
-      '/v1/tour/audio',
-      query: {'id': id},
-    );
-    return response.bodyBytes;
-  }
+  Future<Uint8List> downloadAudio(HostSettings settings, String id) =>
+      _host.download(
+        settings,
+        '/v1/tour/audio',
+        query: {'id': id},
+        idle: downloadIdle,
+      );
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -53,21 +54,13 @@ class HostHttp {
     Map<String, String>? query,
     Duration? timeout,
   }) async {
-    final base = Uri.tryParse(_normalise(settings.url));
-    if (base == null || base.host.isEmpty) {
-      throw TourApiException('host is not configured');
-    }
+    final (uri, headers) = _target(settings, path, query);
     try {
       final response = await call(
-        base.replace(path: path, queryParameters: query),
-        {if (settings.token.isNotEmpty) 'X-Buddy-Token': settings.token},
+        uri,
+        headers,
       ).timeout(timeout ?? this.timeout);
-      if (response.statusCode != 200) {
-        throw TourApiException(
-          '$path answered ${response.statusCode}',
-          statusCode: response.statusCode,
-        );
-      }
+      _requireOk(path, response.statusCode);
       return response;
     } on TourApiException {
       rethrow;
@@ -108,6 +101,85 @@ class HostHttp {
     query: query,
     timeout: timeout,
   );
+
+  /// 下載檔案：不限總時間，只看多久沒收到新資料（[idle]，等第一個位元組也算）。訊號弱的時候慢不等於斷線。
+  ///
+  /// 沒收完（斷線、比主機說的短）一律是失敗，不會回傳半個檔案。連線出錯立刻從頭再試一次（同
+  /// [getWithRetry]），等太久的不重試；放棄時會中止請求，不留在背後占頻寬。
+  Future<Uint8List> download(
+    HostSettings settings,
+    String path, {
+    Map<String, String>? query,
+    required Duration idle,
+  }) async {
+    final (uri, headers) = _target(settings, path, query);
+    Future<Uint8List> attempt() async {
+      final abort = Completer<void>();
+      try {
+        final request = http.AbortableRequest(
+          'GET',
+          uri,
+          abortTrigger: abort.future,
+        )..headers.addAll(headers);
+        final response = await _http.send(request).timeout(idle);
+        if (response.statusCode != 200) {
+          // 沒有人讀的回應會一直占著連線（中止也要有人開始讀才生效）：不要內容，直接掛斷
+          unawaited(response.stream.listen(null, onError: (_) {}).cancel());
+        }
+        _requireOk(path, response.statusCode);
+        final bytes = BytesBuilder(copy: false);
+        await for (final chunk in response.stream.timeout(idle)) {
+          bytes.add(chunk);
+        }
+        final expected = response.contentLength;
+        if (expected != null && bytes.length != expected) {
+          throw http.ClientException('got ${bytes.length} of $expected bytes');
+        }
+        return bytes.takeBytes();
+      } finally {
+        abort.complete(); // 已經收完的話沒有作用
+      }
+    }
+
+    try {
+      try {
+        return await attempt();
+      } on TimeoutException {
+        rethrow;
+      } on TourApiException {
+        rethrow; // 主機有回應，只是拒絕
+      } on Exception {
+        return await attempt();
+      }
+    } on TourApiException {
+      rethrow;
+    } on Exception catch (error) {
+      throw TourApiException('$path failed: $error');
+    }
+  }
+
+  static (Uri, Map<String, String>) _target(
+    HostSettings settings,
+    String path,
+    Map<String, String>? query,
+  ) {
+    final base = Uri.tryParse(_normalise(settings.url));
+    if (base == null || base.host.isEmpty) {
+      throw TourApiException('host is not configured');
+    }
+    return (
+      base.replace(path: path, queryParameters: query),
+      {if (settings.token.isNotEmpty) 'X-Buddy-Token': settings.token},
+    );
+  }
+
+  static void _requireOk(String path, int statusCode) {
+    if (statusCode == 200) return;
+    throw TourApiException(
+      '$path answered $statusCode',
+      statusCode: statusCode,
+    );
+  }
 
   static String _normalise(String raw) {
     var text = raw.trim();

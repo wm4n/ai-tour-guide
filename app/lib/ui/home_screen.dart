@@ -41,7 +41,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
+    final binding = WidgetsBinding.instance..addObserver(this);
+    // 一打開就在前景的話不會再收到 resumed
+    if (binding.lifecycleState == AppLifecycleState.resumed) _resumeTrip();
   }
 
   @override
@@ -50,11 +52,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     super.dispose();
   }
 
+  /// 使用者打開了 App：上一趟是被系統關掉的就接著走。
+  void _resumeTrip() => unawaited(ref.read(tourProvider.notifier).resumeTrip());
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     ref.read(appLogProvider).add('lifecycle', {'state': state.name});
     // 使用者可能剛到「設定」把定位改成「永遠」：回到前景時重讀，畫面的提醒才跟得上
     if (state == AppLifecycleState.resumed) {
+      _resumeTrip();
       unawaited(ref.read(tourProvider.notifier).refreshLocationAccess());
     }
   }
@@ -66,6 +72,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       if (next == ConnectionStatus.connected &&
           previous != ConnectionStatus.connected) {
         unawaited(ref.read(voiceProvider.notifier).refresh());
+        unawaited(ref.read(tourProvider.notifier).sendPendingEnd());
       }
     });
     final status = ref.watch(connectionProvider);
@@ -102,6 +109,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     '定位目前只允許「使用 App 期間」：手機鎖定螢幕時可能收不到位置。'
                     '請到「設定 → Buddy Tour → 位置」改成「永遠」。',
                     key: const Key('location-hint'),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
+                if (tour.locationPoor) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    '定位還不夠準，準了就接著介紹。'
+                    '一直這樣的話，請到「設定 → Buddy Tour → 位置」打開「精確位置」。',
+                    key: const Key('location-poor'),
                     style: TextStyle(
                       color: Theme.of(context).colorScheme.error,
                     ),
@@ -155,6 +173,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                               : '陪你走，有好內容再開口'),
                     key: const Key('tour-status'),
                   ),
+                  if (tour.resumed) ...[
+                    const SizedBox(height: 8),
+                    const Text(
+                      '剛才 App 被關掉了，已經接著同一趟。不走了就按「結束」。',
+                      key: Key('tour-resumed'),
+                    ),
+                  ],
                   if (tour.voiceChanging) ...[
                     const SizedBox(height: 8),
                     const Text('這段播完就換，下一段準備中…', key: Key('voice-changing')),

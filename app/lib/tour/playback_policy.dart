@@ -79,32 +79,35 @@ class PlaybackDecision {
 /// - 走到景點附近（[triggerRadiusM]）才講，同時有多段就先講最近的。
 /// - 兩段之間至少隔 [minGap]，從上一段播完算起。
 /// - 暫停主動介紹、或正在播另一段時，不開始新的。
-/// - 走遠了（[staleDistanceM]）或放太久（[maxAge]）的就丟掉，不補講。
+/// - 音檔還沒抓好的先不排：不讓一段下載很慢的擋住別段。
+/// - 放太久（[maxAge]）的就丟掉，不補講。
+/// - 走遠了（[isTooFar]）的先收起來，走回附近（[isBack]）再拿出來；要連續幾筆定位都太遠才算，
+///   由旅程控制器數。
 class PlaybackPolicy {
   const PlaybackPolicy({
     this.minGap = const Duration(minutes: 3),
     this.triggerRadiusM = 150,
     this.staleDistanceM = 500,
+    this.returnDistanceM = 350,
     this.maxAge = const Duration(minutes: 30),
   });
 
   final Duration minGap;
   final double triggerRadiusM;
   final double staleDistanceM;
+
+  /// 比 [staleDistanceM] 近一截：在邊界上走動時不會一直收起來又拿出來、重抓音檔。
+  final double returnDistanceM;
   final Duration maxAge;
 
-  /// 這段該丟掉的原因；null＝還不用丟。
-  String? staleReason(
-    QueuedNarration item, {
-    required DateTime now,
-    required PositionFix position,
-  }) {
-    if (now.difference(item.receivedAt) > maxAge) return 'too_old';
-    return _distance(position, item) > staleDistanceM ? 'too_far' : null;
-  }
+  bool isTooFar(NarrationInfo info, PositionFix position) =>
+      _distance(position, info) > staleDistanceM;
 
-  static double _distance(PositionFix position, QueuedNarration item) =>
-      haversineM(position.lat, position.lon, item.info.lat, item.info.lon);
+  bool isBack(NarrationInfo info, PositionFix position) =>
+      _distance(position, info) <= returnDistanceM;
+
+  static double _distance(PositionFix position, NarrationInfo info) =>
+      haversineM(position.lat, position.lon, info.lat, info.lon);
 
   PlaybackDecision decide({
     required DateTime now,
@@ -113,14 +116,14 @@ class PlaybackPolicy {
     required DateTime? lastFinishedAt,
     required bool paused,
     required bool busy,
+    bool Function(QueuedNarration item)? ready,
   }) {
     if (position == null) return const PlaybackDecision();
 
     final drop = <QueuedNarration>[];
     final fresh = <QueuedNarration>[];
     for (final item in queue) {
-      final stale = staleReason(item, now: now, position: position);
-      (stale != null ? drop : fresh).add(item);
+      (now.difference(item.receivedAt) > maxAge ? drop : fresh).add(item);
     }
 
     final gapElapsed =
@@ -130,7 +133,8 @@ class PlaybackPolicy {
     QueuedNarration? best;
     var bestDistance = double.infinity;
     for (final item in fresh) {
-      final distance = _distance(position, item);
+      if (ready != null && !ready(item)) continue;
+      final distance = _distance(position, item.info);
       if (distance <= triggerRadiusM && distance < bestDistance) {
         best = item;
         bestDistance = distance;

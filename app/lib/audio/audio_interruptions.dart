@@ -88,6 +88,9 @@ class AudioInterruptions {
     deviceGone.listen((_) => unawaited(_checkRoute()));
   }
 
+  /// 現在出聲的話會從手機喇叭出來（讀不到就當作是）。
+  Future<bool> get onPhoneSpeaker => _seemsLost();
+
   Future<void> _checkRoute() async {
     final check = ++_checks;
     _setChecking(true);

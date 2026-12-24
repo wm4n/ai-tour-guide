@@ -2,15 +2,18 @@ import 'dart:async';
 
 import 'location_permission.dart';
 
-/// 一次原始定位，尚未加上行進方向；時間由控制器補上。
+/// 一次原始定位，尚未加上行進方向；可不可信由 `PositionFilter` 判斷。
 class RawFix {
-  const RawFix(this.lat, this.lon, {this.accuracy});
+  const RawFix(this.lat, this.lon, {this.accuracy, this.time});
 
   final double lat;
   final double lon;
 
-  /// 水平誤差（公尺）；不知道是 null。只進診斷紀錄。
+  /// 水平誤差（公尺）；不知道是 null。
   final double? accuracy;
+
+  /// 系統量到這個位置的時間；不知道是 null。
+  final DateTime? time;
 }
 
 abstract class LocationSource {

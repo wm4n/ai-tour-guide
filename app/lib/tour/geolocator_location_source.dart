@@ -60,6 +60,7 @@ class GeolocatorLocationSource implements LocationSource {
   static RawFix _rawFix(Position position) => RawFix(
     position.latitude,
     position.longitude,
-    accuracy: position.accuracy,
+    accuracy: position.hasAccuracy ? position.accuracy : null,
+    time: position.timestamp,
   );
 }

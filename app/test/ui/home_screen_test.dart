@@ -8,7 +8,9 @@ import 'package:buddy_tour/qa/photo_source.dart';
 import 'package:buddy_tour/qa/qa_api.dart';
 import 'package:buddy_tour/qa/qa_controller.dart';
 import 'package:buddy_tour/tour/location_permission.dart';
+import 'package:buddy_tour/tour/location_source.dart';
 import 'package:buddy_tour/tour/tour_controller.dart';
+import 'package:buddy_tour/tour/trip_store.dart';
 import 'package:buddy_tour/tour/tour_api.dart';
 import 'package:buddy_tour/tour/traveler_state.dart';
 import 'package:buddy_tour/diagnostics/app_log.dart';
@@ -57,10 +59,12 @@ Future<void> pumpHome(
   WidgetTester tester,
   ConnectionStatus status, {
   bool configured = true,
+  Map<String, Object> stored = const {},
 }) async {
-  SharedPreferences.setMockInitialValues(
-    configured ? {'host.url': 'http://h:1'} : {},
-  );
+  SharedPreferences.setMockInitialValues({
+    if (configured) 'host.url': 'http://h:1',
+    ...stored,
+  });
   final prefs = await SharedPreferences.getInstance();
   phrases = FakePhrases();
   api = FakeTourApi();
@@ -114,6 +118,69 @@ Future<void> pumpHome(
 }
 
 void main() {
+  group('a tour that was still open when the app was closed', () {
+    void lifecycle(WidgetTester tester, List<AppLifecycleState> states) {
+      for (final state in states) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+    }
+
+    Map<String, Object> openTrip() => {
+      TripStore.aliveAtKey: DateTime.now()
+          .subtract(const Duration(minutes: 10))
+          .millisecondsSinceEpoch,
+      TripStore.speakerKey: true,
+    };
+
+    testWidgets('goes on when the user opens the app', (tester) async {
+      lifecycle(tester, [AppLifecycleState.resumed]);
+      await pumpHome(tester, ConnectionStatus.unreachable, stored: openTrip());
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('tour-resumed')), findsOneWidget);
+      expect(find.text('結束'), findsOneWidget);
+      expect(phrases.played, isEmpty);
+    });
+
+    testWidgets('waits until the app really is in front', (tester) async {
+      lifecycle(tester, [AppLifecycleState.inactive]);
+      await pumpHome(tester, ConnectionStatus.connected, stored: openTrip());
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('tour-resumed')), findsNothing);
+
+      lifecycle(tester, [AppLifecycleState.resumed]);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('tour-resumed')), findsOneWidget);
+    });
+
+    testWidgets('an end that never arrived is sent once connected', (
+      tester,
+    ) async {
+      await pumpHome(
+        tester,
+        ConnectionStatus.connected,
+        stored: {
+          TripStore.endPendingKey: DateTime.now().millisecondsSinceEpoch,
+        },
+      );
+      await tester.pumpAndSettle();
+
+      expect(api.calls, ['end']);
+    });
+  });
+
+  testWidgets('says when the position is too rough to use', (tester) async {
+    await pumpHome(tester, ConnectionStatus.connected);
+    location.first = RawFix(placeLat, placeLon, accuracy: 3000);
+    await tester.tap(find.byKey(const Key('tour-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('location-poor')), findsOneWidget);
+
+    location.controller.add(farFix());
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('location-poor')), findsNothing);
+  });
+
   testWidgets('shows 主機已連線 and enables 出發 when connected', (tester) async {
     await pumpHome(tester, ConnectionStatus.connected);
 

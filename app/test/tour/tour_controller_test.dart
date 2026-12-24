@@ -1062,6 +1062,164 @@ void main() {
     });
   });
 
+  group('fetching the audio ahead of time', () {
+    test('a failed download is tried again before getting there', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A')]);
+      h.api.downloadErrorOnce = TourApiException('stalled');
+      await h.tick();
+      expect(h.api.downloads, ['A']);
+
+      await h.tick(after: const Duration(seconds: 10)); // 人還在遠處
+      expect(h.api.downloads, ['A', 'A']);
+
+      // 走到的時候已經抓好了：訊號再差也講得出來
+      h.api
+        ..downloadError = TourApiException('no signal')
+        ..pollError = TourApiException('no signal');
+      await h.moveTo(nearFix());
+      expect(h.player.played, ['A']);
+    });
+
+    test('keeps failing: tries are spaced out, up to a minute', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A')]);
+      h.api.downloadError = TourApiException('boom', statusCode: 503);
+      final start = h.now;
+      final at = <int>[];
+      await h.tick();
+      at.add(0);
+      while (h.now.difference(start) < const Duration(minutes: 5)) {
+        final before = h.api.downloads.length;
+        await h.tick(after: const Duration(seconds: 5));
+        if (h.api.downloads.length > before) {
+          at.add(h.now.difference(start).inSeconds);
+        }
+      }
+
+      expect(at, [0, 10, 30, 70, 130, 190, 250]);
+    });
+
+    test('a failed download says nothing about the host', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A')]);
+      h.api.downloadError = TourApiException('stalled');
+      await h.tick();
+      final polls = h.api.polls.length;
+      await h.tick(after: const Duration(seconds: 5));
+
+      expect(h.api.polls, hasLength(polls + 1)); // 輪詢照常，不退避
+      expect(h.log.of('host_link'), isEmpty);
+      await h.moveTo(farFix(300));
+      expect(h.api.reported, isNotEmpty);
+    });
+
+    test('waits out an outage, then tries right away', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A')]);
+      h.api.downloadError = TourApiException('down');
+      await h.tick();
+      await h.tick(after: const Duration(seconds: 10));
+      await h.tick(after: const Duration(seconds: 20)); // 之後要隔 40 秒
+      expect(h.api.downloads, hasLength(3));
+      h.api.pollError = TourApiException('down');
+      await h.tick(after: const Duration(seconds: 5));
+      h.api
+        ..pollError = null
+        ..downloadError = null;
+      await h.tick(after: const Duration(seconds: 10)); // 連上了
+
+      expect(h.api.downloads, hasLength(4));
+    });
+
+    test('nothing is fetched while the host is out of reach', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A')]);
+      h.api.downloadError = TourApiException('down');
+      await h.tick();
+      h.api.pollError = TourApiException('down');
+      await h.tick(after: const Duration(seconds: 5)); // 輪詢退避 10 秒
+      await h.tick(after: const Duration(seconds: 6)); // 該重抓了，但主機連不上
+
+      expect(h.api.downloads, ['A']);
+    });
+
+    test('a narration still downloading does not hold up another', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      h.api.downloadGate = Completer<void>();
+      h.api.queue([info('A')]);
+      await h.tick();
+      h.api.downloadGate = null; // A 還卡著，B 很快就好
+      h.api.queue([info('B', seq: 2, lat: placeLat + 0.0005)]);
+      await h.tick();
+
+      expect(h.player.played, ['B']);
+    });
+
+    test('arriving first, it plays as soon as the audio is there', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      final gate = h.api.downloadGate = Completer<void>();
+      h.api.queue([info('A')]);
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      gate.complete();
+      await h.settle();
+      expect(h.player.played, ['A']);
+    });
+
+    test('nor does it keep the unreachable phrase from being said', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      h.api.downloadGate = Completer<void>();
+      h.api.queue([info('A')]);
+      await h.tick();
+      h.api.pollError = TourApiException('down');
+      await h.tick(after: const Duration(seconds: 70));
+      await h.tick(after: const Duration(seconds: 70));
+
+      expect(h.phrases.played.last, FixedPhrase.hostUnreachable);
+    });
+
+    test('walking past while it downloads: it is not played late', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      final gate = h.api.downloadGate = Completer<void>();
+      h.api.queue([info('A')]);
+      await h.tick();
+      await h.moveTo(farFix());
+      gate.complete();
+      await h.settle();
+
+      expect(h.player.played, isEmpty);
+    });
+
+    test('the log says how long it took and when it tries again', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A')]);
+      h.api.downloadErrorOnce = TourApiException('stalled');
+      await h.tick();
+      expect(h.log.of('download').last, containsPair('retry_in_s', 10));
+      expect(h.log.of('download').last, contains('ms'));
+      await h.tick(after: const Duration(seconds: 10));
+
+      expect(h.log.of('download').last, containsPair('ok', true));
+      expect(h.log.of('download').last, contains('ms'));
+    });
+  });
+
   group('host unreachable', () {
     const retry = Duration(seconds: 70); // 比退避上限長，保證下一次一定會重試
 

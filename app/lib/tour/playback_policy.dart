@@ -79,6 +79,7 @@ class PlaybackDecision {
 /// - 走到景點附近（[triggerRadiusM]）才講，同時有多段就先講最近的。
 /// - 兩段之間至少隔 [minGap]，從上一段播完算起。
 /// - 暫停主動介紹、或正在播另一段時，不開始新的。
+/// - 音檔還沒抓好的先不排：不讓一段下載很慢的擋住別段。
 /// - 走遠了（[staleDistanceM]）或放太久（[maxAge]）的就丟掉，不補講。
 class PlaybackPolicy {
   const PlaybackPolicy({
@@ -113,6 +114,7 @@ class PlaybackPolicy {
     required DateTime? lastFinishedAt,
     required bool paused,
     required bool busy,
+    bool Function(QueuedNarration item)? ready,
   }) {
     if (position == null) return const PlaybackDecision();
 
@@ -130,6 +132,7 @@ class PlaybackPolicy {
     QueuedNarration? best;
     var bestDistance = double.infinity;
     for (final item in fresh) {
+      if (ready != null && !ready(item)) continue;
       final distance = _distance(position, item);
       if (distance <= triggerRadiusM && distance < bestDistance) {
         best = item;

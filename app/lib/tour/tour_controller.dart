@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -177,9 +178,8 @@ class TourController extends Notifier<TourState> {
   bool _reportingPlayed = false;
   bool _polling = false; // 輪詢逾時比 tick 間隔長，不讓它們疊在一起
   final _queue = <QueuedNarration>[];
-  final _audio = <String, Future<Uint8List?>>{};
+  final _audio = <String, _Audio>{}; // 佇列裡每一段的音檔：抓好了才輪得到它播
   final _seen = <String>{};
-  final _gone = <String>{}; // 主機已經沒有的介紹（下載回 404）：丟掉，不重試
   int _questionHolds = 0; // 使用者正在發問、等答案或聽答案：不開始新的主動介紹
   // 使用者點了新聲音、還沒換好或失敗：不開始任何介紹（正在播的照常播完）。
   // 跟著換聲音的請求走、不跟旅程走，所以出發／結束時不歸零：切換途中重新出發，
@@ -187,7 +187,6 @@ class TourController extends Notifier<TourState> {
   int _voiceHolds = 0;
   _Playing? _playing; // 正在播（含使用者暫停中、或被問題打斷等著接續）的介紹
   _Interrupted? _interrupted; // 被問題打斷、等答完從那一句的開頭接著播
-  QueuedNarration? _starting; // 輪到它播、正在等音檔（已不在佇列裡）
 
   /// 佇列裡的介紹該是哪個聲音（聲音鍵）；舊主機沒有聲音鍵時是 null（什麼都收）。
   String? _voiceKey;
@@ -293,9 +292,6 @@ class TourController extends Notifier<TourState> {
       _drop(item, 'voice_changed');
       _seen.remove(item.info.id);
     }
-    // 正在等音檔的那段主機也撤下了（它還沒開始播，不是 playing_id）：音檔回來時不播
-    final starting = _starting;
-    if (starting != null) _seen.remove(starting.info.id);
   }
 
   /// 換了聲音：被打斷的舊聲音介紹不接著講（也不用新聲音重講），當作講完了。
@@ -443,7 +439,9 @@ class TourController extends Notifier<TourState> {
         if (session == _session) _polling = false;
       }
     }
-    if (session == _session) _evaluate();
+    if (session != _session) return;
+    _fetchAudio();
+    _evaluate();
   }
 
   /// 回傳 false 代表這一輪已處理完畢（例如主機重新開始），不必再評估播放。
@@ -479,7 +477,6 @@ class TourController extends Notifier<TourState> {
         // 換聲音之前做好的：主機會用新聲音重做（同一個 id、新的 seq）
         if (!_inCurrentVoice(info)) continue;
         if (_seen.add(info.id)) {
-          _gone.remove(info.id); // 主機重新發布了：之前的「不存在」作廢
           _log.add('narration_ready', {
             'id': info.id,
             'name': info.name,
@@ -487,7 +484,7 @@ class TourController extends Notifier<TourState> {
             'lon': info.lon,
           });
           _queue.add(QueuedNarration(info, _now));
-          _audio[info.id] = _download(info.id, session);
+          _audio[info.id] = _Audio();
         }
       }
     } on TourApiException catch (error) {
@@ -512,6 +509,9 @@ class TourController extends Notifier<TourState> {
   void _onHostReached() {
     if (!_host.recordSuccess()) return;
     _log.add('host_link', {'reachable': true});
+    for (final audio in _audio.values) {
+      audio.retryAt = null; // 沒抓到的不必等完間隔
+    }
     final position = _position;
     if (position != null) _reportNow(position);
   }
@@ -538,30 +538,55 @@ class TourController extends Notifier<TourState> {
     }
   }
 
-  /// 失敗回傳 null：算一次斷線，介紹留在佇列裡，主機回來後再抓。
-  /// 例外是 404：主機還在、只是這段已經不存在（例如主機重啟過），不算斷線，直接丟掉。
-  Future<Uint8List?> _download(String id, int session) async {
-    final switches = _voiceSwitches;
+  /// 佇列裡還沒有音檔的就去抓；連不上主機時等它回來再說。
+  void _fetchAudio() {
+    if (!_host.canTry(_now)) return;
+    for (final MapEntry(key: id, value: audio) in _audio.entries.toList()) {
+      final retryAt = audio.retryAt;
+      if (audio.bytes != null || audio.downloading) continue;
+      if (retryAt != null && _now.isBefore(retryAt)) continue;
+      unawaited(_download(id, audio));
+    }
+  }
+
+  /// 失敗了隔一陣子再抓。不算斷線：檔案大、訊號弱時抓不完很平常，連不連得上看輪詢。
+  /// 404 是主機還在、只是這段已經不存在（例如主機重啟過）：直接丟掉。
+  Future<void> _download(String id, _Audio audio) async {
+    audio.downloading = true;
+    final elapsed = Stopwatch()..start();
+    // 還是佇列裡的那一份：等的時候可能已經丟掉、換了聲音重做、或換了一趟
+    bool wanted() => identical(_audio[id], audio);
     try {
       final bytes = await ref
           .read(tourApiProvider)
           .downloadAudio(ref.read(settingsProvider), id);
-      _log.add('download', {'id': id, 'ok': true, 'bytes': bytes.length});
-      if (session == _session) _onHostReached();
-      return bytes;
+      _log.add('download', {
+        'id': id,
+        'ok': true,
+        'bytes': bytes.length,
+        'ms': elapsed.elapsedMilliseconds,
+      });
+      if (!wanted()) return;
+      audio.bytes = bytes;
+      _onHostReached();
+      _evaluate(); // 人可能已經在景點旁邊等著了
     } on TourApiException catch (error) {
-      _log.add('download', {'id': id, 'ok': false, ..._failure(error)});
-      if (error.statusCode == 404) {
-        // 換聲音之後才回來的 404 是撤下的舊版：同一個 id 可能正要用新聲音重做，不記成不存在
-        if (session == _session && switches == _voiceSwitches) {
-          _gone.add(id);
-          // 主機之後若重新發布同一個 id（例如換聲音重做），要進得來
-          _seen.remove(id);
-        }
-        return null;
+      final gone = error.statusCode == 404;
+      final retryIn = gone || !wanted() ? null : audio.failed(_now);
+      _log.add('download', {
+        'id': id,
+        'ok': false,
+        'ms': elapsed.elapsedMilliseconds,
+        ..._failure(error),
+        'retry_in_s': ?retryIn?.inSeconds,
+      });
+      if (gone && wanted()) {
+        _drop(_queue.firstWhere((q) => q.info.id == id), 'gone');
+        // 主機之後若重新發布同一個 id（例如換聲音重做），要進得來
+        _seen.remove(id);
       }
-      _onHostFailed(session);
-      return null;
+    } finally {
+      audio.downloading = false;
     }
   }
 
@@ -632,18 +657,6 @@ class TourController extends Notifier<TourState> {
       unawaited(_say(FixedPhrase.hostUnreachable));
       return;
     }
-    for (final item
-        in _queue.where((q) => _gone.contains(q.info.id)).toList()) {
-      _drop(item, 'gone');
-    }
-    if (_host.canTry(_now)) {
-      for (final item in _queue) {
-        _audio.putIfAbsent(
-          item.info.id,
-          () => _download(item.info.id, _session),
-        );
-      }
-    }
     final policy = ref.read(playbackPolicyProvider);
     final now = _now;
     final position = _position;
@@ -654,6 +667,7 @@ class TourController extends Notifier<TourState> {
       lastFinishedAt: _lastFinishedAt,
       paused: _silenced || _voiceHolds > 0,
       busy: _busy,
+      ready: (item) => _audio[item.info.id]?.bytes != null,
     );
     for (final stale in decision.drop) {
       final reason = policy.staleReason(stale, now: now, position: position!);
@@ -662,7 +676,9 @@ class TourController extends Notifier<TourState> {
     final next = decision.play;
     if (next != null) {
       _queue.remove(next);
-      unawaited(_playNarration(next));
+      final audio = _audio.remove(next.info.id)!;
+      _busy = true; // 同步設定，下一次評估就不會再開始別段
+      unawaited(_playBytes(_session, next, audio.bytes!, Duration.zero));
     }
   }
 
@@ -678,40 +694,6 @@ class TourController extends Notifier<TourState> {
     if (session != _session) return;
     _speaking = false;
     _evaluate();
-  }
-
-  Future<void> _playNarration(QueuedNarration item) async {
-    _busy = true; // 同步設定，下一次評估就不會再開始別段
-    final session = _session;
-    final switches = _voiceSwitches;
-    _starting = item;
-    final bytes = await _audio.remove(item.info.id);
-    if (session != _session) return;
-    _starting = null;
-    if (switches != _voiceSwitches) {
-      // 等音檔的時候換了聲音（即使又換回來）：主機已撤下這段、會重做，不播也不放回去
-      _logDropped(item, 'voice_changed');
-      _busy = false;
-      return;
-    }
-    if (bytes == null) {
-      // 下載失敗：放回去，主機回來後 _evaluate 會再抓（已經不存在的就不放回去）
-      if (_gone.contains(item.info.id)) {
-        _logDropped(item, 'gone');
-      } else {
-        _queue.insert(0, item);
-      }
-      _busy = false;
-      return;
-    }
-    if (_silenced || _questionHolds > 0 || _voiceHolds > 0) {
-      // 等音檔的時候使用者按了暫停、開始發問、或點了新聲音：先放回去，之後再講
-      _queue.insert(0, item);
-      _audio[item.info.id] = Future.value(bytes);
-      _busy = false;
-      return;
-    }
-    await _playBytes(session, item, bytes, Duration.zero);
   }
 
   /// 播一段介紹（或從 [start] 接著播）。被問題打斷時不算播完，也不收尾（還在「講」這一段）。
@@ -875,11 +857,25 @@ class TourController extends Notifier<TourState> {
     _queue.clear();
     _audio.clear();
     _seen.clear();
-    _gone.clear();
     _questionHolds = 0;
     _playing = null;
     _interrupted = null;
-    _starting = null;
+  }
+}
+
+/// 一段介紹的音檔：正在抓、抓好了、或失敗了等一下再抓。
+class _Audio {
+  Uint8List? bytes;
+  bool downloading = false;
+  int _failures = 0;
+  DateTime? retryAt;
+
+  /// 失敗後隔多久再抓：10、20、40 秒，之後都是 60 秒。
+  Duration failed(DateTime now) {
+    final seconds = math.min(60, 10 << math.min(_failures++, 3));
+    final delay = Duration(seconds: seconds);
+    retryAt = now.add(delay);
+    return delay;
   }
 }
 

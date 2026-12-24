@@ -585,6 +585,17 @@ void main() {
       }
     });
 
+    test('running out of calls is about this tour only', () async {
+      final h = await makeQaHarness();
+      h.qaApi.answers = [
+        poll(status: AnswerStatus.failed, reason: 'llm_budget'),
+      ];
+
+      await h.ask();
+
+      expect(h.state.error, contains('這一趟'));
+    });
+
     test('a failed answer still plays what was already made', () async {
       final h = await makeQaHarness();
       h.qaApi.answers = [

@@ -26,7 +26,8 @@ class NarrationPoll {
   /// 主機目前的聲音（聲音鍵）；舊主機沒給就是 null。
   final String? voice;
 
-  /// 主機停止準備的原因：`quota`（Claude 額度用完）、`llm_budget`（呼叫上限）、`forbidden_model`。
+  /// 主機停止準備的原因：`quota`（Claude 額度用完）、`llm_budget`（這一趟的呼叫次數用完）、
+  /// `forbidden_model`、`llm_error`（寫稿連續失敗，主機仍在自己重試）。
   final String? stoppedReason;
   final List<NarrationInfo> narrations;
 }

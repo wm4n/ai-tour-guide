@@ -27,7 +27,8 @@ class HomeScreen extends ConsumerStatefulWidget {
 
   static String stoppedLabel(String reason) => switch (reason) {
     'quota' => 'Claude 額度用完了，先安靜陪你走',
-    'llm_budget' => '主機的 Claude 呼叫上限用完了，先安靜陪你走',
+    'llm_budget' => '這一趟的 Claude 呼叫次數用完了，先安靜陪你走；下一趟會重新計算',
+    'llm_error' => '準備介紹一直失敗，主機會自己再試',
     _ => '主機暫時停止準備介紹（$reason）',
   };
 

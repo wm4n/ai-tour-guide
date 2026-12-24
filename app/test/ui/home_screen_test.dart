@@ -651,6 +651,31 @@ void main() {
     expect(find.textContaining('額度用完'), findsOneWidget);
   });
 
+  testWidgets('says what to expect when the host stops preparing', (
+    tester,
+  ) async {
+    await pumpHome(tester, ConnectionStatus.connected);
+    await tester.tap(find.byKey(const Key('tour-toggle')));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomeScreen)),
+    );
+    for (final (reason, text) in [
+      ('llm_error', '準備介紹一直失敗，主機會自己再試'),
+      ('llm_budget', '這一趟的 Claude 呼叫次數用完了，先安靜陪你走；下一趟會重新計算'),
+    ]) {
+      api.queue([], stoppedReason: reason);
+      await container.read(tourProvider.notifier).tick();
+      await tester.pumpAndSettle();
+      expect(find.text(text), findsOneWidget, reason: reason);
+    }
+
+    api.queue([]); // 主機恢復了：提示自動消失
+    await container.read(tourProvider.notifier).tick();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('stopped-reason')), findsNothing);
+  });
+
   testWidgets('the end of a tour shows the usage summary', (tester) async {
     await pumpHome(tester, ConnectionStatus.connected);
     api.summary = const TourSummary(

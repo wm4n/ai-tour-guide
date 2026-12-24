@@ -504,7 +504,7 @@ class QaController extends Notifier<QaState> {
   }
 
   static String _failureText(String? reason) => switch (reason) {
-    'llm_budget' => '主機的 Claude 呼叫上限用完了，這題沒辦法回答',
+    'llm_budget' => '這一趟的 Claude 呼叫次數用完了，這題沒辦法回答',
     'forbidden_model' => '主機拒絕使用不允許的模型，這題沒辦法回答',
     'no_audio' => '這題的答案沒能合成語音，再問一次看看',
     _ => '這題沒能回答，再問一次看看',

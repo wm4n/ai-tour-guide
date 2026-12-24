@@ -216,6 +216,20 @@ void main() {
     expect(poll.narrations.single.id, 'wiki:霞海城隍廟');
   });
 
+  test('poll parses the host saying that writing keeps failing', () async {
+    // 主機的測試保證 contract/ 和真的輸出一致
+    final body = File('../contract/tour-llm-error.json').readAsStringSync();
+    final api = apiWith(
+      (request) async => http.Response.bytes(utf8.encode(body), 200),
+    );
+
+    final poll = await api.poll(settings, after: 0);
+
+    expect(poll.stoppedReason, 'llm_error');
+    expect(poll.active, isTrue);
+    expect(poll.narrations, isEmpty);
+  });
+
   test(
     'poll parses the start of every sentence, and copes with a host that has none',
     () async {

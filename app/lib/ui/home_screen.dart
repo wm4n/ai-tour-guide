@@ -135,10 +135,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   const SizedBox(height: 12),
                   OutlinedButton(
                     key: const Key('tour-pause'),
-                    onPressed: tour.paused
+                    onPressed: tour.paused || tour.audioInterrupted
                         ? controller.resume
                         : controller.pause,
-                    child: Text(tour.paused ? '繼續介紹' : '暫停介紹'),
+                    child: Text(
+                      tour.paused || tour.audioInterrupted ? '繼續介紹' : '暫停介紹',
+                    ),
                   ),
                   const SizedBox(height: 16),
                   Text(
@@ -146,6 +148,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                         ? '耳機斷線，已暫停'
                         : tour.paused
                         ? '主動介紹已暫停'
+                        : tour.audioInterrupted
+                        ? '聲音被來電或其他 App 打斷，等結束後接著講'
                         : (tour.nowPlaying != null
                               ? '正在介紹：${tour.nowPlaying}'
                               : '陪你走，有好內容再開口'),

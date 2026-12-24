@@ -40,8 +40,12 @@ Future<void> main() async {
   final documents = await getApplicationDocumentsDirectory();
   final phraseStore = FilePhraseStore(Directory('${documents.path}/phrases'));
   await configureAudioSession();
+  final session = await AudioSession.instance;
   final interruptions = AudioInterruptions(log: log)
-    ..listenTo(await AudioSession.instance);
+    ..listenTo(
+      interruptions: session.interruptionEventStream,
+      deviceGone: session.becomingNoisyEventStream,
+    );
   final remote = await AudioService.init(
     builder: TourAudioHandler.new,
     config: const AudioServiceConfig(
@@ -63,6 +67,7 @@ Future<void> main() async {
               phrase,
             ),
             log: log,
+            interruptions: interruptions,
           );
           ref.onDispose(player.dispose);
           return player;

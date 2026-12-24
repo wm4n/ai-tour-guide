@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:buddy_tour/audio/audio_interruptions.dart';
 import 'package:buddy_tour/audio/fixed_phrase.dart';
 import 'package:buddy_tour/audio/phrase_player.dart';
 import 'package:flutter/services.dart';
@@ -22,6 +25,90 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(audioSession, null);
+  });
+
+  test('a phrase that never loads does not block the ones after it', () async {
+    platform.loadGate = Completer<void>();
+    final player = JustAudioPhrasePlayer(
+      localFile: (phrase) => '/phrases/${phrase.number}.wav',
+      releaseFocus: () async {},
+      loadTimeout: const Duration(milliseconds: 500),
+    );
+    await player
+        .play(FixedPhrase.startTour)
+        .timeout(const Duration(seconds: 3));
+
+    platform.loadGate = null;
+    final next = player.play(FixedPhrase.hostUnreachable);
+    await settleAudio();
+    platform.current!.finish();
+    await next.timeout(const Duration(seconds: 3));
+    expect(platform.plays, 1);
+  });
+
+  group('with the headphones or the audio taken away', () {
+    late StreamController<void> deviceGone;
+    late Completer<bool> phoneOnly;
+    late AudioInterruptions interruptions;
+    late JustAudioPhrasePlayer player;
+
+    setUp(() {
+      deviceGone = StreamController<void>(sync: true);
+      phoneOnly = Completer<bool>();
+      interruptions =
+          AudioInterruptions(
+            phoneSpeakersOnly: () => phoneOnly.future,
+            confirmAfter: Duration.zero,
+          )..listenTo(
+            interruptions: const Stream.empty(),
+            deviceGone: deviceGone.stream,
+          );
+      player = JustAudioPhrasePlayer(
+        localFile: (phrase) => '/phrases/${phrase.number}.wav',
+        releaseFocus: () async {},
+        interruptions: interruptions,
+      );
+    });
+
+    test('a phrase goes on when the headphones are still there', () async {
+      final done = player.play(FixedPhrase.thinkingLookup);
+      await settleAudio();
+      deviceGone.add(null);
+      await settleAudio();
+      expect(platform.current!.playing, isFalse);
+
+      phoneOnly.complete(false);
+      await settleAudio();
+      expect(platform.current!.playing, isTrue);
+      platform.current!.finish();
+      await done.timeout(const Duration(seconds: 3));
+    });
+
+    test('a phrase ends when they are gone, even while loading', () async {
+      platform.loadGate = Completer<void>();
+      final done = player.play(FixedPhrase.thinkingLookup);
+      await settleAudio();
+      deviceGone.add(null);
+      platform.loadGate!.complete();
+      await settleAudio();
+      phoneOnly.complete(true);
+      await done.timeout(const Duration(seconds: 3));
+
+      expect(platform.plays, 0);
+    });
+
+    test('a call ends the phrase and no other one starts', () async {
+      final done = player.play(FixedPhrase.thinkingLookup);
+      await settleAudio();
+      final before = platform.plays;
+      interruptions.begin();
+      await done.timeout(const Duration(seconds: 3));
+      await player
+          .play(FixedPhrase.thinkingWeb)
+          .timeout(const Duration(seconds: 3));
+
+      expect(platform.plays, before);
+    });
   });
 
   test('records when a phrase starts and ends', () async {

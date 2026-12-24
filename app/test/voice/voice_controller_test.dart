@@ -224,6 +224,20 @@ void main() {
       expect(h.narration.played, ['A', 'A']);
     });
 
+    test('also when the preview is still downloading', () async {
+      final h = await makeHarness();
+      h.api.phraseGate = Completer<void>();
+      final done = h.voices.preview('M1');
+      await h.settle();
+      h.interruptions.loseHeadphones();
+      h.api.phraseGate!.complete();
+      await h.settle();
+
+      expect(h.preview.played, isEmpty);
+      await done;
+      expect(h.state.previewing, isNull);
+    });
+
     test('a phrase the host does not have says so', () async {
       final h = await makeHarness();
       h.api.phraseError = TourApiException('answered 404', statusCode: 404);

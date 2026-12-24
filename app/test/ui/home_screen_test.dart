@@ -571,6 +571,22 @@ void main() {
     expect(find.text('陪你走，有好內容再開口'), findsOneWidget);
   });
 
+  testWidgets('a call shows that it is waiting and how to go on', (
+    tester,
+  ) async {
+    await pumpHome(tester, ConnectionStatus.connected);
+    await tester.tap(find.byKey(const Key('tour-toggle')));
+    await tester.pumpAndSettle();
+    interruptions.begin();
+    await tester.pump();
+    expect(find.text('聲音被來電或其他 App 打斷，等結束後接著講'), findsOneWidget);
+
+    await tester.tap(find.text('繼續介紹'));
+    await tester.pump();
+    expect(interruptions.interrupted, isFalse);
+    expect(find.text('陪你走，有好內容再開口'), findsOneWidget);
+  });
+
   testWidgets('the traveler choices are remembered and sent on departure', (
     tester,
   ) async {

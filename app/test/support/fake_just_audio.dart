@@ -19,6 +19,7 @@ class FakeJustAudio extends JustAudioPlatform with MockPlatformInterfaceMixin {
   /// 每次跳到哪裡。
   final seeks = <Duration?>[];
   Completer<void>? loadGate; // 讓測試卡住載入
+  Completer<void>? seekGate; // 讓測試卡住跳位置
 
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async =>
@@ -105,6 +106,7 @@ class FakeNativePlayer extends AudioPlayerPlatform {
   @override
   Future<SeekResponse> seek(SeekRequest request) async {
     _platform.seeks.add(request.position);
+    await _platform.seekGate?.future;
     return SeekResponse();
   }
 

@@ -32,15 +32,17 @@ Future<bool> activateAudioFocus() async {
 
 /// 播完要停用 audio session；不釋放的話其他 App 會一直被壓低音量。
 /// 要帶 notifyOthersOnDeactivation，其他 App 才會收到通知把音量調回來。
-/// 失敗（例如中斷中、別的播放器還在播）只記下來：最多是音量晚點恢復，不能讓播放跟著失敗。
+/// 失敗或一直沒回應（例如中斷中、別的播放器還在播）只記下來：最多是音量晚點恢復，不能讓播放跟著失敗。
 Future<void> releaseAudioFocus() async {
   try {
     final session = await AudioSession.instance;
-    await session.setActive(
-      false,
-      avAudioSessionSetActiveOptions:
-          AVAudioSessionSetActiveOptions.notifyOthersOnDeactivation,
-    );
+    await session
+        .setActive(
+          false,
+          avAudioSessionSetActiveOptions:
+              AVAudioSessionSetActiveOptions.notifyOthersOnDeactivation,
+        )
+        .timeout(const Duration(seconds: 5));
   } on Exception catch (error) {
     debugPrint('釋放 audio session 失敗：$error');
   }

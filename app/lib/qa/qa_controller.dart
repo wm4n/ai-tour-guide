@@ -128,7 +128,7 @@ class QaController extends Notifier<QaState> {
   String? _answerId; // 主機已經收下、還在等的答案；放棄時要通知主機
   bool _answerHeard = false; // 這題至少有一段開始播了
   bool _answerLost = false; // 這題有某一段因為連不上而下載不到
-  Completer<void>? _headphones; // 耳機斷了：要播的東西等在這裡
+  Completer<void>? _audible; // 耳機斷了或通話中：要播的東西等在這裡
   bool _disposed = false;
 
   @override
@@ -148,6 +148,10 @@ class QaController extends Notifier<QaState> {
       if ((previous?.headphonesLost ?? false) != next.headphonesLost) {
         _onHeadphones(lost: next.headphonesLost);
       }
+      if (!_mustWait(next)) {
+        _audible?.complete();
+        _audible = null;
+      }
     });
     return const QaState();
   }
@@ -158,8 +162,6 @@ class QaController extends Notifier<QaState> {
   void _onHeadphones({required bool lost}) {
     final player = ref.read(answerPlayerProvider);
     if (!lost) {
-      _headphones?.complete();
-      _headphones = null;
       // 因為旅程結束而解除的不接著播（cancel 會停掉它）
       if (ref.read(tourProvider).active) unawaited(player.resume());
     } else if (state.phase == QaPhase.asking ||
@@ -468,6 +470,7 @@ class QaController extends Notifier<QaState> {
     final download = _download(generation, id, index); // 先開始下載，輪到它播時多半已經好了
     _enqueue(generation, () async {
       final bytes = await download;
+      await _untilAudible(generation); // 下載的時候耳機可能斷線、電話可能進來
       if (bytes == null || generation != _generation) return;
       _answerHeard = true;
       _log.add('answer_play_start', {'index': index, 'bytes': bytes.length});
@@ -549,9 +552,9 @@ class QaController extends Notifier<QaState> {
 
   /// 這題因為連不上而失敗：使用者問了就要聽得到回應（手機可能已經放回口袋），每題都念，
   /// 不受背景提示的一分鐘與十分鐘限制。取消或旅程結束就不念（[_enqueue] 會略過）；
-  /// 耳機斷了也不念，只顯示在畫面上。
+  /// 耳機斷了或通話中也不念，只顯示在畫面上。
   void _failUnreachable(int generation, String message) {
-    if (!ref.read(tourProvider).headphonesLost) {
+    if (!_mustWait(ref.read(tourProvider))) {
       _enqueue(generation, () async {
         ref.read(tourProvider.notifier).noteUnreachableSaid();
         await ref
@@ -598,10 +601,7 @@ class QaController extends Notifier<QaState> {
 
   void _enqueue(int generation, Future<void> Function() task) {
     _audio = _audio.then((_) async {
-      while (generation == _generation &&
-          ref.read(tourProvider).headphonesLost) {
-        await (_headphones ??= Completer<void>()).future;
-      }
+      await _untilAudible(generation);
       if (generation != _generation) return;
       try {
         await task();
@@ -610,6 +610,16 @@ class QaController extends Notifier<QaState> {
         debugPrint('播放答案時出錯：$error');
       }
     });
+  }
+
+  static bool _mustWait(TourState tour) =>
+      tour.headphonesLost || tour.audioInterrupted;
+
+  /// 耳機斷線等使用者按繼續、通話中等通話結束。
+  Future<void> _untilAudible(int generation) async {
+    while (generation == _generation && _mustWait(ref.read(tourProvider))) {
+      await (_audible ??= Completer<void>()).future;
+    }
   }
 
   Future<void> _pause() =>

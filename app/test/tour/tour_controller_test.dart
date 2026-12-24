@@ -165,6 +165,128 @@ void main() {
     });
   });
 
+  group('interrupted by a call', () {
+    test('is visible and starts nothing until it ends', () async {
+      final h = await makeHarness();
+      h.location.first = nearFix();
+      await h.tour.start();
+      h.interruptions.begin();
+      expect(h.state.audioInterrupted, isTrue);
+      expect(h.state.paused, isFalse);
+      expect(h.remote.updates.last.paused, isTrue); // 耳機按播放＝繼續
+      h.api.queue([info('A')]);
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      h.interruptions.end();
+      await h.settle();
+      expect(h.state.audioInterrupted, isFalse);
+      expect(h.player.played, ['A']);
+    });
+
+    test('the user can go on when the end is never announced', () async {
+      final h = await makeHarness();
+      h.location.first = nearFix();
+      await h.tour.start();
+      h.interruptions.begin();
+      h.api.queue([info('A')]);
+      await h.tick();
+
+      h.tour.resume();
+      await h.settle();
+      expect(h.interruptions.interrupted, isFalse);
+      expect(h.state.audioInterrupted, isFalse);
+      expect(h.player.played, ['A']);
+    });
+
+    test('asking something means the user wants to hear us', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.interruptions.begin();
+      h.tour.beginQuestion();
+
+      expect(h.interruptions.interrupted, isFalse);
+      expect(h.state.audioInterrupted, isFalse);
+    });
+
+    test('a narration already waiting for its audio waits too', () async {
+      final api = FakeTourApi()
+        ..queue([info('A')])
+        ..downloadGate = Completer<void>();
+      final h = await makeHarness(api: api);
+      h.location.first = nearFix();
+      await h.tour.start();
+      await h.tick();
+      h.interruptions.begin();
+      api.downloadGate!.complete();
+      await h.settle();
+      expect(h.player.played, isEmpty);
+
+      h.interruptions.end();
+      await h.settle();
+      expect(h.player.played, ['A']);
+    });
+
+    test('the unreachable phrase is not said during the call', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.interruptions.begin();
+      h.api.pollError = TourApiException('down');
+      await h.tick();
+      await h.tick(after: const Duration(seconds: 70));
+
+      expect(h.phrases.played, [FixedPhrase.startTour]);
+    });
+  });
+
+  group('while a phrase is being said', () {
+    Future<Harness> saying({Object? error}) async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(farFix(200)); // 還不到景點
+      h.api.queue([info('A')]);
+      await h.tick();
+      h.api.pollError = TourApiException('down');
+      await h.tick(after: const Duration(seconds: 70));
+      h.phrases.gate = Completer<void>();
+      h.phrases.errorOnce = error;
+      await h.tick(after: const Duration(seconds: 70));
+      return h;
+    }
+
+    test('a fix does not start a narration on top of it', () async {
+      final h = await saying();
+      expect(h.phrases.played.last, FixedPhrase.hostUnreachable);
+      await h.moveTo(nearFix());
+      expect(h.player.played, isEmpty);
+
+      h.phrases.gate!.complete();
+      await h.settle();
+      expect(h.player.played, ['A']);
+    });
+
+    test('a phrase that fails does not hold up the tour', () async {
+      final h = await saying(error: StateError('no asset'));
+      await h.moveTo(nearFix());
+
+      expect(h.player.played, ['A']);
+    });
+
+    test('nor does one left over from the previous tour', () async {
+      final h = await saying();
+      await h.tour.end();
+      h.api
+        ..pollError = null
+        ..queue([info('B')]);
+      h.phrases.gate = null;
+      h.location.first = nearFix();
+      await h.tour.start();
+      await h.tick();
+
+      expect(h.player.played, ['B']);
+    });
+  });
+
   test('the player is told where the sentences start', () async {
     final api = FakeTourApi()
       ..queue([
@@ -1204,12 +1326,14 @@ void main() {
       await h.tick(after: retry);
       await h.tick(after: retry);
 
+      h.phrases.gate = Completer<void>();
       h.tour.resume();
       await h.settle();
       expect(h.phrases.played, contains(FixedPhrase.hostUnreachable));
       expect(h.player.played, isEmpty);
 
-      await h.tick(after: const Duration(seconds: 5));
+      h.phrases.gate!.complete();
+      await h.settle();
       expect(h.player.played, ['A']);
     });
 

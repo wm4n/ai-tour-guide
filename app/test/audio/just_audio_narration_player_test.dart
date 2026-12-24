@@ -17,6 +17,7 @@ void main() {
   late FakeJustAudio platform;
   late AudioInterruptions interruptions;
   late int releases;
+  Completer<void>? releaseGate; // 讓測試卡住釋放 audio focus
   late Future<bool> Function() activate;
   final wav = Uint8List.fromList([1, 2, 3]);
 
@@ -25,22 +26,26 @@ void main() {
     JustAudioPlatform.instance = platform;
     interruptions = AudioInterruptions();
     releases = 0;
+    releaseGate = null;
     activate = () async => true;
   });
 
   JustAudioNarrationPlayer makePlayer({
     Duration grace = const Duration(seconds: 5),
     Duration retryEvery = const Duration(minutes: 1),
-    Duration loadTimeout = const Duration(seconds: 10),
+    Duration stepTimeout = const Duration(seconds: 10),
   }) {
     final player = JustAudioNarrationPlayer(
       fileName: 'narration-player-test-$pid.wav',
       interruptions: interruptions,
       activateFocus: () => activate(),
-      releaseFocus: () async => releases++,
+      releaseFocus: () async {
+        releases++;
+        await releaseGate?.future;
+      },
       grace: grace,
       retryEvery: retryEvery,
-      loadTimeout: loadTimeout,
+      stepTimeout: stepTimeout,
     );
     addTearDown(player.dispose);
     return player;
@@ -105,29 +110,17 @@ void main() {
       expect(await done.timeout(_soon), isTrue);
     });
 
-    test('tries again by itself when the end is never announced', () async {
-      final player = makePlayer(retryEvery: _short * 10);
-      final done = player.play(wav, title: 'A');
-      await untilPlaying();
-      interruptions.begin();
-      await settleAudio();
-      expect(platform.current!.playing, isFalse);
-
-      await untilPlaying();
-      expect(interruptions.interrupted, isFalse);
-      platform.current!.finish();
-      expect(await done.timeout(_soon), isTrue);
-    });
-
-    test('a call that outlasts the retries still ends in playing', () async {
+    test('never speaks up by itself before the end is announced', () async {
+      // 我們的 session 可以混音，通話中也可能啟用得了：啟用成功不代表通話結束
       final player = makePlayer(retryEvery: _short);
       final done = player.play(wav, title: 'A');
       await untilPlaying();
-      activate = () async => false; // 通話中啟用不了
+      final before = platform.plays;
       interruptions.begin();
-      await Future<void>.delayed(_short * 8);
+      await Future<void>.delayed(_short * 10);
+      expect(platform.plays, before);
+      expect(platform.current!.playing, isFalse);
 
-      activate = () async => true;
       interruptions.end();
       await untilPlaying();
       platform.current!.finish();
@@ -163,6 +156,22 @@ void main() {
       expect(await done.timeout(_soon), isTrue);
     });
 
+    test('the user continuing as it ends goes back only once', () async {
+      final player = makePlayer();
+      final done = player.play(wav, title: 'A', unitStarts: [0]);
+      await untilPlaying();
+      interruptions.begin();
+      platform.seeks.clear();
+      interruptions.end();
+      await player.resume();
+      await untilPlaying();
+      await settleAudio();
+      expect(platform.seeks, [Duration.zero]);
+
+      platform.current!.finish();
+      expect(await done.timeout(_soon), isTrue);
+    });
+
     test('can be stopped while waiting', () async {
       final player = makePlayer();
       final done = player.play(wav, title: 'A');
@@ -175,6 +184,68 @@ void main() {
       interruptions.end();
       await settleAudio();
       expect(platform.plays, before);
+    });
+  });
+
+  group('while it is unclear whether the headphones are gone', () {
+    late StreamController<void> deviceGone;
+    late Completer<bool> phoneOnly;
+
+    setUp(() {
+      deviceGone = StreamController<void>(sync: true);
+      phoneOnly = Completer<bool>();
+      interruptions =
+          AudioInterruptions(
+            phoneSpeakersOnly: () => phoneOnly.future,
+            confirmAfter: Duration.zero,
+          )..listenTo(
+            interruptions: const Stream.empty(),
+            deviceGone: deviceGone.stream,
+          );
+    });
+
+    test('holds its breath, then goes on when they are not', () async {
+      final player = makePlayer();
+      final done = player.play(wav, title: 'A');
+      await untilPlaying();
+      deviceGone.add(null);
+      await settleAudio();
+      expect(platform.current!.playing, isFalse);
+
+      phoneOnly.complete(false);
+      await untilPlaying();
+      platform.current!.finish();
+      expect(await done.timeout(_soon), isTrue);
+    });
+
+    test('nothing starts in the meantime', () async {
+      final player = makePlayer();
+      deviceGone.add(null);
+      final done = player.play(wav, title: 'A');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(platform.plays, 0);
+
+      phoneOnly.complete(false);
+      await untilPlaying();
+      platform.current!.finish();
+      expect(await done.timeout(_soon), isTrue);
+    });
+
+    test('stays quiet when they are: whoever listens has paused it', () async {
+      final player = makePlayer();
+      interruptions.headphonesLost.listen((_) => player.pause());
+      final done = player.play(wav, title: 'A');
+      await untilPlaying();
+      final before = platform.plays;
+      deviceGone.add(null);
+      phoneOnly.complete(true);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(platform.plays, before);
+
+      await player.resume();
+      await untilPlaying();
+      platform.current!.finish();
+      expect(await done.timeout(_soon), isTrue);
     });
   });
 
@@ -212,10 +283,11 @@ void main() {
     for (final (name, failure) in <(String, Future<bool> Function())>[
       ('is refused', () async => false),
       ('throws', () async => throw Exception('insufficient priority')),
+      ('never answers', () => Completer<bool>().future),
     ]) {
       test('gives up when activating the audio session $name', () async {
         activate = failure;
-        final player = makePlayer(retryEvery: _short);
+        final player = makePlayer(retryEvery: _short, stepTimeout: _short * 10);
         expect(await player.play(wav, title: 'A').timeout(_soon), isFalse);
         expect(platform.plays, 0);
 
@@ -237,16 +309,98 @@ void main() {
       expect(await done.timeout(_soon), isTrue);
     });
 
-    test('gives up on audio that never loads', () async {
-      platform.loadGate = Completer<void>();
-      final player = makePlayer(loadTimeout: _short);
+    test('tries again when finding the sentence never finishes', () async {
+      final player = makePlayer(retryEvery: _short, stepTimeout: _short * 10);
+      final done = player.play(wav, title: 'A', unitStarts: [0]);
+      await untilPlaying();
+      interruptions.begin();
+      platform.seekGate = Completer<void>();
+      interruptions.end();
+      await settleAudio();
+      expect(platform.current!.playing, isFalse);
+
+      platform.seekGate = null;
+      await untilPlaying();
+      platform.current!.finish();
+      expect(await done.timeout(_soon), isTrue);
+    });
+
+    test('gives up when the starting point is never reached', () async {
+      platform.seekGate = Completer<void>();
+      final player = makePlayer(stepTimeout: _short * 10);
       await expectLater(
-        player.play(wav, title: 'A').timeout(_soon),
+        player
+            .play(wav, title: 'A', start: const Duration(seconds: 1))
+            .timeout(_soon),
         throwsA(
-          isA<TimeoutException>().having((e) => e.duration, 'limit', _short),
+          isA<TimeoutException>().having(
+            (e) => e.duration,
+            'limit',
+            _short * 10,
+          ),
         ),
       );
     });
+
+    test('gives up on audio that never loads', () async {
+      platform.loadGate = Completer<void>();
+      final player = makePlayer(stepTimeout: _short * 10);
+      await expectLater(
+        player.play(wav, title: 'A').timeout(_soon),
+        throwsA(
+          isA<TimeoutException>().having(
+            (e) => e.duration,
+            'limit',
+            _short * 10,
+          ),
+        ),
+      );
+
+      platform.loadGate = null;
+      final next = player.play(wav, title: 'B');
+      await untilPlaying();
+      platform.current!.finish();
+      expect(await next.timeout(_soon), isTrue);
+    });
+  });
+
+  test('continuing right after pausing keeps the audio focus', () async {
+    final player = makePlayer();
+    final done = player.play(wav, title: 'A');
+    await untilPlaying();
+    final pausing = player.pause();
+    await player.resume();
+    await pausing;
+    await untilPlaying();
+    expect(releases, 0);
+
+    platform.current!.finish();
+    expect(await done.timeout(_soon), isTrue);
+  });
+
+  test('continuing waits until the audio focus has been released', () async {
+    var activations = 0;
+    activate = () async {
+      activations++;
+      return true;
+    };
+    final player = makePlayer();
+    final done = player.play(wav, title: 'A');
+    await untilPlaying();
+    releaseGate = Completer<void>();
+    final pausing = player.pause();
+    await settleAudio();
+    await player.resume();
+    await settleAudio();
+    // 還在釋放就啟用的話，釋放晚一步完成會把接下來的聲音掐掉
+    expect(activations, 1);
+
+    releaseGate!.complete();
+    await pausing;
+    await untilPlaying();
+    expect(activations, 2);
+    platform.current!.finish();
+    expect(await done.timeout(_soon), isTrue);
   });
 
   test('pausing with nothing playing leaves the audio focus alone', () async {

@@ -177,6 +177,33 @@ void main() {
       expect(h.answerPlayer.played, ['a1:0', 'a2:0']);
     });
 
+    test('a segment still downloading waits as well', () async {
+      final h = await makeQaHarness();
+      h.qaApi.answers = [poll(status: AnswerStatus.done, segments: 1)];
+      h.qaApi.downloadGate = Completer<void>();
+      await h.ask();
+      h.interruptions.loseHeadphones();
+      await h.settle();
+      h.qaApi.downloadGate!.complete();
+      await h.settle();
+      expect(h.answerPlayer.played, isEmpty);
+
+      h.tour.resume();
+      await h.settle();
+      expect(h.answerPlayer.played, ['a1:0']);
+    });
+
+    test('during a call nothing further is said', () async {
+      final h = await answering();
+      h.interruptions.begin();
+      await h.finishSegment();
+      expect(h.answerPlayer.played, ['a1:0']);
+
+      h.interruptions.end();
+      await h.settle();
+      expect(h.answerPlayer.played, ['a1:0', 'a1:1']);
+    });
+
     test('while still listening the recording is left alone', () async {
       final h = await makeQaHarness();
       await h.qa.press();

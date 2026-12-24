@@ -8,7 +8,7 @@ import pytest
 from buddy_host.llm.budget import LlmBudgetExhaustedError
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.quota import QuotaGate
-from buddy_host.narration.preparer import PreparedNarration, ScriptsFailedError
+from buddy_host.narration.preparer import PreparedNarration, ScriptsFailedError, VoicesFailedError
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.models import Location
 from buddy_host.tour.journey import JourneyMemory
@@ -61,6 +61,7 @@ class FakePreparer:
         self.max_running = 0
         self.report_progressively = False
         self.writes = True  # False：做好的都來自快取，這次沒有請 Claude 寫
+        self.voices = True  # False：做好的音檔也都來自快取，這次沒有合成
         self.gate_after_first: asyncio.Event | None = None
 
     async def prepare(
@@ -71,6 +72,7 @@ class FakePreparer:
         traveler=None,
         on_ready=None,
         on_written=None,
+        on_voiced=None,
         recent_topics=(),
         told_before=None,
         **_,
@@ -90,11 +92,15 @@ class FakePreparer:
             if self.gate:
                 await self.gate.wait()
             result = self.results.pop(0) if self.results else []
+            if isinstance(result, VoicesFailedError) and self.writes and on_written:
+                on_written()  # 稿子寫好了才輪得到合成
             if isinstance(result, Exception):
                 raise result
 
             if result and self.writes and on_written:
                 on_written()
+            if result and self.voices and on_voiced:
+                on_voiced()
 
             def made(n):  # 和真的準備器一樣：每段都是做好當下的聲音
                 return narration(n, self.tmp_path, self.voice_key) if isinstance(n, str) else n
@@ -259,11 +265,13 @@ async def test_quota_or_budget_exhaustion_stops_preparing_and_says_why(tmp_path)
 
 
 async def test_one_failed_preparation_does_not_end_the_tour(tmp_path):
+    clock = {"now": 1000.0}
     preparer = FakePreparer(tmp_path, [RuntimeError("overpass down"), ["B"]])
-    session = TourSession(preparer, reprepare_distance_m=100)
+    session = TourSession(preparer, reprepare_distance_m=100, monotonic=lambda: clock["now"])
     session.start(fix())
     await session.wait_idle()
 
+    clock["now"] += 60
     session.report(fix(north_of(START, 200)))
     await session.wait_idle()
 
@@ -611,8 +619,9 @@ async def test_pressing_end_right_after_a_host_restart_still_closes_the_trip(tmp
     clock["now"] = 1_600.0
     recap = session.end()
 
-    # 這一趟的用量報告照樣有：之後再也沒有機會補寫
-    assert (recap.started_at, recap.ended_at, recap.narrations) == (1_000.0, 1_500.0, 1)
+    # 這一趟的用量報告照樣有（之後再也沒有機會補寫），算到按下結束為止：最後活動之後才完成的
+    # Claude 呼叫也是這一趟的
+    assert (recap.started_at, recap.ended_at, recap.narrations) == (1_000.0, 1_600.0, 1)
     assert session.end() is None  # 再按一次無害
     assert session.start(fix()).resumed is False
     assert journey.llm_calls == 0
@@ -998,19 +1007,19 @@ async def test_the_log_says_how_long_a_failed_preparation_took(tmp_path, caplog)
     session.start(fix())
     await session.wait_idle()
 
-    failed = next(r for r in caplog.records if r.getMessage().startswith("準備介紹失敗（花了"))
-    assert failed.levelname == "ERROR" and "網路斷了" in caplog.text
+    assert "準備介紹失敗：查景點（連續第 1 次，花了 0 秒），60 秒後重試" in messages(caplog)
+    assert "網路斷了" in caplog.text  # traceback 也在
 
 
 # 每段寫稿都失敗（登入過期、claude 壞掉、家裡網路不穩）：自己重試，連續多次才告訴使用者（#54）
 
 
 class ScriptOutage:
-    """Claude 連續失敗 `failures` 次之後恢復；`report_after` 讓時間前進再回報一次位置。"""
+    """連續失敗 `failures` 次之後恢復；`report_after` 讓時間前進再回報一次位置。"""
 
-    def __init__(self, tmp_path, failures: int, then=("A",)):
+    def __init__(self, tmp_path, failures: int, then=("A",), error=None):
         self.now = 0.0
-        results = [ScriptsFailedError("全部失敗")] * failures + [list(then)]
+        results = [error or ScriptsFailedError("全部失敗")] * failures + [list(then)]
         self.preparer = FakePreparer(tmp_path, results)
         self.session = TourSession(self.preparer, monotonic=lambda: self.now)
 
@@ -1201,3 +1210,78 @@ async def test_an_answered_question_does_not_cause_extra_preparations(tmp_path):
     await session.wait_idle()
 
     assert len(preparer.calls) == 1
+
+
+# 寫稿以外的失敗（合成丟例外、磁碟滿、查不到景點）：同一套退避與告知（#61）
+
+OTHER_FAILURES = [VoicesFailedError("合成全部失敗"), RuntimeError("overpass down")]
+
+
+@pytest.mark.parametrize("error", OTHER_FAILURES, ids=["voice", "lookup"])
+async def test_other_failures_back_off_too_even_while_walking(tmp_path, error):
+    outage = ScriptOutage(tmp_path, failures=100, error=error)
+    await outage.start()
+    attempts_at = [0.0]
+    for step in range(1, 361):  # 每到一個新地方 Claude 都寫得成稿，只是做不出聲音
+        before = outage.attempts
+        await outage.report_after(10, moved_m=step * 15)
+        if outage.attempts > before:
+            attempts_at.append(outage.now)
+
+    gaps = [later - earlier for earlier, later in zip(attempts_at, attempts_at[1:], strict=False)]
+    assert gaps == [60, 60, 120, 240, *[480] * 6]
+
+
+@pytest.mark.parametrize("error", OTHER_FAILURES, ids=["voice", "lookup"])
+async def test_other_failures_are_told_after_several_in_a_row_and_clear(tmp_path, error):
+    outage = ScriptOutage(tmp_path, failures=3, error=error)
+    await outage.start()
+    await outage.report_after(60)
+    assert outage.session.stopped_reason is None
+    await outage.report_after(60)
+    assert outage.session.stopped_reason == "llm_error"
+
+    await outage.poll_after(120)
+
+    assert outage.session.stopped_reason is None
+    assert [e.name for e in outage.session.narrations_after(0)] == ["A"]
+
+
+async def test_the_delay_starts_over_after_recovering(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=0)
+    broken = VoicesFailedError("合成全部失敗")
+    outage.preparer.results = [broken, broken, broken, ["A"], broken, ["B"]]
+    await outage.start()
+    for wait in (60, 60, 120):
+        await outage.report_after(wait)
+    await outage.report_after(10, moved_m=300)  # 恢復後照常走一段就準備，這次又失敗
+    assert outage.attempts == 5
+
+    await outage.poll_after(60)
+
+    assert outage.attempts == 6
+    assert outage.session.stopped_reason is None
+
+
+async def test_an_answered_question_says_nothing_about_a_broken_voice(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=100, error=VoicesFailedError("合成全部失敗"))
+    await outage.start()
+    await outage.report_after(60)
+    await outage.report_after(60)
+
+    outage.session.claude_answered()
+    await outage.poll_after(60)
+
+    assert outage.attempts == 3  # 還在等 120 秒
+    assert outage.session.stopped_reason == "llm_error"
+
+
+async def test_cached_audio_does_not_count_as_a_working_voice(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=3, error=VoicesFailedError("合成全部失敗"))
+    outage.preparer.voices = False
+    await outage.start()
+    for wait in (60, 60, 120):
+        await outage.report_after(wait)
+
+    assert [e.name for e in outage.session.narrations_after(0)] == ["A"]
+    assert outage.session.stopped_reason == "llm_error"

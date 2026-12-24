@@ -275,7 +275,7 @@ class TwoPlacesPreparer:
     async def prepare(self, location, **_):
         return [self._item("A"), self._item("B")]
 
-    async def revoice(self, narrations, *, on_ready=None):
+    async def revoice(self, narrations, *, on_ready=None, **_):
         self.revoiced.append([item.candidate_id for item in narrations])
         redone = [dataclasses.replace(item, voice=self.voice_key) for item in narrations]
         for item in redone:

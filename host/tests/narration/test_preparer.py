@@ -1,15 +1,20 @@
+import asyncio
 import json
 import shutil
+import wave
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from buddy_host.llm.models import LlmResult
-from buddy_host.narration.preparer import AreaPreparer, ScriptsFailedError
+from buddy_host.narration.preparer import AreaPreparer, ScriptsFailedError, VoicesFailedError
+from buddy_host.narration.traveler import TravelerContext
 from buddy_host.places.models import Candidate, Location
+from buddy_host.places.ranking import Ranked
 from buddy_host.places.wikipedia import WikiHit, WikiSummary
 from buddy_host.speech.pipeline import SpeechResult
+from buddy_host.tour.session import TourFix, TourSession
 
 HERE = Location(25.0553, 121.5098, heading_deg=0.0)
 
@@ -832,3 +837,265 @@ async def test_an_empty_script_does_not_count_as_written(tmp_path):
     await preparer.prepare(HERE, on_written=lambda: written.append(1))
 
     assert written == []
+
+
+# 合成或存檔失敗（#61）：只略過那一段，稿子不白寫
+
+
+class FlakySpeech(FakeSpeech):
+    """前 `failures` 次合成丟例外。"""
+
+    def __init__(self, failures: int):
+        super().__init__()
+        self.failures = failures
+
+    def run(self, text):
+        if self.failures:
+            self.failures -= 1
+            raise RuntimeError("GPU 掛了")
+        return super().run(text)
+
+
+async def test_a_failing_voice_does_not_cancel_the_other_claude_call(tmp_path):
+    slow_may_finish = asyncio.Event()
+
+    class SlowSecond(FakeLlm):
+        async def run(self, request, on_text=None):
+            if "「B」" in request.prompt:
+                await slow_may_finish.wait()  # A 的合成失敗時，B 的稿子還在寫
+            return await super().run(request, on_text)
+
+    class FailsThenLetsBFinish(FlakySpeech):
+        def run(self, text):
+            loop.call_soon_threadsafe(slow_may_finish.set)
+            return super().run(text)
+
+    loop = asyncio.get_running_loop()
+    preparer, parts = make(
+        tmp_path,
+        [osm("A", 100), osm("B", 150)],
+        llm=SlowSecond(),
+        speech=FailsThenLetsBFinish(failures=1),
+    )
+
+    prepared = await preparer.prepare(HERE)
+
+    assert [p.name for p in prepared] == ["B"]
+    assert len(parts["llm"].requests) == 2
+
+
+async def test_it_is_an_error_when_no_place_gets_a_voice(tmp_path):
+    voiced = []
+    speech = FlakySpeech(failures=2)
+    preparer, parts = make(tmp_path, [osm("A", 100), osm("B", 150)], speech=speech)
+
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, on_voiced=lambda: voiced.append(1))
+    assert voiced == []
+
+    prepared = await preparer.prepare(HERE, on_voiced=lambda: voiced.append(1))
+
+    assert [p.name for p in prepared] == ["A", "B"]
+    assert voiced == [1, 1]
+    assert len(parts["llm"].requests) == 2  # 重試只重新合成
+
+    await preparer.prepare(HERE, on_voiced=lambda: voiced.append(1))  # 音檔都在：沒有合成
+    assert voiced == [1, 1]
+
+
+async def test_a_script_that_could_not_be_saved_is_not_written_again(tmp_path, monkeypatch):
+    preparer, parts = make(tmp_path, [osm("A", 100)])
+    real_write = Path.write_text
+
+    def full_disk(self, data, **kwargs):
+        real_write(self, data[:10], **kwargs)  # 磁碟滿：留下寫到一半的檔案
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    for _ in range(3):
+        with pytest.raises(VoicesFailedError):
+            await preparer.prepare(HERE)
+    monkeypatch.setattr(Path, "write_text", real_write)
+
+    [made] = await preparer.prepare(HERE)
+
+    assert made.script == "你好，這是介紹稿。"
+    assert len(parts["llm"].requests) == 1
+
+
+async def test_audio_cut_short_by_a_full_disk_is_not_taken_for_a_finished_one(
+    tmp_path, monkeypatch
+):
+    preparer, parts = make(tmp_path, [osm("A", 100)])
+    real_write = wave.Wave_write.writeframes
+
+    def full_disk(self, data):
+        real_write(self, data[:100])
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(wave.Wave_write, "writeframes", full_disk)
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE)
+    monkeypatch.setattr(wave.Wave_write, "writeframes", real_write)
+
+    await preparer.prepare(HERE)
+
+    assert len(parts["speech"].texts) == 2  # 重新合成，不是拿寫到一半的音檔
+    assert len(parts["llm"].requests) == 1
+
+
+async def test_hearing_another_place_before_the_retry_does_not_rewrite_the_script(tmp_path):
+    """等重試的時候別段介紹播完了，「剛講過什麼」因此變了：稿子才剛寫好，照用。"""
+    preparer, parts = make(tmp_path, [osm("A", 100)], speech=FlakySpeech(failures=2))
+
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, recent_topics=("甲",))
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, recent_topics=("甲", "乙"))
+    [made] = await preparer.prepare(HERE, recent_topics=("甲", "乙", "丙"))
+    assert len(parts["llm"].requests) == 1
+
+    # 做好之後照一般的快取規則
+    assert await preparer.prepare(HERE, recent_topics=("甲", "乙", "丙")) == [made]
+    assert len(parts["llm"].requests) == 1
+    await preparer.prepare(HERE, recent_topics=("丁",))
+    assert len(parts["llm"].requests) == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"trip": 2.0, "recent_topics": ("乙", "甲")},  # 新的一趟：稿子可能說「剛剛的…」
+        {"traveler": TravelerContext(with_children=True)},
+        {"told_before": {"osm:node:A": ("上次講過",)}},
+    ],
+    ids=["new-trip", "traveler", "told"],
+)
+async def test_an_unvoiced_script_is_rewritten_when_it_no_longer_fits(tmp_path, change):
+    preparer, parts = make(tmp_path, [osm("A", 100)], speech=FlakySpeech(failures=1))
+    before = {"recent_topics": ("甲",), "traveler": TravelerContext(), "trip": 1.0}
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, **before)
+
+    await preparer.prepare(HERE, **{**before, **change})
+
+    assert len(parts["llm"].requests) == 2
+
+
+@pytest.mark.parametrize("broken", ["speech", "disk"])
+async def test_an_hour_of_broken_audio_while_standing_still_costs_no_extra_claude_calls(
+    tmp_path, monkeypatch, broken
+):
+    """接上真的旅程：每 5 秒輪詢一次、站著不動一小時。"""
+    speech = FlakySpeech(failures=10_000 if broken == "speech" else 0)
+    preparer, parts = make(tmp_path, [osm("A", 100), osm("B", 150)], speech=speech)
+    if broken == "disk":
+
+        def full_disk(self, *_, **__):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(Path, "write_text", full_disk)
+    now = 0.0
+    session = TourSession(preparer, monotonic=lambda: now)
+    session.start(TourFix(HERE, TravelerContext()))
+    await session.wait_idle()
+
+    for _ in range(720):
+        now += 5
+        session.prepare_if_needed()
+        await session.wait_idle()
+
+    assert session.stopped_reason == "llm_error"
+    assert len(parts["llm"].requests) == 2
+
+
+async def test_an_unreadable_cached_audio_file_is_made_again(tmp_path):
+    # 主機在寫檔途中被關掉留下的：不能每次都讓整批失敗、連帶取消別段的 Claude 呼叫
+    preparer, parts = make(tmp_path, [osm("A", 100)])
+    [first] = await preparer.prepare(HERE)
+    first.wav_path.write_bytes(b"")
+
+    [again] = await preparer.prepare(HERE)
+
+    assert again.audio_seconds == first.audio_seconds
+    assert len(parts["llm"].requests) == 1
+
+
+async def test_it_hands_over_the_places_that_got_no_voice(tmp_path):
+    unvoiced = []
+    speech = FlakySpeech(failures=1)
+    preparer, parts = make(tmp_path, [osm("A", 100), osm("B", 150)], speech=speech)
+
+    prepared = await preparer.prepare(HERE, on_unvoiced=unvoiced.append)
+    speech.failures = 1
+    assert await preparer.revoice(list(unvoiced), on_unvoiced=unvoiced.append) == []
+    [made] = await preparer.revoice(unvoiced[1:])
+
+    assert [p.name for p in prepared] == ["B"]
+    assert [p.name for p in unvoiced] == ["A", "A"]
+    assert (made.name, made.script, made.audio_seconds) == ("A", "你好，這是介紹稿。", 3.0)
+    assert made.wav_path.exists()
+    assert len(parts["llm"].requests) == 2
+
+
+async def test_making_up_for_a_place_costs_no_claude_calls(tmp_path):
+    """接上真的旅程：附近還有別的景點，A 發布後空出的名額不能拿去準備 C。"""
+    speech = FlakySpeech(failures=1)
+    preparer, parts = make(tmp_path, [osm("A", 100), osm("B", 150), osm("C", 200)], speech=speech)
+    now = 0.0
+    session = TourSession(preparer, monotonic=lambda: now)
+    session.start(TourFix(HERE, TravelerContext()))
+    await session.wait_idle()
+    assert len(session.narrations_after(0)) == 1
+
+    now = 60.0
+    session.prepare_if_needed()
+    await session.wait_idle()
+
+    assert sorted(e.name for e in session.narrations_after(0)) == ["A", "B"]
+    assert len(parts["llm"].requests) == 2
+
+
+@pytest.mark.parametrize("content", [b"", b"RIFF"], ids=["empty", "broken"])
+async def test_revoicing_makes_an_unreadable_audio_file_again(tmp_path, content):
+    preparer, _ = make(tmp_path, [osm("A", 100)])
+    [made] = await preparer.prepare(HERE)
+    made.wav_path.write_bytes(content)
+
+    [again] = await preparer.revoice([made])
+
+    assert again.audio_seconds == made.audio_seconds
+    assert again.wav_path.stat().st_size > 1000
+
+
+async def test_the_script_file_is_replaced_in_one_step(tmp_path, monkeypatch):
+    preparer, _ = make(tmp_path, [osm("A", 100)])
+    [made] = await preparer.prepare(HERE)
+    before = made.meta_path.read_bytes()
+    real_write = Path.write_text
+
+    def killed(self, data, **kwargs):
+        real_write(self, data[:10], **kwargs)
+        raise KeyboardInterrupt  # 主機在寫檔途中被關掉
+
+    monkeypatch.setattr(Path, "write_text", killed)
+    with pytest.raises(KeyboardInterrupt):
+        preparer._save_script(
+            Ranked(osm("A", 100), score=1.0, distance_m=100.0, bearing_deg=0.0),
+            "新的稿子",
+            "新的指紋",
+            [],
+        )
+
+    assert made.meta_path.read_bytes() == before
+
+
+async def test_audio_of_a_lost_script_is_not_mixed_with_a_new_one(tmp_path):
+    preparer, _ = make(tmp_path, [osm("A", 100)], voice_key="F2@1.2")
+    [made] = await preparer.prepare(HERE)
+    made.meta_path.unlink()  # 磁碟滿時音檔存成了、稿子沒存成
+
+    preparer.voice_key = "M1@1.2"
+    await preparer.prepare(HERE)
+
+    assert not made.wav_path.exists()  # 切回 F2 時不會播出舊稿的聲音

@@ -64,6 +64,7 @@ def configure_logging(home: Path, *, max_bytes: int = MAX_BYTES, backups: int = 
     root = logging.getLogger()
     for handler in handlers:
         handler.setFormatter(_Formatter())
+        handler.handleError = _write_failed
         root.addHandler(handler)
     # 第三方套件只留警告以上（httpx 的 INFO 會把每個查詢的座標寫出來）
     root.setLevel(logging.WARNING)
@@ -73,6 +74,19 @@ def configure_logging(home: Path, *, max_bytes: int = MAX_BYTES, backups: int = 
     sys.excepthook = _log_crash
     if unwritable:
         logging.getLogger("buddy_host").warning("日誌檔開不了，改寫到 stderr：%s", unwritable)
+
+
+def _write_failed(record: logging.LogRecord) -> None:
+    """寫不進日誌（磁碟滿…）時改寫 stderr。logging 預設會把沒遮蔽的原始訊息整段印出來。"""
+    reason = type(sys.exception()).__name__
+    try:
+        text = _Formatter().format(record)
+    except Exception:  # 訊息本身就組不起來（參數不對）：只說是哪一行
+        text = f"{record.name}:{record.lineno}"
+    try:
+        print(f"日誌寫入失敗（{reason}）：{text}", file=sys.stderr)
+    except (OSError, ValueError):
+        pass  # stderr 也寫不了：日誌不能拖垮主機
 
 
 def _log_crash(kind, error, traceback) -> None:

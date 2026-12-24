@@ -1,11 +1,13 @@
 """主機日誌：每行有時間與等級、不含 token 與主機位址、不會無限長大。"""
 
 import asyncio
+import io
 import logging
 import re
 import sys
 import time
 import warnings
+from logging.handlers import RotatingFileHandler
 
 import httpx2
 import pytest
@@ -178,3 +180,25 @@ def test_the_console_only_repeats_the_log_in_a_terminal(tmp_path, monkeypatch, c
     logging.getLogger("buddy_host").info("哈囉")
 
     assert ("哈囉" in capsys.readouterr().err) is interactive
+
+
+@pytest.mark.parametrize("args", [(TOKEN, "100.101.102.103"), (TOKEN,)], ids=["ok", "bad-args"])
+def test_a_failed_write_does_not_leak_the_raw_message_to_stderr(tmp_path, capsys, args):
+    class FullDisk(io.StringIO):
+        def write(self, _):
+            raise OSError(28, "No space left on device")
+
+    configure_logging(tmp_path)
+    hide_from_logs(TOKEN)
+    root = logging.getLogger()
+    [handler] = [h for h in root.handlers if isinstance(h, RotatingFileHandler)]
+    root.handlers = [handler]  # 拿掉 pytest 自己的，它遇到參數不對會直接拋出
+    handler.stream.close()
+    handler.stream = FullDisk()
+
+    logging.getLogger("buddy_host").info("token 是 %s，位址 %s", *args)
+
+    err = capsys.readouterr().err
+    assert "日誌寫入失敗" in err
+    assert TOKEN not in err and "100.101" not in err
+    assert len(err.splitlines()) == 1  # 每筆一行：不要每次都印一大段 traceback

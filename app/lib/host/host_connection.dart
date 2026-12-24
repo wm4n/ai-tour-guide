@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../diagnostics/app_log.dart';
 import 'host_client.dart';
 import 'host_settings.dart';
 
@@ -15,12 +16,14 @@ final sharedPreferencesProvider = Provider<SharedPreferences>(
 
 /// repo 外的 `--dart-define-from-file` 可提供第一次啟動的預設值，之後以 App 內設定為準。
 final settingsStoreProvider = Provider<SettingsStore>(
-  (ref) => SettingsStore(
-    ref.watch(sharedPreferencesProvider),
-    defaults: const HostSettings(
-      url: String.fromEnvironment('HOST_URL'),
-      token: String.fromEnvironment('HOST_TOKEN'),
-    ),
+  (ref) => createSettingsStore(ref.watch(sharedPreferencesProvider)),
+);
+
+SettingsStore createSettingsStore(SharedPreferences prefs) => SettingsStore(
+  prefs,
+  defaults: const HostSettings(
+    url: String.fromEnvironment('HOST_URL'),
+    token: String.fromEnvironment('HOST_TOKEN'),
   ),
 );
 
@@ -80,6 +83,9 @@ class ConnectionNotifier extends Notifier<ConnectionStatus> {
     final result = await ref.read(hostClientProvider).check(settings);
     // 較新的檢查已經送出，或 provider 已被銷毀時，丟棄這次結果。
     if (!ref.mounted || generation != _generation) return;
+    if (result != state) {
+      ref.read(appLogProvider).add('connection', {'status': result.name});
+    }
     state = result;
   }
 }

@@ -46,7 +46,7 @@ class GeolocatorLocationSource implements LocationSource {
       final position = await Geolocator.getCurrentPosition(
         locationSettings: _settings,
       );
-      return RawFix(position.latitude, position.longitude);
+      return _rawFix(position);
     } on Exception catch (error) {
       debugPrint('取得目前位置失敗：$error');
       return null;
@@ -54,7 +54,12 @@ class GeolocatorLocationSource implements LocationSource {
   }
 
   @override
-  Stream<RawFix> positions() => Geolocator.getPositionStream(
-    locationSettings: _settings,
-  ).map((p) => RawFix(p.latitude, p.longitude));
+  Stream<RawFix> positions() =>
+      Geolocator.getPositionStream(locationSettings: _settings).map(_rawFix);
+
+  static RawFix _rawFix(Position position) => RawFix(
+    position.latitude,
+    position.longitude,
+    accuracy: position.accuracy,
+  );
 }

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../diagnostics/app_log.dart';
 import '../host/host_client.dart';
 import '../host/host_connection.dart';
 import '../qa/qa_controller.dart';
@@ -50,6 +51,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    ref.read(appLogProvider).add('lifecycle', {'state': state.name});
     // 使用者可能剛到「設定」把定位改成「永遠」：回到前景時重讀，畫面的提醒才跟得上
     if (state == AppLifecycleState.resumed) {
       unawaited(ref.read(tourProvider.notifier).refreshLocationAccess());

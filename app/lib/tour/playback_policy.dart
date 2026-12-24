@@ -93,6 +93,19 @@ class PlaybackPolicy {
   final double staleDistanceM;
   final Duration maxAge;
 
+  /// 這段該丟掉的原因；null＝還不用丟。
+  String? staleReason(
+    QueuedNarration item, {
+    required DateTime now,
+    required PositionFix position,
+  }) {
+    if (now.difference(item.receivedAt) > maxAge) return 'too_old';
+    return _distance(position, item) > staleDistanceM ? 'too_far' : null;
+  }
+
+  static double _distance(PositionFix position, QueuedNarration item) =>
+      haversineM(position.lat, position.lon, item.info.lat, item.info.lon);
+
   PlaybackDecision decide({
     required DateTime now,
     required PositionFix? position,
@@ -103,16 +116,11 @@ class PlaybackPolicy {
   }) {
     if (position == null) return const PlaybackDecision();
 
-    double distanceTo(QueuedNarration item) =>
-        haversineM(position.lat, position.lon, item.info.lat, item.info.lon);
-
     final drop = <QueuedNarration>[];
     final fresh = <QueuedNarration>[];
     for (final item in queue) {
-      final stale =
-          now.difference(item.receivedAt) > maxAge ||
-          distanceTo(item) > staleDistanceM;
-      (stale ? drop : fresh).add(item);
+      final stale = staleReason(item, now: now, position: position);
+      (stale != null ? drop : fresh).add(item);
     }
 
     final gapElapsed =
@@ -122,7 +130,7 @@ class PlaybackPolicy {
     QueuedNarration? best;
     var bestDistance = double.infinity;
     for (final item in fresh) {
-      final distance = distanceTo(item);
+      final distance = _distance(position, item);
       if (distance <= triggerRadiusM && distance < bestDistance) {
         best = item;
         bestDistance = distance;

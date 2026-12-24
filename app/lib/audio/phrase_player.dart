@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
 
+import '../diagnostics/app_log.dart';
 import 'audio_focus.dart';
 import 'fixed_phrase.dart';
 
@@ -25,11 +26,13 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
     String? Function(FixedPhrase phrase)? localFile,
     Future<void> Function()? releaseFocus,
     this.grace = const Duration(seconds: 2),
+    this.log = const NoAppLog(),
   }) : _localFile = localFile,
        _releaseFocus = releaseFocus ?? releaseAudioFocus;
 
   /// 念完該到的時間之後再等多久；還沒念完就當作被系統掐斷。
   final Duration grace;
+  final AppLog log;
 
   /// 念的當下才問：換了聲音，下一句就念新聲音的。
   final String? Function(FixedPhrase phrase)? _localFile;
@@ -49,6 +52,7 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
             ? await _player.setFilePath(local)
             : await _player.setAsset(phrase.assetPath);
         if (stops != _stops) return; // 載入的時候被 stop() 取消了
+        log.add('phrase_start', {'number': phrase.number});
         try {
           // audio session 在途中被停用（語音辨識收尾、來電）時，原生端不會回報念完；
           // 一直等下去，排在後面的短句和答案就全部出不來
@@ -60,6 +64,7 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
           // just_audio 念完仍算「播放中」：不停下的話，下一句的 play() 會立刻返回，
           // 緊接著放掉 audio focus，iOS 就把那句掐斷
           await _player.stop();
+          log.add('phrase_end', {'number': phrase.number});
         }
         if (releaseFocus) await _releaseFocus();
       } catch (error) {

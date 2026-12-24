@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:buddy_tour/audio/fixed_phrase.dart';
 import 'package:buddy_tour/audio/phrase_player.dart';
 import 'package:buddy_tour/audio/remote_controls.dart';
+import 'package:buddy_tour/diagnostics/app_log.dart';
 import 'package:buddy_tour/host/host_connection.dart';
 import 'package:buddy_tour/tour/location_permission.dart';
 import 'package:buddy_tour/tour/location_source.dart';
@@ -34,6 +35,7 @@ class Harness {
   final player = FakePlayer();
   final remote = FakeRemote();
   final phrases = FakePhrases();
+  final log = FakeAppLog();
   var now = DateTime(2026, 10, 20, 15, 0);
   late ProviderContainer container;
 
@@ -74,6 +76,7 @@ Future<Harness> makeHarness({
       narrationPlayerProvider.overrideWithValue(h.player),
       remoteControlsProvider.overrideWithValue(h.remote),
       phrasePlayerProvider.overrideWithValue(h.phrases),
+      appLogProvider.overrideWithValue(h.log),
       clockProvider.overrideWithValue(() => h.now),
       playbackPolicyProvider.overrideWithValue(policy),
       tourTickIntervalProvider.overrideWithValue(const Duration(hours: 1)),
@@ -87,6 +90,129 @@ Future<Harness> makeHarness({
 }
 
 void main() {
+  group('diagnostics log', () {
+    test('records every fix with its accuracy', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(const RawFix(placeLat, placeLon, accuracy: 12.5));
+
+      expect(h.log.of('location').last, {
+        'lat': placeLat,
+        'lon': placeLon,
+        'accuracy_m': 12.5,
+      });
+    });
+
+    test('records polls, downloads and when a narration played', () async {
+      final api = FakeTourApi()..queue([info('A')]);
+      final h = await makeHarness(api: api);
+      h.location.first = nearFix();
+      await h.tour.start();
+      await h.tick();
+
+      expect(h.log.of('poll').single, containsPair('ok', true));
+      expect(h.log.of('poll').single, containsPair('new', 1));
+      expect(h.log.of('download').single, containsPair('id', 'A'));
+      expect(h.log.of('download').single, containsPair('ok', true));
+      expect(h.log.of('play_start').single, containsPair('id', 'A'));
+      expect(h.log.of('play_end'), isEmpty);
+
+      h.player.finish();
+      await h.settle();
+      expect(h.log.of('play_end').single, containsPair('completed', true));
+    });
+
+    test(
+      'records why the host could not be reached and the recovery',
+      () async {
+        final api = FakeTourApi()..pollError = TourApiException('no route');
+        final h = await makeHarness(api: api);
+        await h.tour.start();
+        await h.tick();
+        api.pollError = null;
+        await h.tick(after: const Duration(minutes: 1));
+
+        expect(h.log.of('poll').first, containsPair('ok', false));
+        expect(h.log.of('poll').first['error'], contains('no route'));
+        expect(h.log.of('host_link').map((e) => e['reachable']), [false, true]);
+      },
+    );
+
+    test('records a download that failed', () async {
+      final api = FakeTourApi()
+        ..queue([info('A')])
+        ..downloadError = TourApiException('gone', statusCode: 404);
+      final h = await makeHarness(api: api);
+      await h.tour.start();
+      await h.tick();
+      await h.tick();
+
+      expect(h.log.of('download').single, containsPair('status', 404));
+      expect(h.log.of('narration_dropped').single, {
+        'id': 'A',
+        'reason': 'gone',
+      });
+    });
+
+    test('says why a narration was dropped: too far, too old', () async {
+      final api = FakeTourApi()..queue([info('far', lat: placeLat + 0.1)]);
+      final h = await makeHarness(api: api);
+      await h.tour.start();
+      await h.tick();
+      expect(h.log.of('narration_dropped').single, {
+        'id': 'far',
+        'reason': 'too_far',
+      });
+
+      api.queue([info('old', seq: 2)]);
+      await h.tick();
+      await h.tick(after: const Duration(minutes: 31));
+      expect(h.log.of('narration_dropped').last, {
+        'id': 'old',
+        'reason': 'too_old',
+      });
+    });
+
+    test('says when a narration was dropped for another voice', () async {
+      final api = FakeTourApi()
+        ..queue([
+          const NarrationInfo(
+            seq: 1,
+            id: 'A',
+            name: '景點A',
+            lat: placeLat,
+            lon: placeLon,
+            audioSeconds: 30,
+            voice: 'F2@1.2',
+          ),
+        ], voice: 'F2@1.2');
+      final h = await makeHarness(api: api);
+      await h.tour.start();
+      await h.tick();
+      h.tour.useVoice('M1@1.2');
+
+      expect(h.log.of('narration_dropped').single, {
+        'id': 'A',
+        'reason': 'voice_changed',
+      });
+    });
+
+    test('records pausing, resuming and the tour itself', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.tour.pause();
+      h.tour.resume();
+      await h.tour.end();
+
+      expect(
+        h.log.entries
+            .map((e) => e.$1)
+            .where((e) => e.startsWith('tour_') || e == 'location'),
+        ['location', 'tour_start', 'tour_pause', 'tour_resume', 'tour_end'],
+      );
+    });
+  });
+
   group('location access', () {
     test('the tour remembers how much access it got', () async {
       final h = await makeHarness();

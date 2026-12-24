@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../diagnostics/log_section.dart';
 import '../host/host_connection.dart';
 import '../host/host_settings.dart';
 import '../qa/qa_controller.dart';
@@ -99,6 +100,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ],
               ),
             ),
+            const Divider(height: 32),
+            const LogSection(),
           ],
         ),
       ),

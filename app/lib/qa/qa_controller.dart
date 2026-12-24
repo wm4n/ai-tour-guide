@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../audio/fixed_phrase.dart';
 import '../audio/narration_player.dart';
 import '../audio/phrase_player.dart';
+import '../diagnostics/app_log.dart';
 import '../host/host_connection.dart';
 import '../tour/playback_policy.dart';
 import '../tour/tour_api.dart';
@@ -116,6 +117,7 @@ bool isMoreRequest(String text) {
 class QaController extends Notifier<QaState> {
   static const _maxPollFailures = 3;
 
+  late AppLog _log;
   int _generation = 0; // 每次按下、取消加一，讓遲到的非同步結果自己作廢
   RecognitionSession? _session;
   bool _releaseRequested = false; // 麥克風還沒開好就放開了
@@ -128,6 +130,7 @@ class QaController extends Notifier<QaState> {
 
   @override
   QaState build() {
+    _log = ref.watch(appLogProvider);
     ref.onDispose(() {
       _generation++;
       _disposed = true;
@@ -155,6 +158,7 @@ class QaController extends Notifier<QaState> {
     final generation = ++_generation;
     _releaseRequested = false;
     state = QaState(phase: QaPhase.listening, mode: state.mode);
+    _log.add('question', {'kind': 'voice'});
     _hold();
     final started = _start(generation, _starting);
     _starting = started.then<void>((_) {}, onError: (Object _) {});
@@ -206,6 +210,7 @@ class QaController extends Notifier<QaState> {
 
   /// 放棄這次發問（旅程結束、離開畫面）：丟掉錄音、停止播放、不再輪詢。
   Future<void> cancel() async {
+    _log.add('question_cancelled');
     _generation++;
     final session = _session;
     _session = null;
@@ -279,6 +284,7 @@ class QaController extends Notifier<QaState> {
     }
     final generation = ++_generation;
     state = QaState(phase: QaPhase.photographing, mode: state.mode);
+    _log.add('question', {'kind': 'photo'});
     _hold(); // 相機一開，正在播的介紹就先停下（也不要讓新的介紹蓋過拍照）
     _inBackground(generation, () => _photoFlow(generation));
   }
@@ -441,10 +447,12 @@ class QaController extends Notifier<QaState> {
     _enqueue(generation, () async {
       final bytes = await download;
       if (bytes == null || generation != _generation) return;
-      await ref
+      _log.add('answer_play_start', {'index': index, 'bytes': bytes.length});
+      final completed = await ref
           .read(answerPlayerProvider)
           // 各段之間不釋放：其他 App 的音量先壓著，整個答案播完才恢復
           .play(bytes, title: '回答', releaseFocus: false);
+      _log.add('answer_play_end', {'index': index, 'completed': completed});
     });
   }
 
@@ -520,6 +528,10 @@ class QaController extends Notifier<QaState> {
     if (generation != _generation) return;
     await _audio;
     if (generation != _generation) return;
+    _log.add('question_end', {
+      'error': ?error,
+      if (quotaExhausted) 'quota': true,
+    });
     unawaited(ref.read(answerPlayerProvider).release());
     _unhold();
     _session = null;

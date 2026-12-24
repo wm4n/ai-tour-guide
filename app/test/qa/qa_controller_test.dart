@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:buddy_tour/audio/fixed_phrase.dart';
 import 'package:buddy_tour/audio/phrase_player.dart';
+import 'package:buddy_tour/diagnostics/app_log.dart';
 import 'package:buddy_tour/host/host_connection.dart';
 import 'package:buddy_tour/qa/qa_api.dart';
 import 'package:buddy_tour/qa/photo_source.dart';
@@ -31,6 +32,7 @@ class QaHarness {
   final answerPlayer = FakePlayer();
   final remote = FakeRemote();
   final phrases = FakePhrases();
+  final log = FakeAppLog();
   var now = DateTime(2026, 10, 20, 15, 0);
   late ProviderContainer container;
 
@@ -76,6 +78,7 @@ Future<QaHarness> makeQaHarness({
       narrationPlayerProvider.overrideWithValue(h.narrationPlayer),
       remoteControlsProvider.overrideWithValue(h.remote),
       phrasePlayerProvider.overrideWithValue(h.phrases),
+      appLogProvider.overrideWithValue(h.log),
       clockProvider.overrideWithValue(() => h.now),
       tourTickIntervalProvider.overrideWithValue(const Duration(hours: 1)),
       qaApiProvider.overrideWithValue(h.qaApi),
@@ -109,6 +112,36 @@ NarrationInfo info(String id, {int seq = 1}) => NarrationInfo(
 );
 
 void main() {
+  group('diagnostics log', () {
+    test('records an answer from the question to the last segment', () async {
+      final h = await makeQaHarness();
+      h.qaApi.answers = [poll(status: AnswerStatus.done, segments: 1)];
+      await h.ask();
+      await h.finishSegment();
+
+      expect(h.log.of('question').single, containsPair('kind', 'voice'));
+      expect(h.log.of('answer_play_start').single, containsPair('index', 0));
+      expect(
+        h.log.of('answer_play_end').single,
+        containsPair('completed', true),
+      );
+      expect(h.log.of('question_end').single, isNot(contains('error')));
+      // 問了什麼不進紀錄
+      expect('${h.log.entries}', isNot(contains(h.recognizer.heard)));
+    });
+
+    test('records why a question got no answer', () async {
+      final h = await makeQaHarness();
+      h.qaApi.askError = TourApiException('no route');
+      await h.ask();
+
+      expect(
+        h.log.of('question_end').single,
+        containsPair('error', '問題送不出去：連不上主機'),
+      );
+    });
+  });
+
   group('pressing and releasing', () {
     test('listening starts on press', () async {
       final h = await makeQaHarness();

@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
+import '../tour/fakes.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const audioSession = MethodChannel('com.ryanheise.audio_session');
@@ -22,6 +24,24 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(audioSession, null);
+  });
+
+  test('records when a phrase starts and ends', () async {
+    final log = FakeAppLog();
+    final player = JustAudioPhrasePlayer(
+      localFile: (phrase) => '/phrases/${phrase.number}.wav',
+      releaseFocus: () async {},
+      log: log,
+    );
+    final done = player.play(FixedPhrase.startTour);
+    await _settle();
+    expect(log.of('phrase_start').single, {
+      'number': FixedPhrase.startTour.number,
+    });
+    expect(log.of('phrase_end'), isEmpty);
+    platform.current!.finish();
+    await done;
+    expect(log.of('phrase_end'), hasLength(1));
   });
 
   test('every phrase keeps the audio focus until it has been heard', () async {

@@ -555,3 +555,13 @@ M3 上的驗證（2026-12-12；暫存家目錄、label `com.wm4n.buddy-host.test
 - `testflight.sh --check` 在 M3：team 未完成（本分支 pbxproj 仍是 `83H7BFDF44`，Xcode 只認得 `NFJKB548U7`），phrases 已完成。
 - host 794 項、ruff 乾淨；兩支 `--check` 假指令測試通過（反向驗證：讓 `check_power` 呼叫 sudo，測試會紅）；`shellcheck scripts/*.sh scripts/tests/*.sh` 無輸出。
 - 還沒驗、要在 M6 上做：真實模式（`--live`）在 launchd 底下呼叫 Claude、開機自動登入後自動上線、斷電恢復、iPhone 走 4G＋Tailscale。
+
+## #50 App 診斷紀錄（2026-12-25，分支 `feat/app-log`）
+
+- `app/lib/diagnostics/app_log.dart`：JSONL 寫在手機快取目錄的 `log/`（不進 iCloud／電腦備份），一個檔 2 MB、只留前一個，最多 4 MB。寫入排隊、不用等，任何失敗都吞掉；開不了檔就換成什麼都不記的版本，App 照常啟動。
+- 記的事件：`location`（含精度）、`poll`、`download`、`narration_ready`、`narration_dropped`（`too_far`／`too_old`／`gone`／`voice_changed`）、`play_start`／`play_end`、`phrase_*`、`question*`、`answer_play_*`、`host_link`、`connection`、`lifecycle`、`tour_*`、`flutter_error`、`uncaught_error`，以及所有 `debugPrint`（`debug`）。不記問題的內容。
+- 遮蔽在寫入時做：目前設定的 token、位址、主機名稱照字面換掉，再用樣式清掉網址、IPv4／IPv6、`*.ts.net`；請求路徑留著。
+- 設定頁最下面可分享、清除（清除會先問）。新增 `share_plus`（plus_plugins）開系統分享選單。
+- 丟棄原因由 `PlaybackPolicy.staleReason` 給，判斷和 `decide` 用同一份規則。
+
+驗證：App 401 項、analyze 乾淨；iOS 模擬器建得起來、啟動後紀錄檔有寫入。分享選單與鎖屏期間的紀錄待實機（`docs/device-verification.md` 第 6 節）。

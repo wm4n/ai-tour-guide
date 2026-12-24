@@ -130,6 +130,8 @@ def create_app(
     quota = QuotaGate()  # 旅程準備與問答共用：任一邊撞到額度，兩邊一起停
     session = TourSession(preparer, journey=journey, quota=quota) if preparer is not None else None
     answerer = answerer_factory(quota, journey) if answerer_factory is not None else None
+    if session is not None and answerer is not None:
+        answerer.on_claude_answered = session.claude_answered
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -262,6 +264,7 @@ def create_app(
     @app.get("/v1/tour/narrations", dependencies=[authed])
     async def tour_narrations(after: int = 0) -> dict:
         current = tour()
+        current.prepare_if_needed()  # 只排進背景，不等：手機沒動就不回報位置，到期的重試靠輪詢觸發
         return {
             "active": current.active,
             "preparing": current.preparing,

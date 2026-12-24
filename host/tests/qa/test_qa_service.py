@@ -824,3 +824,17 @@ async def test_the_log_says_how_each_question_ended_without_the_question_itself(
     assert any(m.startswith(f"回答結束 {first}：failed（quota），花了 ") for m in story)
     assert any(m.startswith(f"回答結束 {second}：failed（quota），花了 ") for m in story)
     assert "廁所" not in caplog.text
+
+
+async def test_it_tells_when_claude_answered_even_if_the_speech_failed(persona):
+    answered = []
+    service, _ = make(
+        persona, FakeLlm([LlmError("登入過期"), "好的。"]), speech=FakeSpeech(seconds=0)
+    )
+    service.on_claude_answered = lambda: answered.append(1)
+
+    assert (await ask_and_wait(service)).reason == "error"
+    assert answered == []
+
+    assert (await ask_and_wait(service)).reason == "no_audio"
+    assert answered == [1]

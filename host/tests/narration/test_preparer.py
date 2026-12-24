@@ -810,3 +810,25 @@ async def test_audio_made_from_an_old_script_is_not_reused_after_the_script_is_r
     assert back.script == "全新的稿子。"
     assert parts["speech"].texts == ["全新的稿子。"]  # F2 的舊音檔作廢，用新稿重合成
     assert len(parts["llm"].requests) == 2  # 切回 F2 沒有再寫稿
+
+
+async def test_it_reports_when_claude_wrote_a_script_but_not_for_cached_ones(tmp_path):
+    written = []
+    preparer, _ = make(tmp_path, [osm("甲", 100)])
+
+    await preparer.prepare(HERE, on_written=lambda: written.append(1))
+    assert written == [1]
+
+    await preparer.prepare(HERE, on_written=lambda: written.append(1))  # 稿子與音檔都在
+    preparer.voice_key = "M1@1"
+    await preparer.prepare(HERE, on_written=lambda: written.append(1))  # 舊稿重新合成
+    assert written == [1]
+
+
+async def test_an_empty_script_does_not_count_as_written(tmp_path):
+    written = []
+    preparer, _ = make(tmp_path, [osm("甲", 100)], llm=FakeLlm(text="  "))
+
+    await preparer.prepare(HERE, on_written=lambda: written.append(1))
+
+    assert written == []

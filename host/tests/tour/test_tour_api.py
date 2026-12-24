@@ -1,3 +1,4 @@
+import asyncio
 import json
 import threading
 import time
@@ -177,19 +178,44 @@ def test_a_long_script_outage_matches_the_contract_the_app_is_tested_against(
         raise ScriptsFailedError("全部失敗")
 
     preparer.prepare = broken
-    # 不等真的 60 秒：每次回報都重試
-    monkeypatch.setattr(app_module, "TourSession", partial(TourSession, retry_after_failure_s=0))
+    # 不等真的 60 秒。只輪詢、不再回報位置：站著不動也會重試
+    quick = partial(TourSession, retry_after_failure_s=0.01)
+    monkeypatch.setattr(app_module, "TourSession", quick)
     with TestClient(create_app(HostConfig(home=tmp_path), preparer=preparer)) as client:
         client.post("/v1/tour/start", json=BODY)
         for _ in range(100):
             body = client.get("/v1/tour/narrations").json()
             if body["stopped_reason"] and not body["preparing"]:
                 break
-            client.post("/v1/tour/location", json=BODY)
             time.sleep(0.02)
 
     contract = Path(__file__).parents[3] / "contract" / "tour-llm-error.json"
     assert body == json.loads(contract.read_text(encoding="utf-8"))
+
+
+def test_polling_starts_a_due_retry_without_waiting_for_it(tmp_path, preparer, monkeypatch):
+    calls = []
+
+    async def fails_then_hangs(*_, **__):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ScriptsFailedError("全部失敗")
+        await asyncio.Event().wait()  # 永遠做不完：輪詢若等它，這個測試就會卡住
+
+    preparer.prepare = fails_then_hangs
+    quick = partial(TourSession, retry_after_failure_s=0.01)
+    monkeypatch.setattr(app_module, "TourSession", quick)
+    with TestClient(create_app(HostConfig(home=tmp_path), preparer=preparer)) as client:
+        client.post("/v1/tour/start", json=BODY)
+        for _ in range(100):
+            body = client.get("/v1/tour/narrations").json()
+            if len(calls) == 2:
+                break
+            time.sleep(0.02)
+
+        assert len(calls) == 2
+        assert body["preparing"] is True
+        client.post("/v1/tour/end")
 
 
 def test_audio_is_served_for_a_published_narration(client):

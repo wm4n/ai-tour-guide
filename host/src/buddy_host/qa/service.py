@@ -14,6 +14,7 @@ import shutil
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -113,6 +114,8 @@ class QaService:
         self._nearby_limit = nearby_limit
         self._nearby_timeout_s = nearby_timeout_s
         self._keep = keep
+        # Claude 答出來時呼叫（語音做不做得出來不管）：旅程藉此知道 Claude 是好的，不必等下次重試
+        self.on_claude_answered: Callable[[], None] | None = None
         self._answers: OrderedDict[str, Answer] = OrderedDict()
         self._tasks: set[asyncio.Task] = set()
         self._task_of: dict[str, asyncio.Task] = {}  # 還在進行的答案 → 它的任務，取消用
@@ -260,6 +263,8 @@ class QaService:
         except Exception:
             logger.exception("回答問題失敗")
             return "error"
+        if self.on_claude_answered is not None:
+            self.on_claude_answered()
         segments.put_nowait(None)
         try:
             await speaker

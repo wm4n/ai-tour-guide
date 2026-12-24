@@ -390,19 +390,25 @@ void main() {
       int length,
       Future<void> Function(Socket socket) body, {
       Duration idle = const Duration(milliseconds: 400),
+      String status = '200 OK',
+      void Function()? onHungUp,
     }) async {
       connections = 0;
       server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((socket) {
         connections++;
         socket.done.ignore();
-        socket.listen((_) async {
-          socket.write(
-            'HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\n'
-            'content-length: $length\r\n\r\n',
-          );
-          await body(socket);
-        }, onError: (_) {});
+        socket.listen(
+          (_) async {
+            socket.write(
+              'HTTP/1.1 $status\r\ncontent-type: audio/wav\r\n'
+              'content-length: $length\r\n\r\n',
+            );
+            await body(socket);
+          },
+          onError: (_) {},
+          onDone: onHungUp,
+        );
       });
       final client = http.Client();
       addTearDown(() async {
@@ -446,6 +452,27 @@ void main() {
         throwsA(isA<TourApiException>()),
       );
       expect(connections, 1); // 已經等夠久了，不馬上再來一次
+    });
+
+    test('a refused download lets go of the connection', () async {
+      final hungUp = Completer<void>();
+      final api = await serve(
+        1000,
+        (socket) async {
+          socket.add([1, 2, 3]); // 說明還沒給完
+          await socket.flush();
+        },
+        status: '503 Service Unavailable',
+        onHungUp: hungUp.complete,
+      );
+
+      await expectLater(
+        api.downloadAudio(local(), 'A'),
+        throwsA(
+          isA<TourApiException>().having((e) => e.statusCode, 'code', 503),
+        ),
+      );
+      await hungUp.future.timeout(const Duration(seconds: 2));
     });
 
     test('half a file is an error, never half a narration', () async {

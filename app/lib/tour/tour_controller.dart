@@ -197,10 +197,11 @@ class TourController extends Notifier<TourState> {
   static const _remindAfter = Duration(minutes: 3); // App 停掉後最多這麼久就提醒
   bool _speaker = false; // 使用者就是用手機喇叭聽的
   Future<TourSummary?>? _ending; // 正在把「結束」送給主機
+  Future<void>? _starting; // 正在向主機出發
 
   final _unreportedPlayed = <String>[]; // 播完了、還沒成功告訴主機的
   static const _maxUnreportedPlayed = 20;
-  bool _reportingPlayed = false;
+  Future<void>? _reportingPlayed; // 正在回報播完的
   bool _polling = false; // 輪詢逾時比 tick 間隔長，不讓它們疊在一起
   final _queue = <QueuedNarration>[];
   final _audio = <String, _Audio>{}; // 佇列裡每一段的音檔：抓好了才輪得到它播
@@ -306,6 +307,7 @@ class TourController extends Notifier<TourState> {
   /// [reported] 是隨換聲音的請求送出、主機已記成講過的（[playbackReport] 的 playedIds）。
   void useVoice(String key, {List<String> reported = const []}) {
     _unreportedPlayed.removeWhere(reported.contains);
+    _saveTrip();
     if (key == _voiceKey) return;
     _switchTo(key, reported: reported);
     if (state.active) state = state.copyWith(voiceChanging: true);
@@ -444,6 +446,8 @@ class TourController extends Notifier<TourState> {
     _voiceKey = ref.read(voiceProvider).current?.key;
     _startPending = true;
     _speaker = trip.speaker;
+    _unreportedPlayed.addAll(trip.heard);
+    _seen.addAll(trip.heard); // 主機不知道講過了，可能又準備一次
     _log.add('trip_resumed', {
       'away_s': away.inSeconds,
       'paused': trip.paused,
@@ -469,13 +473,17 @@ class TourController extends Notifier<TourState> {
     unawaited(_reminder.postpone(_now.add(_remindAfter)));
   }
 
-  void _saveTrip() => _trips.save(
-    OpenTrip(
-      aliveAt: _aliveNotedAt ?? _now,
-      paused: state.paused,
-      speaker: _speaker,
-    ),
-  );
+  void _saveTrip() {
+    if (!state.active) return;
+    _trips.save(
+      OpenTrip(
+        aliveAt: _aliveNotedAt ?? _now,
+        paused: state.paused,
+        speaker: _speaker,
+        heard: _unreportedPlayed,
+      ),
+    );
+  }
 
   void _forgetTrip() {
     _trips.clear();
@@ -491,6 +499,17 @@ class TourController extends Notifier<TourState> {
     _saveTrip();
   }
 
+  /// 沒戴耳機出發、途中才戴上：改記成戴耳機聽。只往這個方向改——戴著耳機時忽然讀到喇叭，
+  /// 不代表使用者要用喇叭聽。
+  Future<void> _noteHeadphones() async {
+    if (!_speaker || _silenced) return;
+    final session = _session;
+    final onSpeaker = await _interruptions.onPhoneSpeaker;
+    if (!ref.mounted || session != _session || onSpeaker) return;
+    _speaker = false;
+    _saveTrip();
+  }
+
   /// 向主機出發。上一趟的「結束」還沒送達就先補送，不然主機會把這趟當成接續、次數也不重算。
   Future<void> _startOnHost(PositionFix fix) async {
     if (_pendingEndAge() != null) {
@@ -502,10 +521,17 @@ class TourController extends Notifier<TourState> {
         debugPrint('主機不收上一趟的結束：$error');
       }
     }
-    await ref
+    final session = _session;
+    final starting = _starting = ref
         .read(tourApiProvider)
         .start(ref.read(settingsProvider), fix, ref.read(travelerProvider));
-    _trips.endPendingSince = null; // 已經是新的一趟：再補送會把它結束掉
+    try {
+      await starting;
+    } finally {
+      if (identical(_starting, starting)) _starting = null;
+    }
+    // 已經是新的一趟：再補送會把它結束掉。等的時候又按了結束的話，那個記號是這一趟的，要留著
+    if (session == _session) _trips.endPendingSince = null;
   }
 
   /// 「結束」按下多久了還沒送達；沒有要補送的是 null。
@@ -525,6 +551,13 @@ class TourController extends Notifier<TourState> {
       _ending ??= _postEnd().whenComplete(() => _ending = null);
 
   Future<TourSummary?> _postEnd() async {
+    // 「出發」還在路上：等它有結果再送，不然主機先收到結束、再收到出發，會留著一趟沒結束的
+    try {
+      await _starting;
+    } on TourApiException {
+      // 沒送成也一樣要送結束：主機可能收到了，只是回應沒回來
+    }
+    if (_trips.endPendingSince == null) return null; // 等的時候已經是新的一趟
     final summary = await ref
         .read(tourApiProvider)
         .end(ref.read(settingsProvider));
@@ -622,6 +655,7 @@ class TourController extends Notifier<TourState> {
     final noted = _aliveNotedAt;
     if (noted == null || _now.difference(noted) >= _noteAliveEvery) {
       _noteAlive();
+      unawaited(_noteHeadphones());
     }
     final session = _session;
     if (!_polling && _host.canTry(_now)) {
@@ -717,6 +751,9 @@ class TourController extends Notifier<TourState> {
   Future<void> _restartOnHost(int session) async {
     final position = _position;
     if (position == null) return;
+    // 出發會讓主機忘掉已發布的介紹：App 關掉之前播完、還沒回報的要先送，才記得成講過
+    await _reportPlayed(session);
+    if (session != _session) return;
     try {
       await _startOnHost(position);
       if (session != _session) return;
@@ -755,8 +792,7 @@ class TourController extends Notifier<TourState> {
         'bytes': bytes.length,
         'ms': elapsed.elapsedMilliseconds,
       });
-      if (!wanted()) return;
-      audio.bytes = bytes;
+      audio.bytes = bytes; // 已經丟掉的那一份也無妨：沒有人會再用它
       _onHostReached();
       _evaluate(); // 人可能已經在景點旁邊等著了
     } on TourApiException catch (error) {
@@ -1024,13 +1060,22 @@ class TourController extends Notifier<TourState> {
     if (_unreportedPlayed.length > _maxUnreportedPlayed) {
       _unreportedPlayed.removeAt(0);
     }
+    _saveTrip();
     unawaited(_reportPlayed(session));
   }
 
   /// 一次一個、照順序送；送不出去就留著，下次輪詢連上時再送。不算斷線（輪詢才是心跳）。
-  Future<void> _reportPlayed(int session) async {
-    if (_reportingPlayed) return;
-    _reportingPlayed = true;
+  Future<void> _reportPlayed(int session) {
+    final running = _reportingPlayed;
+    if (running != null) return running;
+    late final Future<void> report;
+    report = _postPlayed(session).whenComplete(() {
+      if (identical(_reportingPlayed, report)) _reportingPlayed = null;
+    });
+    return _reportingPlayed = report;
+  }
+
+  Future<void> _postPlayed(int session) async {
     try {
       while (_unreportedPlayed.isNotEmpty && session == _session) {
         final id = _unreportedPlayed.first;
@@ -1039,11 +1084,10 @@ class TourController extends Notifier<TourState> {
             .markPlayed(ref.read(settingsProvider), id);
         if (session != _session) return;
         _unreportedPlayed.remove(id);
+        _saveTrip();
       }
     } on TourApiException catch (error) {
       debugPrint('回報播完失敗（連上後再送）：$error');
-    } finally {
-      if (session == _session) _reportingPlayed = false;
     }
   }
 
@@ -1077,7 +1121,7 @@ class TourController extends Notifier<TourState> {
     _host = HostReachability();
     _polling = false;
     _unreportedPlayed.clear();
-    _reportingPlayed = false;
+    _reportingPlayed = null;
     _queue.clear();
     _audio.clear();
     _farFixes.clear();

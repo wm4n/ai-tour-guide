@@ -35,6 +35,8 @@ class FakeTourApi implements TourApi {
   Object? reportError;
   Object? endError;
   Completer<void>? endGate;
+  Completer<void>? startGate;
+  Completer<void>? playedGate;
   TourSummary? summary;
   Object? downloadError;
   Object? downloadErrorOnce; // 下一次下載丟這個（只丟一次）
@@ -71,6 +73,7 @@ class FakeTourApi implements TourApi {
   @override
   Future<void> start(s, PositionFix fix, TravelerState traveler) async {
     calls.add('start');
+    await startGate?.future;
     if (startError != null) throw startError!;
     started.add((fix, traveler));
   }
@@ -97,6 +100,7 @@ class FakeTourApi implements TourApi {
   @override
   Future<void> markPlayed(s, String id) async {
     calls.add('played');
+    await playedGate?.future;
     if (playedError != null) throw playedError!;
     played.add(id);
   }

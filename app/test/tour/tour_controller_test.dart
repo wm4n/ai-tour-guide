@@ -13,6 +13,7 @@ import 'package:buddy_tour/tour/stop_reminder.dart';
 import 'package:buddy_tour/tour/tour_api.dart';
 import 'package:buddy_tour/tour/tour_controller.dart';
 import 'package:buddy_tour/tour/traveler_state.dart';
+import 'package:buddy_tour/tour/trip_store.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1525,6 +1526,15 @@ void main() {
       expect(h.state.active, isFalse);
     });
 
+    test('changing the voice outside a tour does not make one', () async {
+      final h = await makeHarness();
+      h.tour.useVoice('M1@1.2');
+      final again = await relaunch(h);
+      await again.tour.resumeTrip();
+
+      expect(again.state.active, isFalse);
+    });
+
     test('nor when it never started', () async {
       final h = await makeHarness();
       await h.tour.resumeTrip();
@@ -1619,6 +1629,100 @@ void main() {
       await h.tour.resumeTrip();
 
       expect(h.state.paused, isFalse);
+    });
+
+    test('headphones put on along the way count as headphones', () async {
+      final killed = await makeHarness();
+      killed.onSpeaker = true; // 出發時還沒戴
+      await killed.tour.start();
+      await killed.settle();
+      killed.onSpeaker = false; // 途中接上
+      await killed.tick(after: const Duration(minutes: 1));
+      final h = await relaunch(killed);
+      h.onSpeaker = true;
+      await h.tour.resumeTrip();
+
+      expect(h.state.headphonesLost, isTrue);
+    });
+
+    test('only the user can choose the speaker, not a passing route', () async {
+      final killed = await makeHarness();
+      await killed.tour.start();
+      await killed.settle();
+      killed.onSpeaker = true; // 沒有斷線通知，只是這一刻讀到喇叭
+      await killed.tick(after: const Duration(minutes: 1));
+      final h = await relaunch(killed);
+      h.onSpeaker = true;
+      await h.tour.resumeTrip();
+
+      expect(h.state.headphonesLost, isTrue);
+    });
+
+    group('with a narration heard but not reported', () {
+      /// 斷線時播完了 A，App 接著被關掉。
+      Future<Harness> heardOffline() async {
+        final killed = await makeHarness();
+        await killed.tour.start();
+        await killed.moveTo(nearFix());
+        killed.api.queue([info('A')]);
+        await killed.tick();
+        killed.api.playedError = TourApiException('down');
+        killed.player.finish();
+        await killed.settle();
+        expect(killed.api.played, isEmpty);
+        return relaunch(killed);
+      }
+
+      test('tells the host before setting off again', () async {
+        final h = await heardOffline();
+        await h.tour.resumeTrip();
+        // 出發會讓主機忘掉已發布的介紹：要等回報送完
+        final gate = h.api.playedGate = Completer<void>();
+        await h.moveTo(nearFix());
+        final ticked = h.tick();
+        await h.settle();
+        expect(h.api.calls, ['played']);
+        gate.complete();
+        await ticked;
+
+        expect(h.api.played, ['A']);
+        expect(h.api.calls, ['played', 'start']);
+      });
+
+      test('does not play it again whatever the host says', () async {
+        final h = await heardOffline();
+        await h.tour.resumeTrip();
+        await h.moveTo(nearFix());
+        await h.tick();
+        h.api.queue([info('A', seq: 9)]);
+        await h.tick();
+
+        expect(h.player.played, isEmpty);
+      });
+
+      test('once reported it is not reported after the next restart', () async {
+        var h = await heardOffline();
+        await h.tour.resumeTrip();
+        await h.moveTo(nearFix());
+        await h.tick();
+        expect(h.api.played, ['A']);
+        h = await relaunch(h);
+        await h.tour.resumeTrip();
+        await h.moveTo(nearFix());
+        await h.tick();
+
+        expect(h.api.played, isEmpty);
+      });
+
+      test('a new tour does not carry it over', () async {
+        final h = await heardOffline();
+        await h.tour.resumeTrip();
+        await h.tour.end();
+        await h.tour.start();
+        await h.tick();
+
+        expect(h.api.played, isEmpty);
+      });
     });
 
     test('never asks for permission; without it, it says why', () async {
@@ -1819,6 +1923,81 @@ void main() {
 
       expect(h.api.calls, ['end', 'start']);
       expect(h.state.active, isTrue);
+    });
+
+    group('while the host is still being told that we set off', () {
+      /// 主機重啟過，正在重新告訴它出發。
+      Future<(Harness, Future<void>)> settingOff() async {
+        final h = await makeHarness();
+        await h.tour.start();
+        h.api.queueInactive();
+        h.api.startGate = Completer<void>();
+        final ticked = h.tour.tick();
+        await h.settle();
+        h.api.calls.clear();
+        return (h, ticked);
+      }
+
+      test('goes out after that, never before', () async {
+        final (h, ticked) = await settingOff();
+        final ended = h.tour.end();
+        await h.settle();
+        expect(h.api.calls, isEmpty);
+
+        h.api.startGate!.complete();
+        await Future.wait([ticked, ended]);
+        expect(h.api.calls, ['end']);
+      });
+
+      test('the late answer does not make us forget the end', () async {
+        final (h, ticked) = await settingOff();
+        h.api.endError = TourApiException('down');
+        final ended = h.tour.end();
+        h.api.startGate!.complete();
+        await Future.wait([ticked, ended]);
+        h.api
+          ..endError = null
+          ..calls.clear();
+        await h.tour.sendPendingEnd();
+
+        expect(h.api.calls, ['end']);
+      });
+
+      test('it is sent even when setting off failed', () async {
+        final (h, ticked) = await settingOff();
+        final ended = h.tour.end();
+        h.api.startGate!.completeError(TourApiException('down'));
+        await Future.wait([ticked, ended]);
+
+        expect(h.api.calls, ['end']);
+      });
+    });
+
+    test('is not sent into the tour that is just setting off', () async {
+      final h = await endedOffline();
+      h.api.endError = TourApiException('boom', statusCode: 500); // 主機不收
+      h.api.startGate = Completer<void>();
+      final started = h.tour.start();
+      await h.settle();
+      h.api.endError = null;
+      final late = h.tour.sendPendingEnd(); // 這時剛好連上主機
+      await h.settle();
+      h.api.startGate!.complete();
+      await Future.wait([started, late]);
+
+      expect(h.api.calls, ['end', 'start']);
+      expect(h.state.active, isTrue);
+    });
+
+    test('a damaged note does not keep us at home', () async {
+      final h = await makeHarness(
+        stored: {TripStore.endPendingKey: 'not a number'},
+      );
+      await h.tour.sendPendingEnd();
+      await h.tour.start();
+
+      expect(h.state.active, isTrue);
+      expect(h.api.calls, ['start']);
     });
 
     test('after two hours the host closes that tour by itself', () async {

@@ -122,6 +122,10 @@ class HostHttp {
           abortTrigger: abort.future,
         )..headers.addAll(headers);
         final response = await _http.send(request).timeout(idle);
+        if (response.statusCode != 200) {
+          // 沒有人讀的回應會一直占著連線（中止也要有人開始讀才生效）：不要內容，直接掛斷
+          unawaited(response.stream.listen(null, onError: (_) {}).cancel());
+        }
         _requireOk(path, response.statusCode);
         final bytes = BytesBuilder(copy: false);
         await for (final chunk in response.stream.timeout(idle)) {

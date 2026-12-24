@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from buddy_host.tour.journey import JourneyMemory
 
 HOUR = 3600.0
@@ -209,3 +211,102 @@ def test_last_told_does_not_carry_over_to_a_new_trip(tmp_path):
     journey.begin(T0 + 180)
 
     assert journey.last_told() is None
+
+
+# Claude 呼叫次數：一趟一趟算（#51）
+
+
+def used(journey: JourneyMemory, calls: int) -> JourneyMemory:
+    for _ in range(calls):
+        journey.count_llm_call()
+    return journey
+
+
+def test_a_new_trip_starts_counting_claude_calls_from_zero(tmp_path):
+    journey = JourneyMemory(tmp_path / "journey.json")
+    journey.begin(T0)
+    used(journey, 3)
+    assert journey.llm_calls == 3
+
+    journey.begin(T0 + 3 * HOUR)  # 上一趟沒按結束，但已經隔太久
+
+    assert journey.llm_calls == 0
+
+
+def test_continuing_the_same_trip_keeps_the_count_even_after_a_host_restart(tmp_path):
+    path = tmp_path / "journey.json"
+    first = JourneyMemory(path)
+    first.begin(T0)
+    used(first, 3)
+
+    second = JourneyMemory(path)  # 主機重啟
+    assert second.begin(T0 + HOUR).resumed is True
+
+    assert second.llm_calls == 3
+    assert used(second, 1).llm_calls == 4
+
+
+def test_calls_after_the_end_are_counted_apart_from_the_trip(tmp_path):
+    path = tmp_path / "journey.json"
+    journey = JourneyMemory(path)
+    assert used(journey, 2).llm_calls == 2  # 還沒出發過
+    journey.begin(T0)
+    assert journey.llm_calls == 0
+    used(journey, 5)
+
+    journey.finish(T0 + 60)
+
+    assert journey.llm_calls == 0
+    used(journey, 1)
+    assert JourneyMemory(path).llm_calls == 1  # 沒有旅程時的也撐過重啟
+
+
+def test_a_journey_file_from_before_calls_were_counted_still_loads(tmp_path):
+    path = tmp_path / "journey.json"
+    old = JourneyMemory(path)
+    old.begin(T0)
+    old.record_told(T0 + 1, "wiki:A", "A", "稿")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["llm_calls"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    journey = JourneyMemory(path)
+
+    assert journey.llm_calls == 0
+    assert journey.begin(T0 + 60).resumed is True
+    assert journey.stop_ids() == {"wiki:A"}
+
+
+@pytest.mark.parametrize("broken", ["null", '"很多"', "1e400", "-3", "2.5", "true", "[]"])
+def test_a_broken_call_count_does_not_take_the_told_places_with_it(tmp_path, broken):
+    path = tmp_path / "journey.json"
+    old = JourneyMemory(path)
+    old.begin(T0)
+    old.record_told(T0 + 1, "wiki:A", "A", "稿")
+    text = path.read_text(encoding="utf-8")
+    assert '"llm_calls": 0' in text
+    path.write_text(text.replace('"llm_calls": 0', f'"llm_calls": {broken}'), encoding="utf-8")
+
+    journey = JourneyMemory(path)
+
+    assert journey.llm_calls == 0
+    assert journey.told_before() == {"wiki:A": ("稿",)}
+    assert journey.begin(T0 + 60).resumed is True
+    assert [p.name for p in tmp_path.iterdir()] == ["journey.json"]  # 沒有被當成壞檔改名
+
+
+def test_finishing_without_an_open_trip_changes_nothing(tmp_path):
+    path = tmp_path / "journey.json"
+    journey = JourneyMemory(path)
+    journey.finish(T0)  # 從沒出發過
+    assert not path.exists()
+
+    journey.begin(T0)
+    journey.finish(T0 + 60)
+    used(journey, 2)  # 結束之後的提問
+    before = path.read_text(encoding="utf-8")
+
+    journey.finish(T0 + 120)
+
+    assert journey.llm_calls == 2
+    assert path.read_text(encoding="utf-8") == before

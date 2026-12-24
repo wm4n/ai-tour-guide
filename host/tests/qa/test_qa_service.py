@@ -808,3 +808,33 @@ async def test_cancelling_a_finished_or_unknown_answer_changes_nothing(persona):
     assert service.cancel(answer.id) is False
     assert service.cancel("nope") is False
     assert service.answer(answer.id).status == "done"
+
+
+async def test_the_log_says_how_each_question_ended_without_the_question_itself(persona, caplog):
+    caplog.set_level("INFO", "buddy_host")
+    service, _ = make(persona, FakeLlm([QuotaExceededError("limit"), "不會用到"]))
+
+    first = service.ask("這附近有廁所嗎？", FIX)
+    await service.wait_idle()
+    second = service.ask("這附近有廁所嗎？", FIX)
+    await service.wait_idle()
+
+    story = [record.getMessage() for record in caplog.records]
+    assert f"收到問題 {first}" in story
+    assert any(m.startswith(f"回答結束 {first}：failed（quota），花了 ") for m in story)
+    assert any(m.startswith(f"回答結束 {second}：failed（quota），花了 ") for m in story)
+    assert "廁所" not in caplog.text
+
+
+async def test_it_tells_when_claude_answered_even_if_the_speech_failed(persona):
+    answered = []
+    service, _ = make(
+        persona, FakeLlm([LlmError("登入過期"), "好的。"]), speech=FakeSpeech(seconds=0)
+    )
+    service.on_claude_answered = lambda: answered.append(1)
+
+    assert (await ask_and_wait(service)).reason == "error"
+    assert answered == []
+
+    assert (await ask_and_wait(service)).reason == "no_audio"
+    assert answered == [1]

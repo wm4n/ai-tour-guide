@@ -555,3 +555,32 @@ M3 上的驗證（2026-12-12；暫存家目錄、label `com.wm4n.buddy-host.test
 - `testflight.sh --check` 在 M3：team 未完成（本分支 pbxproj 仍是 `83H7BFDF44`，Xcode 只認得 `NFJKB548U7`），phrases 已完成。
 - host 794 項、ruff 乾淨；兩支 `--check` 假指令測試通過（反向驗證：讓 `check_power` 呼叫 sudo，測試會紅）；`shellcheck scripts/*.sh scripts/tests/*.sh` 無輸出。
 - 還沒驗、要在 M6 上做：真實模式（`--live`）在 launchd 底下呼叫 Claude、開機自動登入後自動上線、斷電恢復、iPhone 走 4G＋Tailscale。
+
+## #49 主機日誌（2026-12-25，分支 `feat/host-log`）
+
+- `buddy_host.logs`：`~/.buddy-host/logs/host.log`，每一行（含 traceback、uvicorn 存取紀錄）都有時間、時區與等級；`RotatingFileHandler` 10 MB × 6；寫出前遮掉 App token、`sk-ant-…`、IP 與 `*.ts.net`。
+- launchd 的 `host.err.log` 不會自己輪替，所以只有 stderr 是終端機時才同時印到畫面；沒接住的例外、設定檔寫壞、綁不到 port 都改寫進 `host.log`（每 10 秒重啟一次也不會無限長大）。
+- 旅程記錄準備的開始／完成／失敗與耗時、發布、播完、停止原因、額度恢復、換聲音、結束；問答只記編號與結果。
+- `host-service.sh logs`、`install` 失敗時的提示改看 `host.log`。
+- 第三方套件只留警告以上（httpx 的 INFO 會把查詢的座標整串寫出來）。
+- 審查後修：遮蔽 `*.ts.net` 的樣式加左邊界（原本 16 KB 的網址會卡住事件迴圈約 30 秒）；日誌檔開不了（例如擁有者是 root）時退回 stderr 並警告，不擋住主機，退回時照樣遮蔽。
+
+## #51 Claude 呼叫上限改成每趟計算（2026-12-25，分支 `feat/trip-budget`）
+
+- 次數從 `BudgetedLlm` 搬到旅程記憶（`journey.json` 的 `llm_calls`，每次呼叫前就寫檔）：新的一趟與按「結束」時歸零，2 小時內接續同一趟與主機重啟都延續。預設仍是 40；舊的 `journey.json` 沒有這個欄位也讀得進來。
+- 沒有旅程時的提問：從按「結束」（或從沒出發過）算到下次出發，自成一段、同樣的上限，不佔下一趟；用完了按出發就重新計算。App 只在旅程中能發問，實務上很少走到。
+- 上限用完的原因沿用 `stopped_reason: llm_budget`，契約不變。日誌每次呼叫記「Claude 呼叫 n/40」。
+- `create_app` 改收 `journey`（原本是路徑），因為呼叫上限與旅程要共用同一份。
+- 審查後修：主機剛重啟、App 還沒重新出發就按「結束」時也會收尾旅程記憶（原本下次出發會變成接續、沿用用完的次數），並補寫那一趟的用量報告；`llm_calls` 壞掉（null、非數字、1e400、負數）只把次數歸零，不連累講過的景點；補上真實模式接線的測試（`counter` 接錯會紅）。
+
+## #54 Claude 全部失敗時要重試並告知（2026-12-25，分支 `feat/llm-error`）
+
+- `AreaPreparer.prepare()`：附近有景點但每一段都寫稿失敗時丟 `ScriptsFailedError`，不再回空清單；部分失敗、沒有景點、Claude 回空稿的行為不變。
+- `TourSession`：60 秒後以最新位置重試；連續 3 次時 `stopped_reason` 是 `llm_error`（仍在重試，成功就自動消失）。間隔 60、60、120、240 秒，之後每 480 秒：每次重試通常 2 次呼叫、都算進 #51 的每趟 40 次，照固定 60 秒重試的話 20 分鐘就用完，恢復了也沒得用。
+- 順手修：重試進行中的位置回報會再排一次準備（人沒動也多做一輪、多花呼叫），改成重試一開始就清掉失敗時間。
+- 契約新增 `contract/tour-llm-error.json`。舊版 App 收到不認得的原因會顯示「主機暫時停止準備介紹（llm_error）」，不會壞；App 的文案與契約測試另外補。
+- 審查後修：
+  - 附近沒有景點或只命中快取時不再當成恢復；真的寫成一段稿（`on_written`）或問答成功（`on_claude_answered`）才清掉 `llm_error`。問答成功時不必等下次重試，馬上補做。
+  - 退避上限從 960 秒降到 480 秒：恢復後最多等 8 分鐘，代價是中斷時用得比較快。
+  - App 的輪詢也觸發到期的重試（沿用最後一次位置）：站著不動、沒有位置回報時也會重試；額度恢復後的補做一併受惠。
+- 已知限制：從頭斷到尾約 2 小時 15 分會用完這一趟的 40 次（斷一小時約 22 次），變成 `llm_budget`。

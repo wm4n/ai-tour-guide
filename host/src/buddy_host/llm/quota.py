@@ -1,7 +1,10 @@
 """從 `rate_limit_event` 與錯誤文字判斷「額度用完」，以及何時恢復（設計文件第 11 節）。"""
 
+import logging
 import time
 from collections.abc import Callable
+
+logger = logging.getLogger(__name__)
 
 
 def _rejected(rate_limits: list[dict]) -> list[dict]:
@@ -45,6 +48,7 @@ class QuotaGate:
         # 沒給或已過期的恢復時間不可信：否則每次呼叫都會重試一次
         known = resets_at is not None and resets_at > now
         self._resumes_at = resets_at if known else now + self._retry_after_s
+        logger.warning("Claude 額度用完，%.0f 分鐘後再試", (self._resumes_at - now) / 60)
 
     def blocked(self) -> bool:
         return self._resumes_at is not None and self._wall_clock() < self._resumes_at
@@ -56,5 +60,7 @@ class QuotaGate:
         """要呼叫 Claude 前問一聲：可以就回 True；到了恢復時間時順便解除閘門（這次呼叫即探測）。"""
         if self.blocked():
             return False
+        if self.tripped:
+            logger.info("過了額度恢復時間，重新呼叫 Claude")
         self._resumes_at = None
         return True

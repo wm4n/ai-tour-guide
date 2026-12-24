@@ -9,7 +9,7 @@ uv run pytest
 uv run ruff check . && uv run ruff format --check .
 uv run python -m buddy_host  # 啟動服務（旅程與問答端點會回 503，沒有指定準備器）
 uv run python -m buddy_host --replay-dir DIR     # 重播既有介紹，不呼叫 Claude；問答回固定的假答案（提示音）
-uv run python -m buddy_host --max-llm-calls N    # 真實準備與問答；兩者共用 Claude 呼叫硬上限 N 次
+uv run python -m buddy_host --max-llm-calls N    # 真實準備與問答；兩者共用每一趟的 Claude 呼叫硬上限 N 次
 uv run python -m buddy_host --live                # 同上，上限取 config.toml 的 max_llm_calls（預設 40）；常駐服務用這個
 ```
 
@@ -21,9 +21,28 @@ uv run python -m buddy_host --live                # 同上，上限取 config.to
 | `claude-token` | `claude setup-token` 產生的 OAuth token（只用 Claude Pro 訂閱，不用 API key） |
 | `voice/<名稱>/` | 參考聲音 `ref_24k.wav` 與逐字稿 `ref_text.txt`（缺逐字稿會直接報錯）；選填的 `voice.toml` 是這個聲音的語速、停頓、App 上的名稱與描述（見下方「聲音設定」），**有 `voice.toml` 的才列在 App 上** |
 | `usage.jsonl` | 每次 Claude 呼叫的用量紀錄 |
-| `journey.json` | 旅程記憶：這趟去過哪裡、永久記錄講過的景點與稿子（是位置歷史，不入 repo；壞檔會改名留存） |
+| `journey.json` | 旅程記憶：這趟去過哪裡、用了幾次 Claude，以及永久記錄講過的景點與稿子（是位置歷史，不入 repo；壞檔會改名留存） |
 | `out/`、`cache/` | 合成產物、驗收紀錄、Overpass／Wikipedia 快取 |
 | `out/reports/` | 每趟一份用量報告 `tour-<開始時間>.json`（見下方「額度與用量報告」） |
+| `logs/host.log` | 主機日誌（見下方「日誌」） |
+
+## 日誌（`buddy_host.logs`）
+
+`~/.buddy-host/logs/host.log`；在終端機手動執行時也印到畫面上。每一行（含 traceback 與 uvicorn 的存取紀錄）都是
+`時間＋時區 等級 來源：內容`：
+
+```
+2026-12-25 15:04:05+0800 INFO buddy_host.tour.session：出發：新的一趟
+2026-12-25 15:04:05+0800 INFO buddy_host.tour.session：開始準備介紹：25.0560,121.5100
+2026-12-25 15:07:12+0800 INFO buddy_host.tour.session：發布介紹 #1：霞海城隍廟（34.7 秒）
+2026-12-25 15:07:12+0800 INFO buddy_host.tour.session：準備完成：花了 187 秒，做好 1 段
+```
+
+- 旅程事件：出發／接續、準備的開始與結果（花了幾秒、做好幾段、失敗原因）、發布、播完、停止原因、額度恢復、換聲音、結束；
+  問答只記編號與結果，不記問題內容。只看旅程、不看存取紀錄：`grep -v uvicorn.access host.log`。
+- 每個檔案 10 MB、留 5 份舊的（`host.log.1`～`.5`），合計最多 60 MB。launchd 接住的 `host.out.log`／`host.err.log` 不會自己輪替，
+  所以常駐時日誌不往那裡寫；裡面只剩日誌設定好之前就失敗的錯誤（例如套件沒裝）。
+- App 的 token、`sk-ant-…` 與 IP／`*.ts.net` 位址（127.x 除外）寫出去之前就遮掉。**裡面仍有去過的地方與座標**，貼到公開的 issue 之前先看過。
 
 ## 語音管線（`buddy_host.speech`）
 
@@ -105,16 +124,28 @@ description = "女聲・溫暖"          # App 上的簡短描述
 | `POST /v1/tour/start` | 出發。帶 `lat`、`lon`、`heading_deg`、`mode`（walking／driving）、`companions`（solo／couple／family／friends）、`with_children`、`local_time`（帶時區的 ISO）；立刻準備起點周邊；回應 `resumed`：距離上次活動不到 2 小時且上一趟沒按結束，就接續同一趟 |
 | `POST /v1/tour/location` | 位置與旅人狀態回報（同上欄位）；還沒出發回 409 |
 | `POST /v1/tour/played` | App 回報一段介紹**播完**了（`{"id": …}`），主機才記成「講過」；不認得的 id 直接忽略（回 200） |
-| `POST /v1/tour/end` | 結束；回傳 `summary`（本趟用量摘要，沒有進行中的旅程時是 `null`），並寫出用量報告 |
-| `GET /v1/tour/narrations?after=N` | 輪詢：`active`、`preparing`、`stopped_reason`（`quota`／`llm_budget`／`forbidden_model`）、序號大於 N 的介紹（含景點座標、秒數，以及 `unit_starts`：各個合成單位〔句〕開始播放的秒數，被問題打斷時 App 回到那一句的開頭；從 wav 裡單位之間的靜音偵測，快取命中的舊介紹也有，讀不出來時是空陣列） |
+| `POST /v1/tour/end` | 結束；回傳 `summary`（本趟用量摘要，沒有進行中的旅程時是 `null`；主機剛重啟、App 還沒重新出發就按結束，也會替上一趟收尾），並寫出用量報告 |
+| `GET /v1/tour/narrations?after=N` | 輪詢：`active`、`preparing`、`stopped_reason`（`quota`／`llm_budget`／`forbidden_model`／`llm_error`）、序號大於 N 的介紹（含景點座標、秒數，以及 `unit_starts`：各個合成單位〔句〕開始播放的秒數，被問題打斷時 App 回到那一句的開頭；從 wav 裡單位之間的靜音偵測，快取命中的舊介紹也有，讀不出來時是空陣列） |
 | `GET /v1/tour/audio?id=…` | 下載一段介紹的 wav |
 
-**Claude 用量保護**：`--max-llm-calls N` 用 `BudgetedLlm` 包住 Claude 呼叫，次數用完就停止準備並回報 `llm_budget`。上限也可以寫在 `config.toml` 的 `max_llm_calls`（搭配 `--live`）；兩者都給時 `--max-llm-calls` 優先。上限只算在這次啟動裡，重啟後重新計算。
+**Claude 用量保護**：`--max-llm-calls N` 用 `BudgetedLlm` 包住 Claude 呼叫，次數用完就停止準備並回報 `llm_budget`。上限也可以寫在 `config.toml` 的 `max_llm_calls`（搭配 `--live`）；兩者都給時 `--max-llm-calls` 優先。
+上限**一趟一趟算**（次數存在 `journey.json` 的 `llm_calls`）：新的一趟重新計算；2 小時內接續同一趟不歸零，主機重啟後也延續。
+按「結束」之後、下次出發之前的問答另外算（同樣的上限），不佔下一趟的次數；用完了，出發就重新計算。
+呼叫失敗也算一次（可能已經消耗額度）。
 一次準備最多 `limit(2) × (1 + 重寫次數)` 次呼叫；整趟次數 ≈ 起點那次 ＋ 路線長度 ÷ 250 公尺 × 2。
+
+**每一段都寫稿失敗**（登入過期、`claude` 壞掉、網路不穩；`ScriptsFailedError`）：
+- 附近有景點但全部寫稿失敗才算；部分失敗照舊略過失敗的那段，附近沒有景點也不算失敗。
+- 60 秒後以最新位置重試，不必等走滿 250 公尺。App 的位置回報與輪詢（`GET /v1/tour/narrations`）都會觸發到期的重試，站著不動也會；
+  輪詢只把準備排進背景，立刻回應。額度恢復後的補做也一樣。
+- 連續 3 次時 `stopped_reason` 變成 `llm_error`；主機**仍在重試**，確定 Claude 好了才變回 `null`：寫成一段稿，或答了一題
+  （這時不必等下次重試，馬上補做）。附近沒有景點、只用到快取都不算恢復。
+- 每次重試通常 2 次呼叫、都算進這一趟的上限，所以間隔是 60、60、120、240 秒，之後每 480 秒，期間走再遠也不提早試：
+  斷一小時約用掉 22 次。從頭斷到尾的話約 2 小時 15 分會用完預設的 40 次（之前用過的次數要扣掉），變成 `llm_budget`，要重新出發才會恢復。
 
 **額度與用量報告**（設計文件第 11 節）：
 - Claude 回報額度用完（`rate_limit_event` 的 `status=rejected`，或錯誤文字 `hit your … limit`）時，`stopped_reason` 變成 `quota`，主機停止準備；不設每趟用量上限。
-- 恢復：App 每次回報位置時檢查，過了 `resetsAt`（epoch 秒）就以最新位置重新準備，這次準備本身就是探測，仍被拒絕就依新的 `resetsAt` 再等。事件沒帶 `resetsAt` 時隔 15 分鐘再試。`llm_budget`、`forbidden_model` 不會自動恢復。額度恢復時 App 的提示自動消失，不念語音。
+- 恢復：App 每次回報位置或輪詢時檢查，過了 `resetsAt`（epoch 秒）就以最新位置重新準備，這次準備本身就是探測，仍被拒絕就依新的 `resetsAt` 再等。事件沒帶 `resetsAt` 時隔 15 分鐘再試。`llm_budget`、`forbidden_model` 不會自動恢復。額度恢復時 App 的提示自動消失，不念語音。
 - **旅程準備與問答共用同一個額度閘門**（`llm.quota.QuotaGate`）：任一邊撞到上限，兩邊一起停（問答直接回 `failed／quota`，不再呼叫 Claude）；恢復後下一次要呼叫 Claude 的就是探測。
 - 用量報告從 `usage.jsonl` 篩出本趟（開始到結束）的呼叫：每次呼叫的用途、模型、時間、token、`unifiedWindows`（5 小時／7 天）用量與是否撞到上限；`totals.utilization` 的「變化」是第一次與最後一次呼叫之後的差（不含第一次呼叫本身的消耗）。
 

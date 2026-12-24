@@ -3,6 +3,7 @@ import pytest
 from buddy_host.llm.budget import BudgetedLlm, LlmBudgetExhaustedError
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import LlmRequest, LlmResult, Purpose
+from buddy_host.tour.journey import JourneyMemory
 
 
 class FakeLlm:
@@ -19,7 +20,7 @@ REQUEST = LlmRequest("hi", Purpose.WRITE)
 
 async def test_calls_pass_through_until_the_budget_is_used_up():
     inner = FakeLlm()
-    llm = BudgetedLlm(inner, max_calls=2)
+    llm = BudgetedLlm(inner, max_calls=2, counter=JourneyMemory())
 
     await llm.run(REQUEST)
     await llm.run(REQUEST)
@@ -31,7 +32,7 @@ async def test_calls_pass_through_until_the_budget_is_used_up():
 
 async def test_the_call_over_the_budget_is_refused_without_reaching_claude():
     inner = FakeLlm()
-    llm = BudgetedLlm(inner, max_calls=1)
+    llm = BudgetedLlm(inner, max_calls=1, counter=JourneyMemory())
     await llm.run(REQUEST)
 
     with pytest.raises(LlmBudgetExhaustedError):
@@ -49,7 +50,7 @@ async def test_a_failed_call_still_counts():
         async def run(self, request, on_text=None):
             raise RuntimeError("boom")
 
-    llm = BudgetedLlm(Boom(), max_calls=3)
+    llm = BudgetedLlm(Boom(), max_calls=3, counter=JourneyMemory())
 
     with pytest.raises(RuntimeError):
         await llm.run(REQUEST)
@@ -59,7 +60,7 @@ async def test_a_failed_call_still_counts():
 
 def test_a_negative_budget_is_rejected():
     with pytest.raises(ValueError):
-        BudgetedLlm(FakeLlm(), max_calls=-1)
+        BudgetedLlm(FakeLlm(), max_calls=-1, counter=JourneyMemory())
 
 
 async def test_tool_callback_is_forwarded_only_when_given():
@@ -70,7 +71,7 @@ async def test_tool_callback_is_forwarded_only_when_given():
             seen.append(on_tool)
             return await super().run(request, on_text)
 
-    llm = BudgetedLlm(ToolLlm(), max_calls=3)
+    llm = BudgetedLlm(ToolLlm(), max_calls=3, counter=JourneyMemory())
     callback = lambda name: None  # noqa: E731
 
     await llm.run(REQUEST, on_tool=callback)
@@ -80,4 +81,21 @@ async def test_tool_callback_is_forwarded_only_when_given():
 
 
 async def test_old_style_llms_without_on_tool_still_work_when_no_callback_is_given():
-    await BudgetedLlm(FakeLlm(), max_calls=1).run(REQUEST)
+    await BudgetedLlm(FakeLlm(), max_calls=1, counter=JourneyMemory()).run(REQUEST)
+
+
+async def test_the_budget_is_per_trip():
+    journey = JourneyMemory()
+    journey.begin(1_000.0)
+    inner = FakeLlm()
+    llm = BudgetedLlm(inner, max_calls=1, counter=journey)
+    await llm.run(REQUEST)
+    journey.begin(1_060.0)  # 接續同一趟：不重新計算
+    with pytest.raises(LlmBudgetExhaustedError):
+        await llm.run(REQUEST)
+
+    journey.finish(1_120.0)
+    journey.begin(1_180.0)
+    await llm.run(REQUEST)
+
+    assert inner.calls == 2

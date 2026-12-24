@@ -5,7 +5,7 @@
 #   uninstall [--label L]                                   停止並移除 plist（log 保留）
 #   restart   [--label L] [--home DIR]                      重啟（log 過大先輪替）
 #   status    [--label L] [--home DIR]                      狀態；已載入且 /health 有回應時 exit 0
-#   logs      [--label L] [--home DIR] [-f]                 最後 50 行 log（-f 持續跟隨）
+#   logs      [--label L] [--home DIR] [-f]                 最後 50 行 log（-f 持續跟隨；內容是主機自己輪替的 host.log）
 # 預設 label com.wm4n.buddy-host、主機家目錄 ~/.buddy-host；不給 --replay-dir 就是真實模式（--live）。
 set -euo pipefail
 
@@ -126,8 +126,9 @@ cmd_install() {
     fi
     sleep 1
   done
-  echo "✗ ${health_wait} 秒內 $url 沒有回應。主機可能還在載入，稍後用 status 再看；若已結束，launchd 會每 10 秒重試。最近的錯誤：" >&2
-  tail -n 20 "$log_dir/host.err.log" >&2 2>/dev/null || true
+  echo "✗ ${health_wait} 秒內 $url 沒有回應。主機可能還在載入，稍後用 status 再看；若已結束，launchd 會每 10 秒重試。最近的 log：" >&2
+  # host.err.log 只有連日誌都還沒設定好就失敗的錯誤（例如套件沒裝）
+  tail -n 20 "$log_dir/host.log" "$log_dir/host.err.log" >&2 2>/dev/null || true
   exit 1
 }
 
@@ -174,11 +175,14 @@ cmd_status() {
 }
 
 cmd_logs() {
-  local logs=("$log_dir/host.out.log" "$log_dir/host.err.log")
+  # host.err.log：連日誌都還沒設定好就失敗的錯誤；放前面，最後看到的才是主要的 host.log
+  local logs=("$log_dir/host.err.log" "$log_dir/host.log")
   if [[ "$follow" -eq 1 ]]; then
     tail -n 50 -F "${logs[@]}"
+  elif [[ -f "$log_dir/host.log" || -f "$log_dir/host.err.log" ]]; then
+    tail -n 50 "${logs[@]}" 2>/dev/null || true  # 其中一個可能還不存在
   else
-    tail -n 50 "${logs[@]}" 2>/dev/null || echo "還沒有 log（${log_dir}）"
+    echo "還沒有 log（${log_dir}）"
   fi
 }
 

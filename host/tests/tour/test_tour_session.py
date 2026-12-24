@@ -8,7 +8,7 @@ import pytest
 from buddy_host.llm.budget import LlmBudgetExhaustedError
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.quota import QuotaGate
-from buddy_host.narration.preparer import PreparedNarration
+from buddy_host.narration.preparer import PreparedNarration, ScriptsFailedError
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.models import Location
 from buddy_host.tour.journey import JourneyMemory
@@ -60,6 +60,7 @@ class FakePreparer:
         self.running = 0
         self.max_running = 0
         self.report_progressively = False
+        self.writes = True  # False：做好的都來自快取，這次沒有請 Claude 寫
         self.gate_after_first: asyncio.Event | None = None
 
     async def prepare(
@@ -69,6 +70,7 @@ class FakePreparer:
         exclude_ids=(),
         traveler=None,
         on_ready=None,
+        on_written=None,
         recent_topics=(),
         told_before=None,
         **_,
@@ -90,6 +92,9 @@ class FakePreparer:
             result = self.results.pop(0) if self.results else []
             if isinstance(result, Exception):
                 raise result
+
+            if result and self.writes and on_written:
+                on_written()
 
             def made(n):  # 和真的準備器一樣：每段都是做好當下的聲音
                 return narration(n, self.tmp_path, self.voice_key) if isinstance(n, str) else n
@@ -587,6 +592,33 @@ async def test_pressing_end_closes_the_trip_in_the_journey(tmp_path):
     assert outcome.abandoned is None
 
 
+async def test_pressing_end_right_after_a_host_restart_still_closes_the_trip(tmp_path):
+    path = tmp_path / "journey.json"
+    clock = {"now": 1_000.0}
+    before = TourSession(
+        FakePreparer(tmp_path, [["A"]]),
+        wall_clock=lambda: clock["now"],
+        journey=JourneyMemory(path),
+    )
+    before.start(fix())
+    await before.wait_idle()
+    clock["now"] = 1_500.0
+    before.mark_played("wiki:A")
+    journey = JourneyMemory(path)  # 主機重啟，App 還沒重新出發
+    journey.count_llm_call()
+    session = TourSession(FakePreparer(tmp_path), wall_clock=lambda: clock["now"], journey=journey)
+
+    clock["now"] = 1_600.0
+    recap = session.end()
+
+    # 這一趟的用量報告照樣有：之後再也沒有機會補寫
+    assert (recap.started_at, recap.ended_at, recap.narrations) == (1_000.0, 1_500.0, 1)
+    assert session.end() is None  # 再按一次無害
+    assert session.start(fix()).resumed is False
+    assert journey.llm_calls == 0
+    session.end()
+
+
 async def test_a_quota_hit_trips_the_shared_gate_so_questions_stop_too(tmp_path):
     clock = WallClock()
     gate = QuotaGate(wall_clock=clock)
@@ -904,3 +936,268 @@ async def test_a_preparation_that_stops_the_tour_still_lets_the_redo_run(tmp_pat
 
     assert session.stopped_reason == "llm_budget"
     assert voices_of(session) == [("A", "M1@1.2")]  # 重做不呼叫 Claude：照樣做
+
+
+# 日誌：走完一趟，要能從日誌看出什麼時候在準備、發布了什麼、為什麼停下、什麼時候恢復
+
+
+def messages(caplog) -> list[str]:
+    # 測試的 wav 是假的，讀不到各句起點的警告不算在內
+    return [r.getMessage() for r in caplog.records if r.name != "buddy_host.speech.units"]
+
+
+async def test_the_log_tells_the_story_of_a_tour(tmp_path, caplog):
+    caplog.set_level("INFO", "buddy_host")
+    clock = iter(range(0, 10_000, 40))  # 每看一次時間就過 40 秒
+    preparer = FakePreparer(tmp_path, [["A", "B"], []])
+    session = TourSession(preparer, monotonic=lambda: next(clock))
+
+    session.start(fix())
+    await session.wait_idle()
+    session.mark_played("wiki:A")
+    session.mark_played("wiki:A")  # 重送的不重複記
+    session.report(fix(north_of(START, 300)))
+    await session.wait_idle()
+    session.end()
+
+    assert messages(caplog) == [
+        "出發：新的一趟",
+        "開始準備介紹：25.0560,121.5100",
+        "發布介紹 #1：A（31.5 秒）",
+        "發布介紹 #2：B（31.5 秒）",
+        "準備完成：花了 40 秒，做好 2 段",
+        "播完：A",
+        "開始準備介紹：25.0587,121.5100",
+        "準備完成：花了 40 秒，做好 0 段",
+        "結束旅程：發布過 2 段，停止原因：無",
+    ]
+
+
+async def test_the_log_says_why_preparing_stopped_and_when_it_resumed(tmp_path, caplog):
+    caplog.set_level("INFO", "buddy_host")
+    now = 1_000.0
+    preparer = FakePreparer(tmp_path, [QuotaExceededError("limit", resets_at=2_000.0), ["A"]])
+    session = TourSession(preparer, wall_clock=lambda: now)
+
+    session.start(fix())
+    await session.wait_idle()
+    now = 2_000.0
+    session.report(fix())
+    await session.wait_idle()
+
+    story = messages(caplog)
+    stopped = next(i for i, m in enumerate(story) if m.startswith("停止準備介紹：quota（準備了"))
+    resumed = story.index("過了額度恢復時間，重新呼叫 Claude")
+    assert "Claude 額度用完，17 分鐘後再試" in story[:resumed]
+    assert stopped < resumed < story.index("發布介紹 #1：A（31.5 秒）")
+
+
+async def test_the_log_says_how_long_a_failed_preparation_took(tmp_path, caplog):
+    session = TourSession(FakePreparer(tmp_path, [RuntimeError("網路斷了")]))
+
+    session.start(fix())
+    await session.wait_idle()
+
+    failed = next(r for r in caplog.records if r.getMessage().startswith("準備介紹失敗（花了"))
+    assert failed.levelname == "ERROR" and "網路斷了" in caplog.text
+
+
+# 每段寫稿都失敗（登入過期、claude 壞掉、家裡網路不穩）：自己重試，連續多次才告訴使用者（#54）
+
+
+class ScriptOutage:
+    """Claude 連續失敗 `failures` 次之後恢復；`report_after` 讓時間前進再回報一次位置。"""
+
+    def __init__(self, tmp_path, failures: int, then=("A",)):
+        self.now = 0.0
+        results = [ScriptsFailedError("全部失敗")] * failures + [list(then)]
+        self.preparer = FakePreparer(tmp_path, results)
+        self.session = TourSession(self.preparer, monotonic=lambda: self.now)
+
+    @property
+    def attempts(self) -> int:
+        return len(self.preparer.calls)
+
+    async def start(self):
+        self.session.start(fix())
+        await self.session.wait_idle()
+
+    async def poll_after(self, seconds: float):
+        """手機沒有動、沒有新的位置回報，只有 App 每幾秒一次的輪詢。"""
+        self.now += seconds
+        self.session.prepare_if_needed()
+        await self.session.wait_idle()
+
+    async def report_after(self, seconds: float, moved_m: float = 0.0):
+        self.now += seconds
+        self.session.report(fix(north_of(START, moved_m)))
+        await self.session.wait_idle()
+
+
+async def test_when_every_script_fails_it_retries_after_a_minute_without_moving(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=1)
+    await outage.start()
+
+    await outage.report_after(59)
+    assert outage.attempts == 1
+
+    await outage.report_after(1)
+    assert outage.attempts == 2
+    assert [e.name for e in outage.session.narrations_after(0)] == ["A"]
+
+
+async def test_the_reason_is_shown_only_after_several_failures_in_a_row_and_clears(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=3)
+    await outage.start()
+    assert outage.session.stopped_reason is None  # 偶爾一次不打擾
+
+    await outage.report_after(60)
+    assert outage.session.stopped_reason is None
+    await outage.report_after(60)
+    assert outage.session.stopped_reason == "llm_error"
+
+    await outage.report_after(120)  # 恢復了：不必使用者做任何事
+
+    assert outage.session.stopped_reason is None
+    assert [e.name for e in outage.session.narrations_after(0)] == ["A"]
+
+
+async def test_a_long_outage_is_retried_less_and_less_even_while_walking(tmp_path):
+    """每次重試都算進這一趟的呼叫上限：一直走、一直試的話，等 Claude 恢復時早就用完了。"""
+    outage = ScriptOutage(tmp_path, failures=100)
+    await outage.start()
+    attempts_at = [0.0]
+    for step in range(1, 361):  # 每 10 秒走 15 公尺，走一小時
+        before = outage.attempts
+        await outage.report_after(10, moved_m=step * 15)
+        if outage.attempts > before:
+            attempts_at.append(outage.now)
+
+    gaps = [later - earlier for earlier, later in zip(attempts_at, attempts_at[1:], strict=False)]
+    assert gaps == [60, 60, 120, 240, *[480] * 6]
+
+
+async def test_places_passed_during_a_failing_preparation_do_not_retry_at_once(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=1)
+    outage.preparer.gate = asyncio.Event()
+    outage.session.start(fix())
+    await asyncio.sleep(0)
+    outage.session.report(fix(north_of(START, 400)))  # 準備途中已經走遠
+
+    outage.preparer.gate.set()
+    await outage.session.wait_idle()
+
+    assert outage.attempts == 1
+
+
+async def test_reports_during_a_successful_retry_do_not_prepare_the_same_area_twice(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=1)
+    await outage.start()
+    outage.preparer.gate = asyncio.Event()
+    outage.now = 60.0
+    outage.session.report(fix())
+    await asyncio.sleep(0)
+    outage.session.report(fix())  # 重試還在進行，人沒有動
+
+    outage.preparer.gate.set()
+    await outage.session.wait_idle()
+
+    assert outage.attempts == 2
+
+
+async def test_a_new_tour_forgets_the_earlier_script_failures(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=4)
+    await outage.start()
+    await outage.report_after(60)
+    await outage.report_after(60)
+    assert outage.session.stopped_reason == "llm_error"
+
+    recap = outage.session.end()
+    await outage.start()
+
+    assert recap.stopped_reason == "llm_error"  # 用量報告看得到這一趟是怎麼結束的
+    assert outage.session.stopped_reason is None
+
+
+async def test_an_area_without_places_does_not_count_as_recovered(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=3, then=[])
+    await outage.start()
+    await outage.report_after(60)
+    await outage.report_after(60)
+
+    await outage.report_after(120)  # 走到沒有景點的地方：沒請 Claude 寫，不知道好了沒
+
+    assert outage.attempts == 4
+    assert outage.session.stopped_reason == "llm_error"
+
+
+async def test_cached_narrations_do_not_count_as_recovered(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=3)
+    outage.preparer.writes = False
+    await outage.start()
+    await outage.report_after(60)
+    await outage.report_after(60)
+
+    await outage.report_after(120)
+
+    assert [e.name for e in outage.session.narrations_after(0)] == ["A"]  # 照樣發布
+    assert outage.session.stopped_reason == "llm_error"
+
+
+async def test_a_due_retry_also_happens_while_standing_still(tmp_path):
+    """App 沒走動就不回報位置（distanceFilter 5 公尺），但一直在輪詢。"""
+    outage = ScriptOutage(tmp_path, failures=1)
+    await outage.start()
+    await outage.report_after(20, moved_m=30)  # 最後一次回報；之後坐下來
+
+    await outage.poll_after(39)
+    assert outage.attempts == 1
+
+    await outage.poll_after(1)
+    assert outage.attempts == 2
+    assert outage.preparer.calls[1]["location"] == north_of(START, 30)
+    await outage.poll_after(5)
+    assert outage.attempts == 2
+
+
+async def test_polling_never_prepares_without_a_tour_or_after_a_final_stop(tmp_path):
+    preparer = FakePreparer(tmp_path, [LlmBudgetExhaustedError("用完")])
+    session = TourSession(preparer, retry_after_failure_s=0)
+    session.prepare_if_needed()
+    assert preparer.calls == []
+
+    session.start(fix())
+    await session.wait_idle()
+    session.prepare_if_needed()
+    await session.wait_idle()
+    session.end()
+    session.prepare_if_needed()
+
+    assert len(preparer.calls) == 1
+
+
+async def test_an_answered_question_ends_the_wait_for_the_next_retry(tmp_path):
+    outage = ScriptOutage(tmp_path, failures=4)
+    await outage.start()
+    for wait in (60, 60, 120):
+        await outage.report_after(wait)
+    assert outage.session.stopped_reason == "llm_error"  # 下一次重試是 240 秒後
+
+    outage.session.claude_answered()  # 問答成功：Claude 好了
+
+    assert outage.session.stopped_reason is None
+    await outage.poll_after(5)
+    assert [e.name for e in outage.session.narrations_after(0)] == ["A"]
+
+
+async def test_an_answered_question_does_not_cause_extra_preparations(tmp_path):
+    preparer = FakePreparer(tmp_path, [["A"]])
+    session = TourSession(preparer)
+    session.start(fix())
+    await session.wait_idle()
+
+    session.claude_answered()
+    session.report(fix())
+    await session.wait_idle()
+
+    assert len(preparer.calls) == 1

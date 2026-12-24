@@ -14,6 +14,7 @@ import shutil
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -113,6 +114,8 @@ class QaService:
         self._nearby_limit = nearby_limit
         self._nearby_timeout_s = nearby_timeout_s
         self._keep = keep
+        # Claude 答出來時呼叫（語音做不做得出來不管）：旅程藉此知道 Claude 是好的，不必等下次重試
+        self.on_claude_answered: Callable[[], None] | None = None
         self._answers: OrderedDict[str, Answer] = OrderedDict()
         self._tasks: set[asyncio.Task] = set()
         self._task_of: dict[str, asyncio.Task] = {}  # 還在進行的答案 → 它的任務，取消用
@@ -146,6 +149,7 @@ class QaService:
         self.purge_photos()  # 每次發問順便清一次
         started = self._monotonic()
         answer = Answer(uuid.uuid4().hex[:12])
+        logger.info("收到問題 %s", answer.id)  # 不記問題內容
         self._answers[answer.id] = answer
         while len(self._answers) > self._keep:
             evicted, _ = self._answers.popitem(last=False)
@@ -157,7 +161,18 @@ class QaService:
         self._task_of[answer.id] = task
         task.add_done_callback(self._tasks.discard)
         task.add_done_callback(lambda _: self._task_of.pop(answer.id, None))
+        task.add_done_callback(lambda _: self._log_outcome(answer, started))
         return answer.id
+
+    def _log_outcome(self, answer: Answer, started: float) -> None:
+        logger.info(
+            "回答結束 %s：%s（%s），花了 %.0f 秒，做好 %d 段",
+            answer.id,
+            answer.status,
+            answer.reason or "成功",
+            self._monotonic() - started,
+            len(answer.segments),
+        )
 
     def cancel(self, answer_id: str) -> bool:
         """App 不要這個答案了（取消、逾時）：停掉 Claude 的呼叫與還沒做的合成、還掉 GPU 的號碼牌。
@@ -248,6 +263,8 @@ class QaService:
         except Exception:
             logger.exception("回答問題失敗")
             return "error"
+        if self.on_claude_answered is not None:
+            self.on_claude_answered()
         segments.put_nowait(None)
         try:
             await speaker

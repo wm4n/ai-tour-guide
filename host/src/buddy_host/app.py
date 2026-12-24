@@ -20,6 +20,15 @@ from buddy_host.narration.traveler import Companions, TravelerContext, TravelMod
 from buddy_host.places.models import Location
 from buddy_host.qa.photos import PhotoRejected, PhotoTooLarge
 from buddy_host.qa.service import PhotosUnavailable, QaService
+from buddy_host.speech.phrases import PHRASES, phrases_ready, voice_phrases_dir
+from buddy_host.speech.voice import (
+    ReferenceVoice,
+    VoiceError,
+    find_voice,
+    list_voices,
+    load_reference,
+    save_current_voice,
+)
 from buddy_host.tour.journey import JourneyMemory
 from buddy_host.tour.session import PreparerLike, TourFix, TourNotActiveError, TourSession
 from buddy_host.tour.usage_report import finish_tour
@@ -82,6 +91,13 @@ class AskPhotoBody(FixBody):
     image_base64: Annotated[str, StringConstraints(min_length=1, max_length=11_200_000)]
 
 
+class VoiceBody(BaseModel):
+    name: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    playing_id: str | None = None  # App 正在播、會播完的介紹：不撤下重做
+    # App 還沒送達的播完回報，加上被問題打斷、不再接續的那段：都算講過，不用新聲音重講
+    played_ids: list[str] = Field(default_factory=list, max_length=100)
+
+
 AnswererFactory = Callable[[QuotaGate, JourneyMemory], QaService]
 PHOTO_PURGE_INTERVAL_S = 3600.0
 
@@ -102,8 +118,14 @@ def create_app(
     journey_path: Path | None = None,
     answerer_factory: AnswererFactory | None = None,
     photo_purge_interval_s: float = PHOTO_PURGE_INTERVAL_S,
+    on_voice_change: Callable[[ReferenceVoice], None] | None = None,
 ) -> FastAPI:
-    """`answerer_factory` 拿到與旅程共用的額度閘門和旅程記憶，回傳問答服務；沒給就不開問答。"""
+    """`answerer_factory` 拿到與旅程共用的額度閘門和旅程記憶，回傳問答服務；沒給就不開問答。
+
+    `config.voice` 是啟動時的目前聲音（已套用 voice/current）。App 換聲音時把重讀過的聲音交給
+    `on_voice_change`（讓合成器在下一個合成單位換）；沒給（重播模式）就只記下選擇。介紹的聲音
+    （`preparer.voice_key`）由旅程跟著換。
+    """
     journey = JourneyMemory(journey_path)
     quota = QuotaGate()  # 旅程準備與問答共用：任一邊撞到額度，兩邊一起停
     session = TourSession(preparer, journey=journey, quota=quota) if preparer is not None else None
@@ -121,6 +143,8 @@ def create_app(
             if purger is not None:
                 purger.cancel()
                 await asyncio.gather(purger, return_exceptions=True)
+
+    current_voice = config.voice
 
     app = FastAPI(title="Buddy Host", version=__version__, lifespan=lifespan)
     authed = Depends(_require_token(config))
@@ -142,6 +166,65 @@ def create_app(
     @app.get("/v1/status", dependencies=[authed])
     def status() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
+
+    @app.get("/v1/voices", dependencies=[authed])
+    def voices() -> dict:
+        """主機上的聲音（每次都重讀硬碟）與目前使用中的聲音。"""
+        return {
+            "current": current_voice,
+            "voices": [
+                {**asdict(voice), "phrases_ready": phrases_ready(config.home, voice.key)}
+                for voice in list_voices(config.home / "voice")
+            ],
+        }
+
+    @app.get("/v1/voices/{name}/phrases/{number}", dependencies=[authed])
+    def voice_phrase(name: str, number: int) -> FileResponse:
+        """某個聲音（目前語速）的一句固定短句；只認清單上的聲音，不拿輸入拼路徑。"""
+        voice = find_voice(config.home / "voice", name)
+        path = None
+        if voice is not None and number in PHRASES:
+            path = voice_phrases_dir(config.home, voice.key) / f"{number}.wav"
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404, detail="找不到這句短句")
+        return FileResponse(path, media_type="audio/wav")
+
+    @app.post("/v1/voice", dependencies=[authed])
+    async def choose_voice(body: VoiceBody) -> dict[str, str]:
+        """換聲音並立刻回應：合成器只記下來，正在合成的單位（回答則是整個這一題）用舊聲音做完；
+        旅程中還沒播的介紹在背景用新聲音重做。
+
+        重啟後仍是這個聲音（存在 voice/current）。連續切換以最後一次為準。整段在事件迴圈上做完、
+        中間沒有 await（只讀寫幾個小檔）：兩次切換不會交錯，合成器與介紹也一起換，不會有一段
+        準備夾在中間。
+
+        `played_ids` 在撤下之前先記成講過；切到目前聲音也照記，App 收到 200 就不會再送。
+        """
+        nonlocal current_voice
+        voice = None
+        if body.name != current_voice:
+            profile = find_voice(config.home / "voice", body.name)
+            if profile is None:
+                raise HTTPException(status_code=404, detail="找不到這個聲音")
+            if not phrases_ready(config.home, profile.key):
+                raise HTTPException(status_code=409, detail="這個聲音的固定短句還沒準備好")
+            try:  # 重讀 voice.toml：主機開著時改的語速與停頓上限也會套用
+                voice = load_reference(config.home / "voice" / profile.name)
+            except VoiceError:
+                detail = "這個聲音缺少參考錄音或逐字稿"
+                raise HTTPException(status_code=409, detail=detail) from None
+        if session is not None:
+            for narration_id in body.played_ids:
+                session.mark_played(narration_id)  # 不認得的直接忽略，同 /v1/tour/played
+        if voice is None:
+            return {"current": current_voice}
+        save_current_voice(config.home, voice.name)
+        if on_voice_change is not None:
+            on_voice_change(voice)
+        if session is not None:
+            session.change_voice(voice.key, playing_id=body.playing_id)
+        current_voice = voice.name
+        return {"current": current_voice}
 
     @app.post("/v1/tour/start", dependencies=[authed])
     async def tour_start(body: FixBody) -> dict:
@@ -183,6 +266,7 @@ def create_app(
             "active": current.active,
             "preparing": current.preparing,
             "stopped_reason": current.stopped_reason,
+            "voice": current.voice_key,  # 目前的聲音：App 只收這個聲音的介紹，也藉此跟上主機
             "narrations": [asdict(event) for event in current.narrations_after(after)],
         }
 

@@ -18,7 +18,7 @@ uv run python -m buddy_host --max-llm-calls N    # 真實準備與問答；兩�
 |---|---|
 | `config.toml` | `listen_host`（Tailscale 位址，不接受 `0.0.0.0`）、`listen_port`、`token`、`voice`（用哪個參考聲音，預設 `F2`） |
 | `claude-token` | `claude setup-token` 產生的 OAuth token（只用 Claude Pro 訂閱，不用 API key） |
-| `voice/<名稱>/` | 參考聲音 `ref_24k.wav` 與逐字稿 `ref_text.txt`（缺逐字稿會直接報錯）；選填的 `voice.toml` 是這個聲音的語速與停頓（見下方「聲音設定」） |
+| `voice/<名稱>/` | 參考聲音 `ref_24k.wav` 與逐字稿 `ref_text.txt`（缺逐字稿會直接報錯）；選填的 `voice.toml` 是這個聲音的語速、停頓、App 上的名稱與描述（見下方「聲音設定」），**有 `voice.toml` 的才列在 App 上** |
 | `usage.jsonl` | 每次 Claude 呼叫的用量紀錄 |
 | `journey.json` | 旅程記憶：這趟去過哪裡、永久記錄講過的景點與稿子（是位置歷史，不入 repo；壞檔會改名留存） |
 | `out/`、`cache/` | 合成產物、驗收紀錄、Overpass／Wikipedia 快取 |
@@ -42,7 +42,16 @@ uv run python -m buddy_host.speech --text-file 稿子.txt --name demo --voice M1
 ```toml
 speed = 1.2                      # 語速倍率（0.5～2.0），主動介紹與回答問題都套用
 answer_max_pause_seconds = 0.45  # 只有回答問題時，超過這個長度的停頓縮到這個長度
+display_name = "示範女聲"              # App 上顯示的名稱（預設為資料夾名）
+description = "女聲・溫暖"          # App 上的簡短描述
 ```
+
+- **App 的聲音清單**：只列出有 `voice.toml` 的資料夾（篩選時留下的候選不列）。
+  `GET /v1/voices` 回傳每個聲音的 `name`（資料夾名）、`display_name`、`description`、
+  `key`（聲音鍵）、`phrases_ready`（目前語速的固定短句是否都已產生），以及目前使用中的 `current`；
+  每次請求都重讀硬碟，改了名稱、描述、語速不必重啟。`voice.toml` 寫壞的聲音只略過那一個。
+  `GET /v1/voices/{name}/phrases/{number}` 下載某聲音目前語速的某句短句（不存在回 404）。
+  `current` 是 App 最後選的聲音（見下方「換聲音」）。都需要 `X-Buddy-Token`。
 
 - **語速**：在聲碼器之前把 mel 的時間軸線性插值壓短，再交給聲碼器重新生成聲音，音高與音色不變
   （上游 CosyVoice 的做法）。對成品音檔做時間伸縮（相位聲碼器）試過，聲音怪，不採用。
@@ -52,7 +61,15 @@ answer_max_pause_seconds = 0.45  # 只有回答問題時，超過這個長度的
   被問題打斷時找句子開頭的 `unit_starts` 也照舊。靜音的判斷與 `librosa.effects.split` 相同
   （以整段最大音量為準，低於 35 dB），說話的部分一個取樣都不動，開頭與結尾各留上限的一半。
 - **沒有 `voice.toml` 的聲音一切照舊**：原速（完全走 kittenml 原本的解碼）、不壓停頓。
-- **換聲音**：改 `config.toml` 的 `voice` 後重新啟動。介紹快取是「稿子與聲音無關、音檔依聲音分開」：
+- **換聲音**：在 App 的設定頁點選（`POST /v1/voice`，`{"name": …, "playing_id": …, "played_ids": […]}`）。聲音不存在回 404；
+  固定短句沒準備好、或缺參考錄音／逐字稿回 409；切到目前聲音回 200、只記 `played_ids`。請求立刻回應，
+  合成器在下一個合成單位才換（正在進行的回答整題用舊聲音講完，下一題才換），並重讀該聲音的 `voice.toml`。
+  選擇存在 `voice/current`（原子寫入），重啟時優先於 `config.toml` 的 `voice`（`config.toml` 不會被改寫）；
+  記的聲音不見了就退回 `config.toml`。啟動時目前聲音的固定短句沒準備好，日誌會警告，照常運作。
+  旅程中：已發布、App 還沒回報播完的舊聲音介紹撤下，用新聲音重新合成同一份稿子再發布；`playing_id`
+  （App 正在播、會播完的那段）不撤下。`played_ids`（App 還沒送達的播完回報，加上被問題打斷、不再接續的那段）
+  在撤下之前先記成講過（同 `/v1/tour/played`），不會用新聲音重講。
+  介紹快取是「稿子與聲音無關、音檔依聲音分開」：
   `out/narrations/<景點>.meta.json` 每個景點一份（稿子與指紋），音檔與合成紀錄放
   `out/narrations/<聲音鍵>/`（聲音鍵＝`名稱@語速`，如 `F2@1.2`）。換聲音只重新合成、不會再呼叫 Claude；
   切回用過的聲音直接命中。聲音可設定之前留下的平放音檔不再使用，用到時從稿子重新合成。

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
+import '../audio/audio_interruptions.dart';
 import '../audio/fixed_phrase.dart';
 import '../audio/narration_player.dart';
 import '../audio/phrase_player.dart';
@@ -82,6 +83,7 @@ class TourState {
   const TourState({
     this.active = false,
     this.paused = false,
+    this.headphonesLost = false,
     this.nowPlaying,
     this.stoppedReason,
     this.error,
@@ -94,6 +96,9 @@ class TourState {
 
   /// 使用者按了暫停鍵：主動介紹暫停，繼續之前不會開始新的。
   final bool paused;
+
+  /// 耳機斷線才停下來的：按繼續之前任何聲音（含回答）都不播，免得從喇叭出來。
+  final bool headphonesLost;
   final String? nowPlaying;
 
   /// 主機停止準備的原因（`quota` 等）；畫面提示用，不念出來。
@@ -112,6 +117,7 @@ class TourState {
   TourState copyWith({
     bool? active,
     bool? paused,
+    bool? headphonesLost,
     Object? nowPlaying = _keep,
     Object? stoppedReason = _keep,
     Object? error = _keep,
@@ -121,6 +127,7 @@ class TourState {
   }) => TourState(
     active: active ?? this.active,
     paused: paused ?? this.paused,
+    headphonesLost: headphonesLost ?? this.headphonesLost,
     nowPlaying: identical(nowPlaying, _keep)
         ? this.nowPlaying
         : nowPlaying as String?,
@@ -193,8 +200,13 @@ class TourController extends Notifier<TourState> {
           resume();
       }
     });
+    final headphones = ref
+        .watch(audioInterruptionsProvider)
+        .headphonesLost
+        .listen((_) => _onHeadphonesLost());
     ref.onDispose(() {
       commands.cancel();
+      headphones.cancel();
       _cancelWatching();
     });
     return const TourState();
@@ -210,6 +222,8 @@ class TourController extends Notifier<TourState> {
   /// 可以疊加，每個 begin 都要有對應的 end。
   void beginQuestion() {
     _questionHolds++;
+    // 使用者自己開口問、按試聽：知道會從手機出聲。主動介紹仍然暫停著
+    if (state.headphonesLost) state = state.copyWith(headphonesLost: false);
     if (_questionHolds == 1) unawaited(_interruptNarration());
   }
 
@@ -374,10 +388,17 @@ class TourController extends Notifier<TourState> {
     _syncRemote();
   }
 
+  /// 耳機斷線：看得到地暫停，等使用者按繼續（接回耳機，或就是要用喇叭聽）。
+  void _onHeadphonesLost() {
+    if (!state.active) return;
+    pause();
+    state = state.copyWith(headphonesLost: true);
+  }
+
   void resume() {
     if (!state.active || !state.paused) return;
     _log.add('tour_resume');
-    state = state.copyWith(paused: false);
+    state = state.copyWith(paused: false, headphonesLost: false);
     unawaited(ref.read(narrationPlayerProvider).resume());
     _syncRemote();
     _evaluate();
@@ -680,7 +701,12 @@ class TourController extends Notifier<TourState> {
     try {
       final completed = await ref
           .read(narrationPlayerProvider)
-          .play(bytes, title: item.info.name, start: start);
+          .play(
+            bytes,
+            title: item.info.name,
+            start: start,
+            unitStarts: item.info.unitStarts,
+          );
       _log.add('play_end', {
         'id': item.info.id,
         'completed': completed,

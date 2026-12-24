@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:buddy_tour/audio/audio_interruptions.dart';
 import 'package:buddy_tour/audio/fixed_phrase.dart';
 import 'package:buddy_tour/audio/phrase_player.dart';
 import 'package:buddy_tour/qa/photo_source.dart';
@@ -48,6 +49,7 @@ late FakeVoiceApi voiceApi;
 late FakePlayer previewPlayer;
 late FakePhraseStore phraseStore;
 late FakeAppLog log;
+late AudioInterruptions interruptions;
 late List<List<File>> shared;
 Object? shareError;
 
@@ -73,6 +75,7 @@ Future<void> pumpHome(
   previewPlayer = FakePlayer();
   phraseStore = FakePhraseStore();
   log = FakeAppLog();
+  interruptions = AudioInterruptions();
   shared = [];
   shareError = null;
   await tester.pumpWidget(
@@ -97,6 +100,7 @@ Future<void> pumpHome(
         previewPlayerProvider.overrideWithValue(previewPlayer),
         phraseStoreProvider.overrideWithValue(phraseStore),
         appLogProvider.overrideWithValue(log),
+        audioInterruptionsProvider.overrideWithValue(interruptions),
         shareFilesProvider.overrideWithValue((files, {origin}) async {
           if (shareError != null) throw shareError!;
           shared.add(files);
@@ -552,6 +556,19 @@ void main() {
     await tester.tap(find.byKey(const Key('tour-pause')));
     await tester.pumpAndSettle();
     expect(find.text('暫停介紹'), findsOneWidget);
+  });
+
+  testWidgets('losing the headphones says why it went quiet', (tester) async {
+    await pumpHome(tester, ConnectionStatus.connected);
+    await tester.tap(find.byKey(const Key('tour-toggle')));
+    await tester.pumpAndSettle();
+    interruptions.loseHeadphones();
+    await tester.pump();
+    expect(find.text('耳機斷線，已暫停'), findsOneWidget);
+
+    await tester.tap(find.text('繼續介紹'));
+    await tester.pump();
+    expect(find.text('陪你走，有好內容再開口'), findsOneWidget);
   });
 
   testWidgets('the traveler choices are remembered and sent on departure', (

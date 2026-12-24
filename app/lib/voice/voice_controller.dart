@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
+import '../audio/audio_interruptions.dart';
 import '../audio/fixed_phrase.dart';
 import '../audio/narration_player.dart';
 import '../host/host_connection.dart';
@@ -94,7 +96,19 @@ class VoiceController extends Notifier<VoiceState> {
   Future<void> _choosing = Future.value(); // 換聲音的請求照點選的順序一個一個送
 
   @override
-  VoiceState build() => VoiceState(current: _remembered());
+  VoiceState build() {
+    // 耳機斷線：試聽就停掉，不從喇叭播出來
+    final headphones = ref
+        .watch(audioInterruptionsProvider)
+        .headphonesLost
+        .listen((_) {
+          if (state.previewing != null) {
+            unawaited(ref.read(previewPlayerProvider).stop());
+          }
+        });
+    ref.onDispose(headphones.cancel);
+    return VoiceState(current: _remembered());
+  }
 
   CurrentVoice? _remembered() {
     final prefs = ref.read(sharedPreferencesProvider);

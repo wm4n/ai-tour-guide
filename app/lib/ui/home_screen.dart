@@ -141,7 +141,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   ),
                   const SizedBox(height: 16),
                   Text(
-                    tour.paused
+                    tour.headphonesLost
+                        ? '耳機斷線，已暫停'
+                        : tour.paused
                         ? '主動介紹已暫停'
                         : (tour.nowPlaying != null
                               ? '正在介紹：${tour.nowPlaying}'

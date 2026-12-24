@@ -126,6 +126,7 @@ class QaController extends Notifier<QaState> {
   Future<void> _audio = Future.value(); // 要念、要播的東西排成一列，一件一件來
   Future<void>? _starting; // 最近一次「開麥克風」；沒收乾淨之前，下一次不能開始
   String? _answerId; // 主機已經收下、還在等的答案；放棄時要通知主機
+  Completer<void>? _headphones; // 耳機斷了：要播的東西等在這裡
   bool _disposed = false;
 
   @override
@@ -142,11 +143,28 @@ class QaController extends Notifier<QaState> {
           state.phase != QaPhase.idle) {
         unawaited(cancel());
       }
+      if ((previous?.headphonesLost ?? false) != next.headphonesLost) {
+        _onHeadphones(lost: next.headphonesLost);
+      }
     });
     return const QaState();
   }
 
   DateTime get _now => ref.read(clockProvider)();
+
+  /// 耳機斷線：正在播的回答也停在原地，之後的各段等使用者按「繼續介紹」才播。
+  void _onHeadphones({required bool lost}) {
+    final player = ref.read(answerPlayerProvider);
+    if (!lost) {
+      _headphones?.complete();
+      _headphones = null;
+      // 因為旅程結束而解除的不接著播（cancel 會停掉它）
+      if (ref.read(tourProvider).active) unawaited(player.resume());
+    } else if (state.phase == QaPhase.asking ||
+        state.phase == QaPhase.answering) {
+      unawaited(player.pause());
+    }
+  }
 
   /// 按下：開始聽。
   Future<void> press() async {
@@ -451,7 +469,8 @@ class QaController extends Notifier<QaState> {
       final completed = await ref
           .read(answerPlayerProvider)
           // 各段之間不釋放：其他 App 的音量先壓著，整個答案播完才恢復
-          .play(bytes, title: '回答', releaseFocus: false);
+          // 被來電打斷就從這一段的開頭接著播（主機沒給段內各句的起點）
+          .play(bytes, title: '回答', unitStarts: const [0], releaseFocus: false);
       _log.add('answer_play_end', {'index': index, 'completed': completed});
     });
   }
@@ -551,6 +570,10 @@ class QaController extends Notifier<QaState> {
 
   void _enqueue(int generation, Future<void> Function() task) {
     _audio = _audio.then((_) async {
+      while (generation == _generation &&
+          ref.read(tourProvider).headphonesLost) {
+        await (_headphones ??= Completer<void>()).future;
+      }
       if (generation != _generation) return;
       try {
         await task();

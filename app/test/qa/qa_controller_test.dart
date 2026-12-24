@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:buddy_tour/audio/audio_interruptions.dart';
 import 'package:buddy_tour/audio/fixed_phrase.dart';
 import 'package:buddy_tour/audio/phrase_player.dart';
 import 'package:buddy_tour/diagnostics/app_log.dart';
@@ -33,6 +34,7 @@ class QaHarness {
   final remote = FakeRemote();
   final phrases = FakePhrases();
   final log = FakeAppLog();
+  final interruptions = AudioInterruptions();
   var now = DateTime(2026, 10, 20, 15, 0);
   late ProviderContainer container;
 
@@ -79,6 +81,7 @@ Future<QaHarness> makeQaHarness({
       remoteControlsProvider.overrideWithValue(h.remote),
       phrasePlayerProvider.overrideWithValue(h.phrases),
       appLogProvider.overrideWithValue(h.log),
+      audioInterruptionsProvider.overrideWithValue(h.interruptions),
       clockProvider.overrideWithValue(() => h.now),
       tourTickIntervalProvider.overrideWithValue(const Duration(hours: 1)),
       qaApiProvider.overrideWithValue(h.qaApi),
@@ -112,6 +115,86 @@ NarrationInfo info(String id, {int seq = 1}) => NarrationInfo(
 );
 
 void main() {
+  group('losing the headphones while answering', () {
+    Future<QaHarness> answering({int segments = 2}) async {
+      final h = await makeQaHarness();
+      h.qaApi.answers = [poll(status: AnswerStatus.done, segments: segments)];
+      await h.ask();
+      expect(h.answerPlayer.played, ['a1:0']);
+      return h;
+    }
+
+    test('the answer waits and goes on when the user continues', () async {
+      final h = await answering();
+      h.interruptions.loseHeadphones();
+      await h.settle();
+      expect(h.answerPlayer.events.last, 'pause');
+      expect(h.container.read(tourProvider).paused, isTrue);
+
+      h.tour.resume();
+      expect(h.answerPlayer.events.last, 'resume');
+      await h.finishSegment();
+      await h.finishSegment();
+      expect(h.answerPlayer.played, ['a1:0', 'a1:1']);
+      expect(h.state.phase, QaPhase.idle);
+    });
+
+    test('the next segment does not start on the speaker', () async {
+      final h = await answering();
+      h.interruptions.loseHeadphones();
+      await h.finishSegment(); // 剛好在播完的那一刻斷線
+      expect(h.answerPlayer.played, ['a1:0']);
+
+      h.tour.resume();
+      await h.settle();
+      expect(h.answerPlayer.played, ['a1:0', 'a1:1']);
+    });
+
+    test('ending the tour while waiting leaves nothing stuck', () async {
+      final h = await answering();
+      h.interruptions.loseHeadphones();
+      await h.finishSegment();
+      await h.tour.end();
+      await h.settle();
+      expect(h.state.phase, QaPhase.idle);
+      expect(h.answerPlayer.events, isNot(contains('resume'))); // 不能從喇叭冒出來
+
+      await h.tour.start();
+      await h.ask();
+      expect(h.answerPlayer.played, ['a1:0', 'a2:0']);
+    });
+
+    test('while still listening the recording is left alone', () async {
+      final h = await makeQaHarness();
+      await h.qa.press();
+      h.interruptions.loseHeadphones();
+      await h.settle();
+
+      expect(h.answerPlayer.events, isEmpty);
+      expect(h.state.phase, QaPhase.listening);
+    });
+  });
+
+  test('an interrupted answer goes on from the start of its segment', () async {
+    final h = await makeQaHarness();
+    h.qaApi.answers = [poll(status: AnswerStatus.done, segments: 1)];
+    await h.ask();
+
+    expect(h.answerPlayer.unitStartsGiven.single, [0]);
+  });
+
+  test('a segment the player gave up on does not block the answer', () async {
+    final h = await makeQaHarness();
+    h.qaApi.answers = [poll(status: AnswerStatus.done, segments: 2)];
+    await h.ask();
+    h.answerPlayer.abandon();
+    await h.settle();
+    expect(h.answerPlayer.played, ['a1:0', 'a1:1']);
+    h.answerPlayer.abandon();
+    await h.settle();
+    expect(h.state.phase, QaPhase.idle);
+  });
+
   group('diagnostics log', () {
     test('records an answer from the question to the last segment', () async {
       final h = await makeQaHarness();

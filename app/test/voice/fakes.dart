@@ -122,6 +122,7 @@ class BrokenPlayer extends FakePlayer {
     Uint8List wav, {
     required String title,
     Duration start = Duration.zero,
+    List<double> unitStarts = const [],
     bool releaseFocus = true,
   }) async {
     super.play(wav, title: title, start: start, releaseFocus: releaseFocus);

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:buddy_tour/audio/audio_interruptions.dart';
 import 'package:buddy_tour/audio/fixed_phrase.dart';
 import 'package:buddy_tour/audio/phrase_player.dart';
 import 'package:buddy_tour/audio/remote_controls.dart';
@@ -36,6 +37,7 @@ class Harness {
   final remote = FakeRemote();
   final phrases = FakePhrases();
   final log = FakeAppLog();
+  final interruptions = AudioInterruptions();
   var now = DateTime(2026, 10, 20, 15, 0);
   late ProviderContainer container;
 
@@ -77,6 +79,7 @@ Future<Harness> makeHarness({
       remoteControlsProvider.overrideWithValue(h.remote),
       phrasePlayerProvider.overrideWithValue(h.phrases),
       appLogProvider.overrideWithValue(h.log),
+      audioInterruptionsProvider.overrideWithValue(h.interruptions),
       clockProvider.overrideWithValue(() => h.now),
       playbackPolicyProvider.overrideWithValue(policy),
       tourTickIntervalProvider.overrideWithValue(const Duration(hours: 1)),
@@ -90,6 +93,116 @@ Future<Harness> makeHarness({
 }
 
 void main() {
+  group('losing the headphones', () {
+    Future<Harness> playing() async {
+      final api = FakeTourApi()..queue([info('A')]);
+      final h = await makeHarness(api: api);
+      h.location.first = nearFix();
+      await h.tour.start();
+      await h.tick();
+      expect(h.player.played, ['A']);
+      return h;
+    }
+
+    test('pauses visibly instead of moving to the speaker', () async {
+      final h = await playing();
+      h.interruptions.loseHeadphones();
+      await h.settle();
+
+      expect(h.state.paused, isTrue);
+      expect(h.state.headphonesLost, isTrue);
+      expect(h.player.events.last, 'pause');
+      expect(h.remote.updates.last.paused, isTrue);
+    });
+
+    test('continuing picks the narration up again', () async {
+      final h = await playing();
+      h.interruptions.loseHeadphones();
+      h.tour.resume();
+
+      expect(h.state.paused, isFalse);
+      expect(h.state.headphonesLost, isFalse);
+      expect(h.player.events.last, 'resume');
+    });
+
+    test('between narrations nothing new starts until continued', () async {
+      final h = await makeHarness();
+      h.location.first = nearFix();
+      await h.tour.start();
+      h.interruptions.loseHeadphones();
+      h.api.queue([info('A')]);
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      h.tour.resume();
+      await h.settle();
+      expect(h.player.played, ['A']);
+    });
+
+    test('is also shown when the user had already paused', () async {
+      final h = await playing();
+      h.tour.pause();
+      h.interruptions.loseHeadphones();
+
+      expect(h.state.headphonesLost, isTrue);
+    });
+
+    test('asking something afterwards may use the speaker', () async {
+      final h = await playing();
+      h.interruptions.loseHeadphones();
+      h.tour.beginQuestion(); // 使用者拿著手機自己開口問
+
+      expect(h.state.headphonesLost, isFalse);
+      expect(h.state.paused, isTrue); // 主動介紹仍然暫停
+    });
+
+    test('means nothing without a tour', () async {
+      final h = await makeHarness();
+      h.interruptions.loseHeadphones();
+
+      expect(h.state.paused, isFalse);
+      expect(h.state.headphonesLost, isFalse);
+    });
+  });
+
+  test('the player is told where the sentences start', () async {
+    final api = FakeTourApi()
+      ..queue([
+        const NarrationInfo(
+          seq: 1,
+          id: 'A',
+          name: '景點A',
+          lat: placeLat,
+          lon: placeLon,
+          audioSeconds: 30,
+          unitStarts: [0, 10, 20],
+        ),
+      ]);
+    final h = await makeHarness(api: api);
+    h.location.first = nearFix();
+    await h.tour.start();
+    await h.tick();
+
+    expect(h.player.unitStartsGiven.single, [0, 10, 20]);
+  });
+
+  test('a narration the player gave up on makes room for the next', () async {
+    final api = FakeTourApi()..queue([info('A'), info('B', seq: 2)]);
+    final h = await makeHarness(
+      api: api,
+      policy: const PlaybackPolicy(minGap: Duration.zero),
+    );
+    h.location.first = nearFix();
+    await h.tour.start();
+    await h.tick();
+    h.player.abandon();
+    await h.settle();
+    await h.tick();
+
+    expect(h.player.played, ['A', 'B']);
+    expect(api.played, isEmpty); // 沒播完，不算講過
+  });
+
   group('diagnostics log', () {
     test('records every fix with its accuracy', () async {
       final h = await makeHarness();

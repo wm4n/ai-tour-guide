@@ -1,12 +1,14 @@
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio/audio_focus.dart';
+import 'audio/audio_interruptions.dart';
 import 'audio/audio_service_remote_controls.dart';
 import 'audio/just_audio_narration_player.dart';
 import 'audio/phrase_player.dart';
@@ -38,6 +40,8 @@ Future<void> main() async {
   final documents = await getApplicationDocumentsDirectory();
   final phraseStore = FilePhraseStore(Directory('${documents.path}/phrases'));
   await configureAudioSession();
+  final interruptions = AudioInterruptions(log: log)
+    ..listenTo(await AudioSession.instance);
   final remote = await AudioService.init(
     builder: TourAudioHandler.new,
     config: const AudioServiceConfig(
@@ -63,16 +67,20 @@ Future<void> main() async {
           ref.onDispose(player.dispose);
           return player;
         }),
+        audioInterruptionsProvider.overrideWithValue(interruptions),
         remoteControlsProvider.overrideWithValue(remote),
         locationSourceProvider.overrideWithValue(GeolocatorLocationSource()),
         narrationPlayerProvider.overrideWith((ref) {
-          final player = JustAudioNarrationPlayer();
+          final player = JustAudioNarrationPlayer(interruptions: interruptions);
           ref.onDispose(player.dispose);
           return player;
         }),
         // 答案各段另用一個播放器與暫存檔，不和主動介紹互相覆蓋
         answerPlayerProvider.overrideWith((ref) {
-          final player = JustAudioNarrationPlayer(fileName: 'buddy_answer.wav');
+          final player = JustAudioNarrationPlayer(
+            fileName: 'buddy_answer.wav',
+            interruptions: interruptions,
+          );
           ref.onDispose(player.dispose);
           return player;
         }),
@@ -80,6 +88,7 @@ Future<void> main() async {
         previewPlayerProvider.overrideWith((ref) {
           final player = JustAudioNarrationPlayer(
             fileName: 'buddy_preview.wav',
+            interruptions: interruptions,
           );
           ref.onDispose(player.dispose);
           return player;

@@ -176,6 +176,9 @@ class FakePlayer implements NarrationPlayer {
   final played = <String>[];
   final events = <String>[];
 
+  /// 每次 play 給的各句起點。
+  final unitStartsGiven = <List<double>>[];
+
   /// 每次 play 從哪裡開始。
   final starts = <Duration>[];
 
@@ -191,8 +194,10 @@ class FakePlayer implements NarrationPlayer {
     Uint8List wav, {
     required String title,
     Duration start = Duration.zero,
+    List<double> unitStarts = const [],
     bool releaseFocus = true,
   }) {
+    unitStartsGiven.add(unitStarts);
     played.add(String.fromCharCodes(wav));
     events.add('play:$title');
     starts.add(start);
@@ -206,6 +211,11 @@ class FakePlayer implements NarrationPlayer {
 
   @override
   Future<void> release() async => events.add('release');
+
+  /// 播放器放棄這一段（例如系統停掉了聲音）。
+  void abandon() {
+    if (_current?.isCompleted == false) _current!.complete(false);
+  }
 
   /// 自然播完。
   void finish() {

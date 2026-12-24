@@ -565,3 +565,16 @@ M3 上的驗證（2026-12-12；暫存家目錄、label `com.wm4n.buddy-host.test
 - 丟棄原因由 `PlaybackPolicy.staleReason` 給，判斷和 `decide` 用同一份規則。
 
 驗證：App 401 項、analyze 乾淨；iOS 模擬器建得起來、啟動後紀錄檔有寫入。分享選單與鎖屏期間的紀錄待實機（`docs/device-verification.md` 第 6 節）。
+
+## #52 來電或耳機斷線後能恢復（2026-12-25，分支 `feat/audio-interruption`）
+
+- 根因：just_audio 自己處理中斷時，iOS 沒給「可以接著播」就永遠不再播；audio session 啟用失敗時它的 `play()` 不返回。我們的播放器又只等「播完」或 `stop()`。
+- `AudioInterruptions`（所有播放器共用）接 audio session 的中斷與耳機斷線。`JustAudioNarrationPlayer` 關掉 just_audio 的自動處理，自己來：
+  - 中斷：暫停，結束後從 `resumePoint` 算出的句子開頭接著播；回答沒有各句起點，從那一段的開頭。沒收到結束通知就每分鐘試一次。
+  - 逾時保險：剩餘長度＋5 秒還沒播完就放棄這一段（不算講過）。使用者暫停與中斷期間不計時。載入超過 10 秒也放棄。
+  - audio session 啟用失敗：不在中斷中就一分鐘後再試，第三次失敗放棄這一段。
+- 耳機斷線：旅程進入 `paused`＋`headphonesLost`，畫面顯示「耳機斷線，已暫停」；回答停在原地、後面各段等「繼續介紹」；試聽直接停掉。iOS 說舊裝置不見時先看目前輸出，還是耳機（例如按住說話時 AirPods 換成通話模式）就不算。
+- `releaseAudioFocus` 失敗只記下來，不再讓整段播放變成失敗；沒有在播時 `pause()` 不動 audio session（可能正在錄音）。
+- 假播放平台抽到 `app/test/support/fake_just_audio.dart`。
+
+驗證：App 435 項、analyze 乾淨；舊播放器跑新測試有 8 項紅燈（含卡住）；拿掉逾時、重試、暫停停錶、句首接續、回答等待等 7 處，測試都會紅。iOS 實際通知待實機（`docs/device-verification.md` 第 7 節）。

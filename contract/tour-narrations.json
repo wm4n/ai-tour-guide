@@ -12,7 +12,8 @@
       "lon": 121.5103,
       "audio_seconds": 34.7,
       "voice": "F2@1.2",
-      "unit_starts": []
+      "unit_starts": [],
+      "fresh_seconds": null
     }
   ]
 }

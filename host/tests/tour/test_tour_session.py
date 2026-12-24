@@ -78,6 +78,7 @@ class FakePreparer:
         trip=None,
         recent_topics=(),
         told_before=None,
+        only_ids=None,
         **_,
     ):
         self.calls.append(
@@ -88,6 +89,7 @@ class FakePreparer:
                 "recent_topics": tuple(recent_topics),
                 "told_before": dict(told_before or {}),
                 "trip": trip,
+                "only_ids": set(only_ids) if only_ids is not None else None,
             }
         )
         self.running += 1
@@ -97,7 +99,11 @@ class FakePreparer:
                 await self.gate.wait()
             result = self.results.pop(0) if self.results else []
             for name in self.unvoiced.pop(0) if self.unvoiced else []:
-                on_unvoiced(narration(name, self.tmp_path, self.voice_key))
+                on_unvoiced(
+                    narration(name, self.tmp_path, self.voice_key)
+                    if isinstance(name, str)
+                    else name
+                )
             if isinstance(result, VoicesFailedError) and self.writes and on_written:
                 on_written()  # 稿子寫好了才輪得到合成
             if isinstance(result, Exception):
@@ -556,7 +562,8 @@ async def test_a_second_start_soon_after_continues_the_trip_and_does_not_repeat_
     await second.wait_idle()
 
     assert outcome.resumed is True
-    assert preparer.calls[0]["recent_topics"] == ("A",)
+    assert preparer.calls[0]["recent_topics"] == ()  # 一小時前講的，不能再說「剛剛」
+    assert set(preparer.calls[0]["told_before"]) == {"wiki:A"}
     assert "wiki:A" in preparer.calls[0]["exclude_ids"]
 
 
@@ -1490,3 +1497,210 @@ async def test_the_preparer_is_told_which_trip_it_is(tmp_path):
 
     first, resumed, new = (call["trip"] for call in preparer.calls)
     assert first == resumed != new
+
+
+# --- 在景點附近停很久（issue #66） ---
+
+HOUR = 3600.0
+
+
+def near(name: str, tmp_path: Path, script: str, meters: float = 100) -> PreparedNarration:
+    where = north_of(START, meters)
+    return dataclasses.replace(
+        narration(name, tmp_path), script=script, lat=where.lat, lon=where.lon
+    )
+
+
+async def long_stop(tmp_path, script: str, *, later=(), meters: float = 100):
+    """講完 A，接著準備好 B（稿子是 `script`），人就停在附近不動。"""
+    clock = WallClock()
+    preparer = FakePreparer(tmp_path, [["A"], [near("B", tmp_path, script, meters)], *later])
+    session = TourSession(
+        preparer, reprepare_distance_m=100, wall_clock=clock, journey=JourneyMemory(None)
+    )
+    session.start(fix())
+    await session.wait_idle()
+    session.mark_played("wiki:A")
+    clock.now += 60
+    session.report(fix(north_of(START, 150)))
+    await session.wait_idle()
+    assert [e.name for e in session.narrations_after(1)] == ["B"]
+    return clock, preparer, session
+
+
+async def stay(clock, session, seconds: float) -> None:
+    """站著不動：沒有位置回報，只有輪詢。"""
+    for _ in range(int(seconds // 300)):
+        clock.now += 300
+        session.prepare_if_needed()
+        await session.wait_idle()
+
+
+async def test_a_timeless_script_is_kept_for_as_long_as_we_stay(tmp_path):
+    clock, preparer, session = await long_stop(tmp_path, "這間廟有兩百年了")
+
+    await stay(clock, session, 3 * HOUR)
+
+    assert len(preparer.calls) == 2  # 沒有多準備
+    [event] = session.narrations_after(1)
+    assert event.expires_at is None
+    assert session.audio_path("wiki:B") is not None
+
+
+async def test_a_script_that_says_just_now_is_rewritten_once_while_we_are_near(tmp_path):
+    again = near("B", tmp_path, "這間廟有兩百年了")
+    clock, preparer, session = await long_stop(tmp_path, "跟剛剛的 A 比", later=[[again]])
+    [first] = session.narrations_after(1)
+
+    await stay(clock, session, 3 * HOUR)
+
+    assert len(preparer.calls) == 3
+    call = preparer.calls[2]
+    assert call["only_ids"] == {"wiki:B"}  # 不順便準備別的地方
+    assert "wiki:B" not in call["exclude_ids"]
+    assert call["recent_topics"] == ()  # A 已經不是「剛剛」了
+    [second] = session.narrations_after(first.seq)
+    assert (second.id, second.expires_at) == ("wiki:B", None)
+    assert session.narrations_after(0)[-1] == second
+    assert [e.id for e in session.narrations_after(0)].count("wiki:B") == 1  # 舊的撤下了
+
+
+async def test_the_old_script_is_gone_before_it_says_something_wrong(tmp_path):
+    clock, preparer, session = await long_stop(tmp_path, "跟剛剛的 A 比", later=[[]])
+    [event] = session.narrations_after(1)
+    assert event.expires_at == clock.now - 60 + 45 * 60  # 從 A 講完算 45 分鐘
+
+    clock.now = event.expires_at - 1
+    session.prepare_if_needed()
+    assert session.audio_path("wiki:B") is not None
+    clock.now = event.expires_at + 61  # 多留一分鐘，App 先發現過期
+    session.prepare_if_needed()
+    assert session.audio_path("wiki:B") is None
+    await session.wait_idle()
+
+
+async def test_having_left_it_is_not_rewritten_until_we_come_back(tmp_path):
+    clock, preparer, session = await long_stop(tmp_path, "跟剛剛的 A 比", meters=1500)
+
+    await stay(clock, session, HOUR)
+    assert len(preparer.calls) == 2
+
+    session.report(fix(north_of(START, 1200)))  # 走回去：照一般規則準備，不再排除它
+    await session.wait_idle()
+    assert "wiki:B" not in preparer.calls[2]["exclude_ids"]
+    assert preparer.calls[2]["only_ids"] is None
+
+
+async def test_one_that_was_heard_is_never_rewritten(tmp_path):
+    clock, preparer, session = await long_stop(tmp_path, "跟剛剛的 A 比")
+    session.mark_played("wiki:B")
+
+    await stay(clock, session, HOUR)
+
+    assert len(preparer.calls) == 2
+
+
+async def test_heard_while_it_was_being_rewritten_still_counts_and_is_not_repeated(tmp_path):
+    again = near("B", tmp_path, "這間廟有兩百年了")
+    clock, preparer, session = await long_stop(tmp_path, "跟剛剛的 A 比", later=[[again]])
+    [first] = session.narrations_after(1)
+    preparer.gate = asyncio.Event()
+    clock.now += HOUR
+    session.prepare_if_needed()
+    await asyncio.sleep(0)
+
+    assert session.mark_played("wiki:B") is True  # App 暫停了很久才播完舊的那一份
+    preparer.gate.set()
+    await session.wait_idle()
+
+    assert session.narrations_after(first.seq) == []
+
+
+async def test_the_time_of_day_moves_on_even_when_the_phone_does_not(tmp_path):
+    again = near("B", tmp_path, "這間廟有兩百年了")
+    clock, preparer, session = await long_stop(tmp_path, "這個下午很適合", later=[[again]])
+
+    await stay(clock, session, 1.9 * HOUR)  # 15:00 起算，17:00 前都還是下午
+    assert len(preparer.calls) == 2
+    await stay(clock, session, 0.5 * HOUR)
+
+    assert len(preparer.calls) == 3
+    assert preparer.calls[2]["traveler"].local_time.hour == 17  # 不是最後一次回報的 15:00
+
+
+@pytest.mark.parametrize(
+    "stopped",
+    [LlmBudgetExhaustedError("x"), QuotaExceededError("x", resets_at=2_000_000.0)],
+    ids=["budget", "quota"],
+)
+async def test_nothing_is_rewritten_when_claude_is_not_available(tmp_path, stopped):
+    clock, preparer, session = await long_stop(tmp_path, "跟剛剛的 A 比", later=[stopped])
+    session.report(fix(north_of(START, 300)))
+    await session.wait_idle()
+    assert len(preparer.calls) == 3
+
+    await stay(clock, session, HOUR)
+
+    assert len(preparer.calls) == 3
+    assert session.audio_path("wiki:B") is None
+
+
+async def test_changing_the_voice_leaves_an_expired_script_alone(tmp_path):
+    clock, preparer, session = await long_stop(tmp_path, "跟剛剛的 A 比", meters=1500)
+    await stay(clock, session, HOUR)
+
+    session.change_voice("M1@1.2")
+    await session.wait_idle()
+
+    assert preparer.revoiced == []
+
+
+async def test_a_script_redone_in_another_voice_still_goes_stale(tmp_path):
+    again = near("B", tmp_path, "這間廟有兩百年了")
+    clock, preparer, session = await long_stop(tmp_path, "跟剛剛的 A 比", later=[[again]])
+    session.change_voice("M1@1.2")
+    await session.wait_idle()
+    assert session.narrations_after(1)[-1].expires_at is not None
+
+    await stay(clock, session, HOUR)
+
+    assert preparer.calls[2]["only_ids"] == {"wiki:B"}
+    assert "wiki:B" not in preparer.calls[2]["exclude_ids"]
+
+
+async def test_a_script_voiced_only_later_goes_stale_as_if_voiced_at_once(tmp_path):
+    clock, mono = WallClock(), WallClock()
+    preparer = FakePreparer(tmp_path, [["A"], ["C"]])
+    session = TourSession(
+        preparer,
+        reprepare_distance_m=100,
+        wall_clock=clock,
+        monotonic=mono,
+        journey=JourneyMemory(None),
+    )
+    session.start(fix())
+    await session.wait_idle()
+    session.mark_played("wiki:A")
+    told_at = clock.now
+    preparer.unvoiced = [[near("B", tmp_path, "跟剛剛的 A 比")]]  # 這一段先合成失敗
+    session.report(fix(north_of(START, 150)))
+    await session.wait_idle()
+
+    clock.now += 600
+    mono.now += 600
+    session.prepare_if_needed()  # 補做
+    await session.wait_idle()
+
+    [event] = [e for e in session.narrations_after(0) if e.id == "wiki:B"]
+    assert event.expires_at == told_at + 45 * 60
+
+
+async def test_a_new_script_after_a_long_break_does_not_hear_about_just_now(tmp_path):
+    clock, preparer, session = await long_stop(tmp_path, "這間廟有兩百年了")
+    assert preparer.calls[1]["recent_topics"] == ("A",)
+
+    clock.now += HOUR
+    session.report(fix(north_of(START, 400)))
+    await session.wait_idle()
+
+    assert preparer.calls[2]["recent_topics"] == ()

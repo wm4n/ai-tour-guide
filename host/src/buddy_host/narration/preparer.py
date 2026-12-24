@@ -16,6 +16,7 @@ from typing import Protocol
 from buddy_host.files import replacing
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
+from buddy_host.narration.freshness import says_just_now
 from buddy_host.narration.prompt import ScriptContext, build_script_request, load_persona
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.narration.wording import DEFAULT_TERMS_FILE, Finding, find_issues, load_terms
@@ -100,6 +101,13 @@ class _Unvoiced:
     fits: tuple
     script: str
     issues: list[Finding]
+    recent_topics: tuple[str, ...]  # 寫稿時「這趟剛介紹過」的
+
+    def still_true(self, fits: tuple, recent_topics: tuple[str, ...]) -> bool:
+        """之後又講了別的地方沒關係；說「剛剛的 A」的，A 要還是剛講過的。"""
+        return self.fits == fits and (
+            not says_just_now(self.script) or set(self.recent_topics) <= set(recent_topics)
+        )
 
 
 def _read_meta(path: Path) -> dict | None:
@@ -190,6 +198,7 @@ class AreaPreparer:
         on_voiced: Callable[[], None] | None = None,
         on_unvoiced: Callable[[PreparedNarration], None] | None = None,
         trip: float | None = None,
+        only_ids: Collection[str] | None = None,
     ) -> list[PreparedNarration]:
         """on_ready：每做好一段就呼叫（合成很慢，呼叫端不必等整批）。
 
@@ -197,6 +206,7 @@ class AreaPreparer:
         on_voiced：真的合成並存好一段就呼叫（用快取的不算），同理。
         on_unvoiced：有稿子、但合成或存檔失敗的那一段（沒有音檔）；之後交給 `revoice` 就能補做。
         trip：哪一趟；沒做成聲音的稿子只留給同一趟用。
+        only_ids：只準備這幾個地方（稿子過期要重寫的），不順便挑別的。
 
         每一段都用做好當下的聲音：中途換了聲音，還沒做好的直接用新聲音合成，已寫好或寫到一半的
         稿子都不浪費。
@@ -206,7 +216,11 @@ class AreaPreparer:
         稿子會留著，重試時不必再找 Claude。
         """
         ranked = await self._ranked(
-            location, self._limit, exclude_ids=exclude_ids, recent_themes=recent_themes
+            location,
+            self._limit if only_ids is None else len(only_ids),
+            exclude_ids=exclude_ids,
+            recent_themes=recent_themes,
+            only_ids=only_ids,
         )
 
         told = told_before or {}
@@ -228,7 +242,7 @@ class AreaPreparer:
             item.candidate.id: (unvoiced.script, unvoiced.issues)
             for item in ranked
             if (unvoiced := self._unvoiced.get(item.candidate.id))
-            and unvoiced.fits == fits[item.candidate.id]
+            and unvoiced.still_true(fits[item.candidate.id], tuple(recent_topics))
         }
         # 稿子還能用的不必再寫（有這個聲音的音檔就直接用，沒有就拿舊稿重新合成）；其餘的稿子
         # 同時開寫，合成（只有一個模型）再依序進行
@@ -276,7 +290,9 @@ class AreaPreparer:
                 if on_written and item.candidate.id in scripts:
                     on_written()
                 candidate = item.candidate
-                self._unvoiced[candidate.id] = _Unvoiced(fits[candidate.id], script, issues)
+                self._unvoiced[candidate.id] = _Unvoiced(
+                    fits[candidate.id], script, issues, tuple(recent_topics)
+                )
                 base = PreparedNarration(  # 音檔與秒數由合成填上
                     candidate.id,
                     candidate.name,
@@ -369,10 +385,13 @@ class AreaPreparer:
         *,
         exclude_ids: Collection[str] = (),
         recent_themes: Collection[str] = (),
+        only_ids: Collection[str] | None = None,
     ) -> list[Ranked]:
         snapped = (round(location.lat, SNAP_DECIMALS), round(location.lon, SNAP_DECIMALS))
         query_radius = self._radius_m + SNAP_MARGIN_M
         merged = await gather_candidates(self._overpass, self._wiki, *snapped, query_radius)
+        if only_ids is not None:
+            merged = [candidate for candidate in merged if candidate.id in only_ids]
         return rank(
             merged,
             location,

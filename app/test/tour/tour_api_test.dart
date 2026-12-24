@@ -215,6 +215,24 @@ void main() {
     expect(poll.voice, 'F2@1.2');
     expect(poll.narrations.single.voice, 'F2@1.2');
     expect(poll.narrations.single.id, 'wiki:霞海城隍廟');
+    expect(poll.narrations.single.freshFor, isNull); // 稿子不會過期
+  });
+
+  test('how long a script stays true comes from the host', () {
+    NarrationInfo parse(Map<String, Object?> extra) => NarrationInfo.fromJson({
+      'seq': 1,
+      'id': 'a',
+      'name': 'A',
+      'lat': 25.0,
+      'lon': 121.5,
+      'audio_seconds': 34.7,
+      ...extra,
+    });
+
+    expect(parse({'fresh_seconds': 600}).freshFor, const Duration(minutes: 10));
+    expect(parse({'fresh_seconds': null}).freshFor, isNull);
+    // 舊主機不知道稿子會不會過期：照原本的 30 分鐘
+    expect(parse({}).freshFor, const Duration(minutes: 30));
   });
 
   test('poll parses the host saying that writing keeps failing', () async {

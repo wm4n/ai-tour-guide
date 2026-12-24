@@ -207,7 +207,7 @@ class TourController extends Notifier<TourState> {
   final _audio = <String, _Audio>{}; // 佇列裡每一段的音檔：抓好了才輪得到它播
   final _farFixes = <String, int>{}; // 佇列裡的介紹連續幾筆定位都太遠
   static const _farFixesToDrop = 3; // 一兩筆可能只是漂移
-  final _setAside = <NarrationInfo>[]; // 走遠了收起來的：走回來再抓一次音檔
+  final _setAside = <QueuedNarration>[]; // 走遠了收起來的：走回來再抓一次音檔
   final _seen = <String>{};
   int _questionHolds = 0; // 使用者正在發問、等答案或聽答案：不開始新的主動介紹
   // 使用者點了新聲音、還沒換好或失敗：不開始任何介紹（正在播的照常播完）。
@@ -324,9 +324,9 @@ class TourController extends Notifier<TourState> {
       _drop(item, 'voice_changed');
       _seen.remove(item.info.id);
     }
-    _setAside.removeWhere((info) {
-      if (_inCurrentVoice(info)) return false;
-      _seen.remove(info.id);
+    _setAside.removeWhere((item) {
+      if (_inCurrentVoice(item.info)) return false;
+      _seen.remove(item.info.id);
       return true;
     });
   }
@@ -699,6 +699,7 @@ class TourController extends Notifier<TourState> {
       }
       final voice = poll.voice;
       if (voice != null && voice != _voiceKey) _followHost(voice);
+      _dropStale(); // 主機可能剛好送來重寫的那一份（同一個 id），要進得來
       for (final info in poll.narrations) {
         if (info.seq > _cursor) _cursor = info.seq;
         // 換聲音之前做好的：主機會用新聲音重做（同一個 id、新的 seq）
@@ -710,7 +711,7 @@ class TourController extends Notifier<TourState> {
             'lat': info.lat,
             'lon': info.lon,
           });
-          _enqueue(info);
+          _enqueue(QueuedNarration(info, _now));
         }
       }
     } on TourApiException catch (error) {
@@ -843,19 +844,31 @@ class TourController extends Notifier<TourState> {
       } else if ((_farFixes[id] = (_farFixes[id] ?? 0) + 1) >=
           _farFixesToDrop) {
         _drop(item, 'too_far');
-        _setAside.add(item.info);
+        _setAside.add(item);
       }
     }
-    for (final info in _setAside.where((i) => policy.isBack(i, fix)).toList()) {
-      _setAside.remove(info);
-      _log.add('narration_back', {'id': info.id});
-      _enqueue(info);
+    final back = _setAside.where((i) => policy.isBack(i.info, fix)).toList();
+    for (final item in back) {
+      _setAside.remove(item);
+      _log.add('narration_back', {'id': item.info.id});
+      _enqueue(item);
     }
   }
 
-  void _enqueue(NarrationInfo info) {
-    _queue.add(QueuedNarration(info, _now));
-    _audio[info.id] = _Audio();
+  void _enqueue(QueuedNarration item) {
+    _queue.add(item);
+    _audio[item.info.id] = _Audio();
+  }
+
+  /// 稿子過期的丟掉（收起來的也算），也不再算「看過」：主機會為還在附近的重寫一份，id 相同。
+  void _dropStale() {
+    final now = _now;
+    final stale = [..._queue, ..._setAside].where((i) => i.isStale(now));
+    for (final item in stale.toList()) {
+      _drop(item, 'too_old');
+      _setAside.remove(item);
+      _seen.remove(item.info.id);
+    }
   }
 
   /// 定位夠可信才採用；不採用的只進診斷紀錄，回傳 null。
@@ -917,8 +930,9 @@ class TourController extends Notifier<TourState> {
       unawaited(_say(FixedPhrase.hostUnreachable));
       return;
     }
+    _dropStale();
     final policy = ref.read(playbackPolicyProvider);
-    final decision = policy.decide(
+    final next = policy.decide(
       now: _now,
       position: _position,
       queue: List.of(_queue),
@@ -927,10 +941,6 @@ class TourController extends Notifier<TourState> {
       busy: _busy,
       ready: (item) => _audio[item.info.id]?.bytes != null,
     );
-    for (final stale in decision.drop) {
-      _drop(stale, 'too_old');
-    }
-    final next = decision.play;
     if (next != null) {
       _queue.remove(next);
       final audio = _audio.remove(next.info.id)!;

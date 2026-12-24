@@ -20,15 +20,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'fakes.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-NarrationInfo info(String id, {int seq = 1, double lat = placeLat}) =>
-    NarrationInfo(
-      seq: seq,
-      id: id,
-      name: '景點$id',
-      lat: lat,
-      lon: placeLon,
-      audioSeconds: 30,
-    );
+NarrationInfo info(
+  String id, {
+  int seq = 1,
+  double lat = placeLat,
+  Duration? freshFor,
+}) => NarrationInfo(
+  seq: seq,
+  id: id,
+  name: '景點$id',
+  lat: lat,
+  lon: placeLon,
+  audioSeconds: 30,
+  freshFor: freshFor,
+);
 
 class Harness {
   Harness(this.api);
@@ -428,7 +433,7 @@ void main() {
         'reason': 'too_far',
       });
 
-      api.queue([info('old', seq: 2)]);
+      api.queue([info('old', seq: 2, freshFor: const Duration(minutes: 30))]);
       await h.tick();
       await h.tick(after: const Duration(minutes: 31));
       expect(h.log.of('narration_dropped').last, {
@@ -914,7 +919,7 @@ void main() {
       () async {
         final h = await makeHarness();
         await h.tour.start();
-        h.api.queue([info('A')]);
+        h.api.queue([info('A', freshFor: const Duration(minutes: 30))]);
         await h.tick(); // 人在很遠的地方，不會播
 
         await h.tick(after: const Duration(hours: 1)); // 放太久被丟掉
@@ -2007,6 +2012,110 @@ void main() {
       await h.tour.start();
 
       expect(h.api.calls, ['start']);
+    });
+  });
+
+  group('a long stop near a place', () {
+    const half = Duration(minutes: 30);
+
+    test('an hour of lunch later it still plays', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(farFix(200));
+      h.api.queue([info('A')]);
+      await h.tick();
+      await h.tick(after: const Duration(hours: 1));
+      await h.moveTo(nearFix());
+
+      expect(h.player.played, ['A']);
+      expect(h.api.downloads, ['A']);
+    });
+
+    test('what would no longer be true is replaced by a new script', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(farFix(200));
+      h.api.queue([info('A', freshFor: half)]);
+      await h.tick();
+      await h.tick(after: half);
+      expect(h.log.of('narration_dropped').single, {
+        'id': 'A',
+        'reason': 'too_old',
+      });
+      await h.moveTo(nearFix());
+      expect(h.player.played, isEmpty); // 寧可安靜也不說錯
+
+      h.api.queue([info('A', seq: 2)]);
+      await h.tick();
+      expect(h.player.played, ['A']);
+    });
+
+    test('also when the new one comes while a question is asked', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      h.tour.beginQuestion(); // 這段期間不重新評估
+      h.api.queue([info('A', freshFor: half)]);
+      await h.tick();
+      h.api.queue([info('A', seq: 2)]);
+      await h.tick(after: half);
+      h.tour.endQuestion();
+      await h.settle();
+
+      expect(h.player.played, ['A']);
+      expect(h.api.downloads, ['A', 'A']);
+    });
+
+    test('put away and taken out again, it is as old as it was', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A', freshFor: half)]);
+      await h.tick();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      await h.tick(after: half);
+      await h.moveTo(nearFix());
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      h.api.queue([info('A', seq: 2)]);
+      await h.tick();
+      expect(h.player.played, ['A']);
+    });
+
+    test('a new script also replaces one that was put away', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A', freshFor: half)]);
+      await h.tick();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      await h.moveTo(farFix(450)); // 主機已經算附近，手機還沒拿出來
+      h.api.queue([info('A', seq: 2)]);
+      await h.tick(after: half);
+      await h.moveTo(nearFix());
+
+      expect(h.player.played, ['A']);
+    });
+
+    test('one that is already playing is finished', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.moveTo(nearFix());
+      h.api.queue([info('A', freshFor: half)]);
+      await h.tick();
+      h.tour.pause();
+      h.api.queue([info('A', seq: 2)]); // 主機以為過期、重寫好了
+      await h.tick(after: const Duration(hours: 1));
+      h.tour.resume();
+      h.player.finish();
+      await h.settle();
+      await h.tick(after: const Duration(minutes: 5));
+
+      expect(h.player.played, ['A']);
+      expect(h.api.played, ['A']);
     });
   });
 

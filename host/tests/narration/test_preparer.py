@@ -982,6 +982,46 @@ async def test_an_unvoiced_script_is_rewritten_when_it_no_longer_fits(tmp_path, 
     assert len(parts["llm"].requests) == 2
 
 
+async def test_an_unvoiced_script_about_just_now_is_rewritten_once_that_is_long_ago(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)], speech=FlakySpeech(failures=2))
+    parts["llm"].text = "跟剛剛的甲不一樣"
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, recent_topics=("甲",))
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, recent_topics=("甲", "乙"))  # 甲還是剛剛的
+    assert len(parts["llm"].requests) == 1
+
+    await preparer.prepare(HERE, recent_topics=("乙",))
+
+    assert len(parts["llm"].requests) == 2
+
+
+async def test_an_unvoiced_script_that_mentions_no_other_place_stays_usable(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)], speech=FlakySpeech(failures=1))
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, recent_topics=("甲",))
+
+    await preparer.prepare(HERE, recent_topics=())  # 停很久，甲不算剛講過了
+
+    assert len(parts["llm"].requests) == 1
+
+
+async def test_every_asked_for_place_is_prepared_however_many(tmp_path):
+    preparer, _ = make(tmp_path, [osm("A", 100), osm("B", 150), osm("C", 200)], limit=2)
+    ids = {"osm:node:A", "osm:node:B", "osm:node:C"}
+
+    assert {item.candidate_id for item in await preparer.prepare(HERE, only_ids=ids)} == ids
+
+
+async def test_only_the_asked_for_place_is_prepared(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100), osm("B", 150), osm("C", 200)])
+
+    made = await preparer.prepare(HERE, only_ids={"osm:node:C"})
+
+    assert [item.candidate_id for item in made] == ["osm:node:C"]
+    assert len(parts["llm"].requests) == 1
+
+
 @pytest.mark.parametrize("broken", ["speech", "disk"])
 async def test_an_hour_of_broken_audio_while_standing_still_costs_no_extra_claude_calls(
     tmp_path, monkeypatch, broken

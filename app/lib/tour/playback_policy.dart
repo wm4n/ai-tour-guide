@@ -30,6 +30,7 @@ class NarrationInfo {
     required this.audioSeconds,
     this.unitStarts = const [],
     this.voice,
+    this.freshFor,
   });
 
   factory NarrationInfo.fromJson(Map<String, dynamic> json) => NarrationInfo(
@@ -44,7 +45,15 @@ class NarrationInfo {
         (value as num).toDouble(),
     ],
     voice: json['voice'] as String?,
+    freshFor: _freshFor(json),
   );
+
+  /// 舊主機沒說稿子會不會過期：當作 30 分鐘。
+  static Duration? _freshFor(Map<String, dynamic> json) {
+    if (!json.containsKey('fresh_seconds')) return const Duration(minutes: 30);
+    final seconds = json['fresh_seconds'] as int?;
+    return seconds == null ? null : Duration(seconds: seconds);
+  }
 
   final int seq;
   final String id;
@@ -58,6 +67,9 @@ class NarrationInfo {
 
   /// 這段是哪個聲音（聲音鍵）；舊主機沒給就是 null。
   final String? voice;
+
+  /// 稿子從拿到起多久內不會說錯（「剛剛的某某」、時段會過期）；null＝一直都對。
+  final Duration? freshFor;
 }
 
 class QueuedNarration {
@@ -65,13 +77,12 @@ class QueuedNarration {
 
   final NarrationInfo info;
   final DateTime receivedAt;
-}
 
-class PlaybackDecision {
-  const PlaybackDecision({this.play, this.drop = const []});
-
-  final QueuedNarration? play;
-  final List<QueuedNarration> drop;
+  /// 稿子說的話已經不對了。
+  bool isStale(DateTime now) {
+    final freshFor = info.freshFor;
+    return freshFor != null && now.difference(receivedAt) >= freshFor;
+  }
 }
 
 /// 「什麼時候講」的規則（設計文件第 7 節步驟 4）：只看位置、時間與狀態，不碰音訊，方便單元測試。
@@ -80,7 +91,7 @@ class PlaybackDecision {
 /// - 兩段之間至少隔 [minGap]，從上一段播完算起。
 /// - 暫停主動介紹、或正在播另一段時，不開始新的。
 /// - 音檔還沒抓好的先不排：不讓一段下載很慢的擋住別段。
-/// - 放太久（[maxAge]）的就丟掉，不補講。
+/// - 稿子過期的（[QueuedNarration.isStale]）丟掉，不補講；沒有過期的，等多久都播。
 /// - 走遠了（[isTooFar]）的先收起來，走回附近（[isBack]）再拿出來；要連續幾筆定位都太遠才算，
 ///   由旅程控制器數。
 class PlaybackPolicy {
@@ -89,7 +100,6 @@ class PlaybackPolicy {
     this.triggerRadiusM = 150,
     this.staleDistanceM = 500,
     this.returnDistanceM = 350,
-    this.maxAge = const Duration(minutes: 30),
   });
 
   final Duration minGap;
@@ -98,7 +108,6 @@ class PlaybackPolicy {
 
   /// 比 [staleDistanceM] 近一截：在邊界上走動時不會一直收起來又拿出來、重抓音檔。
   final double returnDistanceM;
-  final Duration maxAge;
 
   bool isTooFar(NarrationInfo info, PositionFix position) =>
       _distance(position, info) > staleDistanceM;
@@ -109,7 +118,8 @@ class PlaybackPolicy {
   static double _distance(PositionFix position, NarrationInfo info) =>
       haversineM(position.lat, position.lon, info.lat, info.lon);
 
-  PlaybackDecision decide({
+  /// 現在該播哪一段；null＝先不播。
+  QueuedNarration? decide({
     required DateTime now,
     required PositionFix? position,
     required List<QueuedNarration> queue,
@@ -118,28 +128,22 @@ class PlaybackPolicy {
     required bool busy,
     bool Function(QueuedNarration item)? ready,
   }) {
-    if (position == null) return const PlaybackDecision();
-
-    final drop = <QueuedNarration>[];
-    final fresh = <QueuedNarration>[];
-    for (final item in queue) {
-      (now.difference(item.receivedAt) > maxAge ? drop : fresh).add(item);
-    }
+    if (position == null || paused || busy) return null;
 
     final gapElapsed =
         lastFinishedAt == null || now.difference(lastFinishedAt) >= minGap;
-    if (paused || busy || !gapElapsed) return PlaybackDecision(drop: drop);
+    if (!gapElapsed) return null;
 
     QueuedNarration? best;
     var bestDistance = double.infinity;
-    for (final item in fresh) {
-      if (ready != null && !ready(item)) continue;
+    for (final item in queue) {
+      if (item.isStale(now) || (ready != null && !ready(item))) continue;
       final distance = _distance(position, item.info);
       if (distance <= triggerRadiusM && distance < bestDistance) {
         best = item;
         bestDistance = distance;
       }
     }
-    return PlaybackDecision(play: best, drop: drop);
+    return best;
   }
 }

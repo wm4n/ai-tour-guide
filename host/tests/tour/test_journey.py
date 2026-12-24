@@ -310,3 +310,17 @@ def test_finishing_without_an_open_trip_changes_nothing(tmp_path):
 
     assert journey.llm_calls == 2
     assert path.read_text(encoding="utf-8") == before
+
+
+def test_only_places_told_in_the_last_half_hour_count_as_just_told(tmp_path):
+    journey = JourneyMemory(tmp_path / "journey.json")
+    journey.begin(T0)
+    for minute, name in ((0, "A"), (20, "B"), (40, "C")):
+        journey.record_told(T0 + minute * 60, f"wiki:{name}", name, "稿")
+
+    def just_told(minute):
+        return [stop.name for stop in journey.just_told(T0 + minute * 60)]
+
+    assert just_told(41) == ["B", "C"]
+    assert just_told(71) == []  # 吃了一頓飯：沒有什麼是「剛剛」的
+    assert journey.recent_topics() == ("A", "B", "C")  # 這趟去過哪裡不受影響

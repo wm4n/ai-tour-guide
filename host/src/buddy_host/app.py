@@ -270,7 +270,7 @@ def create_app(
             "preparing": current.preparing,
             "stopped_reason": current.stopped_reason,
             "voice": current.voice_key,  # 目前的聲音：App 只收這個聲音的介紹，也藉此跟上主機
-            "narrations": [asdict(event) for event in current.narrations_after(after)],
+            "narrations": [current.describe(event) for event in current.narrations_after(after)],
         }
 
     @app.get("/v1/tour/audio", dependencies=[authed])

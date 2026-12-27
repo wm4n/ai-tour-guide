@@ -103,6 +103,15 @@ def synthesizer(backend: Backend, voice: ReferenceVoice, **options) -> OmniVoice
     return OmniVoiceSynthesizer(voice, backend.server(), **options)
 
 
+def wait_for_port(port: int) -> None:
+    for _ in range(200):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.05)
+    raise AssertionError(f"port {port} 一直沒有人聽")
+
+
 def alive(line: str) -> bool:
     """殭屍不算：假後端是測試行程的子程序，沒人收屍時會留下空殼。"""
     state = subprocess.run(
@@ -308,13 +317,11 @@ def test_a_backend_nobody_owns_any_more_is_stopped_on_close(backend, voice):
         },
         check=True,
     )
-    while not backend.starts:
-        time.sleep(0.02)
+    wait_for_port(backend.port)
     pid = backend.starts[0].split()[0]
     parent = subprocess.run(["ps", "-o", "ppid=", "-p", pid], capture_output=True, text=True)
     if parent.stdout.strip() != "1":
         pytest.skip("這台的孤兒程序不是由 1 號程序接手")
-    time.sleep(0.3)
     synth = synthesizer(backend, voice)
     synth.synthesize("你好。", 7)
 
@@ -343,11 +350,7 @@ def test_stopping_never_kills_another_program_on_the_port(backend):
         stderr=subprocess.DEVNULL,
     )
     try:
-        for _ in range(100):
-            with socket.socket() as probe:
-                if probe.connect_ex(("127.0.0.1", backend.port)) == 0:
-                    break
-            time.sleep(0.05)
+        wait_for_port(backend.port)
 
         backend.server().stop()
 

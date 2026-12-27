@@ -38,8 +38,10 @@ BACKEND_ENV = {
     "OMNIVOICE_MCP_DISABLE": "1",
     "OMNIVOICE_PRELOAD_CAPTURE_ASR": "0",
     "OMNIVOICE_PRELOAD_WATERMARK": "0",
-    # 預設閒置 15 分鐘就卸載模型，久坐後的第一題要多等十幾秒。用 _S 這個：它優先於 App 裡的設定
+    # 整趟都不卸載模型，不然久坐後的第一題要多等十幾秒。有兩個時限：後端自己的（預設 15 分鐘），
+    # 和裝著模型的子程序的（預設 5 分鐘，Mac 上模型其實在這裡）
     "OMNIVOICE_IDLE_TIMEOUT_S": "86400",
+    "OMNIVOICE_SIDECAR_IDLE_TIMEOUT_S": "86400",
     "OMNIVOICE_ANALYTICS_DISABLED": "1",
     "HF_HUB_OFFLINE": "1",
     "PYTHONDONTWRITEBYTECODE": "1",  # 不在 VoiceStudio 的資料夾裡留檔案
@@ -100,14 +102,14 @@ class VoiceStudioServer:
                 '或在 config.toml 設 speech_engine = "kitten" 改用 KittenTTS 2'
             )
 
-    def ensure_ready(self) -> None:
-        """沒在跑就啟動，等到可以接受請求。"""
+    def ensure_ready(self) -> bool:
+        """沒在跑就啟動，等到可以接受請求。回傳這次是不是新啟動的（模型還沒載入）。"""
         deadline = time.monotonic() + self._ready_timeout
         started = False
         while not self._closed.is_set():
             state = self._state()
             if state == "ready":
-                return
+                return started
             if state == "down" and not self._own_is_running():
                 if started:
                     raise VoiceStudioError(f"VoiceStudio 後端一啟動就結束，見 {self._log_path}")
@@ -130,10 +132,23 @@ class VoiceStudioServer:
             _stop_tree(pid, self._stop_timeout)
 
     def close(self) -> None:
-        """主機結束時呼叫：關掉自己啟動的後端，之後不再啟動。共用別人的就不動它。"""
+        """主機結束時呼叫：關掉自己啟動的後端，之後不再啟動。
+
+        沿用上次主機留下的，也由這裡關掉，不然模型會一直占著數 GB；別的程式正在用的不動。
+        """
+        if self._closed.is_set():
+            return
         self._closed.set()
         with self._lock:
             self._stop_own()
+        for pid in self._leftover_pids():
+            if _output("/bin/ps", "-o", "ppid=", "-p", str(pid)).strip() == "1":
+                _stop_tree(pid, self._stop_timeout)
+
+    def wait(self, seconds: float) -> None:
+        """重試之間等一下；主機要結束時立刻放棄。"""
+        if self._closed.wait(seconds):
+            raise VoiceStudioError("主機正在結束，不再合成")
 
     def _state(self) -> str:
         try:
@@ -159,15 +174,18 @@ class VoiceStudioServer:
                 os.replace(self._log_path, self._log_path.with_name(f"{self._log_path.name}.1"))
             logger.info("啟動 VoiceStudio 後端")
             with self._log_path.open("ab") as log:
-                # 不另開 process group：launchd 停主機時會把同一組的一起收掉
-                self._process = subprocess.Popen(
-                    [str(self._python), str(self._main)],
-                    cwd=self._main.parents[1],
-                    env={**os.environ, **BACKEND_ENV, "OMNIVOICE_PORT": str(self._port)},
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                )
+                try:
+                    # 不另開 process group：launchd 停主機時會把同一組的一起收掉
+                    self._process = subprocess.Popen(
+                        [str(self._python), str(self._main)],
+                        cwd=self._main.parents[1],
+                        env={**os.environ, **BACKEND_ENV, "OMNIVOICE_PORT": str(self._port)},
+                        stdin=subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                    )
+                except OSError as error:
+                    raise VoiceStudioError(f"啟動不了 VoiceStudio 後端：{error}") from error
 
     def _stop_own(self) -> None:
         """（持有 `_lock`）"""
@@ -227,15 +245,18 @@ class OmniVoiceSynthesizer:
 
     def synthesize(self, text: str, seed: int) -> np.ndarray:
         """後端壞了就重啟、再試一次；還是不行才拋例外，交給主機既有的失敗退避。"""
-        self._server.ensure_ready()
+        self._get_ready()
         try:
             return self._generate(text, seed)
         except _BackendBrokenError as error:
             logger.warning("%s，重新啟動後端再試一次", error)
         self._server.stop()
-        self._loaded = False
-        self._server.ensure_ready()
+        self._get_ready()
         return self._generate(text, seed)
+
+    def _get_ready(self) -> None:
+        if self._server.ensure_ready():
+            self._loaded = False
 
     def _generate(self, text: str, seed: int) -> np.ndarray:
         """剛就緒時套件還沒載完，會先回幾次 400，所以失敗的狀態碼隔一下再試。"""
@@ -251,7 +272,7 @@ class OmniVoiceSynthesizer:
             if not left:
                 broken = response.status_code >= 500
                 raise _BackendBrokenError(message) if broken else VoiceStudioError(message)
-            time.sleep(self._retry_delay)
+            self._server.wait(self._retry_delay)
         self._loaded = True
         self._forget(response.headers.get("X-Audio-Id"))
         return _decode(response.content)

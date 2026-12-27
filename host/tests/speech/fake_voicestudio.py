@@ -2,8 +2,9 @@
 
 行為由旁邊的檔案決定，測試可以在程序開著時改：
 - `script.json`：每次 /generate 依序拿一個動作，用完就是正常回應。動作：狀態碼（400／403／500）、
-  "die"（回應前整個程序結束）、"hang"（不回應）。
-- `start.json`：{"delay": 秒} 就緒前先回 503；{"crash": true} 一啟動就結束。
+  "die"（回應前整個程序結束）、"hang"（不回應）、"slow"（一秒後才正常回應）。
+- `start.json`：{"delay": 秒} 就緒前先回 503；{"crash": true} 一啟動就結束；
+  {"stubborn": true} 不理會 SIGTERM，還帶著一個子程序（pid 寫進 `child.pid`）。
 收到的請求寫進 `requests.jsonl`，每次啟動在 `starts.log` 加一行 pid。
 """
 
@@ -11,7 +12,9 @@ import io
 import json
 import os
 import re
+import signal
 import struct
+import subprocess
 import sys
 import time
 import wave
@@ -81,6 +84,8 @@ class Handler(BaseHTTPRequestHandler):
             os._exit(9)
         if action == "hang":
             time.sleep(60)
+        if action == "slow":
+            time.sleep(1)
         if isinstance(action, int):
             self.reply(action, b'{"detail":"fake failure"}')
             return
@@ -92,6 +97,10 @@ if __name__ == "__main__":
         log.write(f"{os.getpid()} offline={os.environ.get('HF_HUB_OFFLINE')}\n")
     if read("start.json", {}).get("crash"):
         sys.exit(3)
+    if read("start.json", {}).get("stubborn"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        child = subprocess.Popen(["sleep", "60"])
+        (STATE / "child.pid").write_text(str(child.pid))
     ThreadingHTTPServer(
         (os.environ["OMNIVOICE_BIND_HOST"], int(os.environ["OMNIVOICE_PORT"])), Handler
     ).serve_forever()

@@ -160,3 +160,22 @@ def test_without_voicestudio_the_host_says_so_and_stops(
         entry.main()
 
     assert "找不到 VoiceStudio" in log_path(tmp_path).read_text(encoding="utf-8")
+
+
+def test_replay_mode_labels_narrations_with_the_configured_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """重播的聲音鍵要和聲音清單一致，不然 App 會一直以為主機換了聲音。"""
+    voice = tmp_path / "voice" / "F2"
+    voice.mkdir(parents=True)
+    (voice / "voice.toml").write_text("speed = 1.2\n", encoding="utf-8")
+    monkeypatch.setenv("BUDDY_HOST_HOME", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["buddy_host", "--replay-dir", str(tmp_path / "replay")])
+    started = {}
+    monkeypatch.setattr(entry.uvicorn, "run", lambda app, **_: started.update(app=app))
+
+    entry.main()
+
+    with TestClient(started["app"]) as client:
+        listed = client.get("/v1/voices").json()["voices"][0]["key"]
+        assert client.get("/v1/tour/narrations").json()["voice"] == listed == "F2@1.2+omnivoice"

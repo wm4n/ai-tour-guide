@@ -17,6 +17,7 @@ import pytest
 
 from buddy_host.speech.voice import ReferenceVoice
 from buddy_host.speech.voicestudio import (
+    BACKEND_ENV,
     LicenceNotAcceptedError,
     OmniVoiceSynthesizer,
     VoiceStudioError,
@@ -285,6 +286,138 @@ def test_another_program_on_the_port_is_neither_used_nor_killed(backend, voice):
         other.shutdown()
         other.server_close()
     assert backend.starts == []
+
+
+def test_a_backend_nobody_owns_any_more_is_stopped_on_close(backend, voice):
+    """主機被強制結束留下的後端：這次沿用，結束時就要負責關掉，不然模型一直占著數 GB。"""
+    if not shutil.which("lsof"):
+        pytest.skip("靠 lsof 找占著 port 的程序")
+    # 由一個馬上結束的程序啟動，後端就成了孤兒
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import subprocess, sys; subprocess.Popen(sys.argv[1:], start_new_session=True)",
+            str(backend.root / ".venv/bin/python"),
+            str(backend.root / "backend/main.py"),
+        ],
+        env={
+            **os.environ,
+            "OMNIVOICE_BIND_HOST": "127.0.0.1",
+            "OMNIVOICE_PORT": str(backend.port),
+        },
+        check=True,
+    )
+    while not backend.starts:
+        time.sleep(0.02)
+    pid = backend.starts[0].split()[0]
+    parent = subprocess.run(["ps", "-o", "ppid=", "-p", pid], capture_output=True, text=True)
+    if parent.stdout.strip() != "1":
+        pytest.skip("這台的孤兒程序不是由 1 號程序接手")
+    time.sleep(0.3)
+    synth = synthesizer(backend, voice)
+    synth.synthesize("你好。", 7)
+
+    synth.close()
+
+    assert len(backend.starts) == 1
+    assert not alive(backend.starts[0])
+
+
+def test_a_stubborn_backend_is_killed_together_with_its_model_process(backend, voice):
+    backend.configure(stubborn=True)
+    server = backend.server(stop_timeout=0.3)
+    server.ensure_ready()
+    child = (backend.root / "child.pid").read_text()
+
+    server.stop()
+
+    assert not alive(backend.starts[0])
+    assert not alive(child)
+
+
+def test_stopping_never_kills_another_program_on_the_port(backend):
+    other = subprocess.Popen(
+        [sys.executable, "-m", "http.server", str(backend.port), "--bind", "127.0.0.1"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(100):
+            with socket.socket() as probe:
+                if probe.connect_ex(("127.0.0.1", backend.port)) == 0:
+                    break
+            time.sleep(0.05)
+
+        backend.server().stop()
+
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_backend_that_never_gets_ready_is_not_left_behind(backend):
+    """留著的話，下一次會看到它還在「啟動中」，永遠等不到。"""
+    backend.configure(delay=30)
+
+    with pytest.raises(VoiceStudioError, match="沒有就緒"):
+        backend.server(ready_timeout=1).ensure_ready()
+
+    assert not alive(backend.starts[0])
+
+
+def test_the_first_request_after_every_start_may_take_longer(backend, voice):
+    """啟動後第一次要先載入模型；後端在兩次合成之間自己當掉也一樣。"""
+    backend.configure("slow")
+    synth = synthesizer(backend, voice, request_timeout=0.4, first_timeout=5)
+    synth.synthesize("第一次。", 7)
+    assert len(backend.starts) == 1
+
+    os.kill(int(backend.starts[0].split()[0]), signal.SIGKILL)
+    synth._server._process.wait()
+    backend.configure("slow")
+    synth.synthesize("自己當掉之後的第一次。", 7)
+    assert len(backend.starts) == 2
+
+    backend.configure("slow")
+    synth.synthesize("載入之後就用一般的時限。", 7)
+    assert len(backend.starts) == 3
+
+
+def test_a_backend_that_cannot_be_executed_does_not_stop_the_host(backend, voice, caplog):
+    (backend.root / ".venv/bin/python").chmod(0o644)
+
+    synthesizer(backend, voice).warm_up()
+
+    assert "VoiceStudio" in caplog.text
+
+
+def test_closing_interrupts_the_wait_between_retries(backend, voice):
+    backend.configure(*[500] * 20)
+    synth = synthesizer(backend, voice, retry_delay=30)
+    errors = []
+
+    def speak():
+        try:
+            synth.synthesize("你好。", 7)
+        except VoiceStudioError as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=speak)
+    thread.start()
+    while not backend.generated:
+        time.sleep(0.02)
+    synth.close()
+    thread.join(5)
+
+    assert errors
+
+
+def test_the_model_stays_loaded_between_syntheses():
+    """VoiceStudio 有兩個閒置時限：後端自己的，和真正裝著模型的子程序的（預設只有 5 分鐘）。"""
+    assert float(BACKEND_ENV["OMNIVOICE_IDLE_TIMEOUT_S"]) >= 86400
+    assert float(BACKEND_ENV["OMNIVOICE_SIDECAR_IDLE_TIMEOUT_S"]) >= 86400
 
 
 def test_closing_stops_the_backend_and_does_not_start_it_again(backend, voice):

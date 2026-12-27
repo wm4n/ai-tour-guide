@@ -1,4 +1,4 @@
-"""批次實測語助詞：python -m buddy_host.speech.particle_probe
+"""批次實測 KittenTTS 2 的語助詞：python -m buddy_host.speech.particle_probe
 
 結果逐筆追加到 ~/.buddy-host/out/particles.jsonl，中斷後重跑會跳過已完成的組合。
 """
@@ -8,7 +8,7 @@ import json
 import time
 from pathlib import Path
 
-from buddy_host.config import default_home
+from buddy_host.config import KITTEN, default_home
 from buddy_host.speech.cer import cer
 from buddy_host.speech.particles import CASES, SEEDS, summarize
 from buddy_host.speech.pipeline import PipelineConfig
@@ -26,7 +26,7 @@ def save_listening_samples(home: Path, voice: str, out_dir: Path, words: list[st
     from buddy_host.speech.engines import KittenSynthesizer
     from buddy_host.speech.pipeline import SpeechResult, write_outputs
 
-    synth = KittenSynthesizer(load_reference(home / "voice" / voice))
+    synth = KittenSynthesizer(load_reference(home / "voice" / voice, KITTEN))
     for word in words:
         audio = synth.synthesize(CASES[word][0], SEEDS[0])
         result = SpeechResult(audio, synth.sample_rate, [], 0.0)
@@ -63,7 +63,7 @@ def main() -> None:
     if todo:
         from buddy_host.speech.engines import KittenSynthesizer, WhisperRecognizer
 
-        synth = KittenSynthesizer(load_reference(home / "voice" / args.voice))
+        synth = KittenSynthesizer(load_reference(home / "voice" / args.voice, KITTEN))
         asr = WhisperRecognizer(home / "cache" / "whisper")
         args.out.parent.mkdir(parents=True, exist_ok=True)
         for n, (word, index, seed) in enumerate(todo, start=1):

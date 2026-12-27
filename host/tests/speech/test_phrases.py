@@ -3,6 +3,7 @@ import wave
 
 import numpy as np
 
+from buddy_host.config import KITTEN
 from buddy_host.speech.phrases import (
     CANDIDATE_SEEDS,
     LEAD_FILLERS,
@@ -318,14 +319,14 @@ def _voice_with_phrases(home, name, *, speed="1.2", numbers=tuple(PHRASES)):
 def test_no_warning_when_the_current_voice_has_its_phrases(tmp_path, caplog):
     _voice_with_phrases(tmp_path, "M1")
 
-    assert warn_if_phrases_missing(tmp_path, "M1") is True
+    assert warn_if_phrases_missing(tmp_path, "M1", KITTEN) is True
     assert caplog.text == ""
 
 
 def test_warns_loudly_when_the_current_voice_lacks_phrases(tmp_path, caplog):
     _voice_with_phrases(tmp_path, "M1", numbers=[1, 2])
 
-    assert warn_if_phrases_missing(tmp_path, "M1") is False
+    assert warn_if_phrases_missing(tmp_path, "M1", KITTEN) is False
     assert "M1" in caplog.text
     assert "--voice M1 --auto" in caplog.text
 
@@ -333,5 +334,5 @@ def test_warns_loudly_when_the_current_voice_lacks_phrases(tmp_path, caplog):
 def test_warns_when_the_current_voice_has_no_voice_toml(tmp_path, caplog):
     (tmp_path / "voice" / "F2").mkdir(parents=True)
 
-    assert warn_if_phrases_missing(tmp_path, "F2") is False
+    assert warn_if_phrases_missing(tmp_path, "F2", KITTEN) is False
     assert "voice.toml" in caplog.text

@@ -43,7 +43,7 @@ class ReplayPreparer:
         found: list[tuple[float, PreparedNarration]] = []
         for meta_path in sorted(self._directory.glob("*.meta.json")):
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            wav = _find_wav(meta_path)
+            wav = _find_wav(meta_path, self.voice_key)
             if meta["candidate_id"] in exclude_ids or wav is None:
                 continue
             distance = haversine_m(location.lat, location.lon, meta["lat"], meta["lon"])
@@ -83,9 +83,12 @@ class ReplayPreparer:
         return redone
 
 
-def _find_wav(meta_path: Path) -> Path | None:
+def _find_wav(meta_path: Path, voice_key: str) -> Path | None:
     name = meta_path.name.removesuffix(".meta.json") + ".wav"
     flat = meta_path.with_name(name)
     if flat.exists():
         return flat
+    current = meta_path.parent / voice_key / name  # 有目前這個聲音的就用它，沒有才拿別的頂著
+    if current.exists():
+        return current
     return next(iter(sorted(meta_path.parent.glob(f"*/{name}"))), None)

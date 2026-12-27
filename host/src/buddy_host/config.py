@@ -11,6 +11,10 @@ DEFAULT_LISTEN_PORT = 8765
 DEFAULT_VOICE = "F2"
 # 每一趟 Claude 呼叫的硬上限（出發時重新計算，接續同一趟不歸零）；--max-llm-calls 優先
 DEFAULT_MAX_LLM_CALLS = 40
+# 語音合成引擎。OmniVoice 透過這台的 VoiceStudio；KittenTTS 2 是退路
+OMNIVOICE = "omnivoice"
+KITTEN = "kitten"
+SPEECH_ENGINES = (OMNIVOICE, KITTEN)
 TAILSCALE_NETWORKS = (
     ipaddress.ip_network("100.64.0.0/10"),
     ipaddress.ip_network("fd7a:115c:a1e0::/48"),
@@ -29,6 +33,7 @@ class HostConfig:
     token: str | None = None
     voice: str = DEFAULT_VOICE  # ~/.buddy-host/voice/ 底下的資料夾名稱
     max_llm_calls: int = DEFAULT_MAX_LLM_CALLS
+    speech_engine: str = OMNIVOICE
 
 
 def default_home() -> Path:
@@ -71,6 +76,12 @@ def load_config(home: Path | None = None) -> HostConfig:
     if isinstance(max_llm_calls, bool) or not isinstance(max_llm_calls, int) or max_llm_calls <= 0:
         raise ConfigError(f"max_llm_calls 要是正整數，收到 {max_llm_calls!r}")
 
+    speech_engine = raw.get("speech_engine", OMNIVOICE)
+    if speech_engine not in SPEECH_ENGINES:
+        raise ConfigError(
+            f"speech_engine 只能是 {'、'.join(SPEECH_ENGINES)}，收到 {speech_engine!r}"
+        )
+
     return HostConfig(
         home=home,
         listen_host=listen_host,
@@ -78,4 +89,5 @@ def load_config(home: Path | None = None) -> HostConfig:
         token=token,
         voice=voice,
         max_llm_calls=max_llm_calls,
+        speech_engine=speech_engine,
     )

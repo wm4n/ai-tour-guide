@@ -4,11 +4,24 @@ from pathlib import Path
 
 import numpy as np
 
+from buddy_host.config import KITTEN, default_home
 from buddy_host.speech.preroll import WordTiming
 from buddy_host.speech.voice import ReferenceVoice
 
 WHISPER_SAMPLE_RATE = 16000
 ASR_PROMPT = "以下是台灣中文的旅遊導覽。"
+
+
+def create_synthesizer(voice: ReferenceVoice, *, device: str = "mps"):
+    """`voice.engine` 指定的合成器；用完要 `close()`。`device` 只有 KittenTTS 2 用得到。"""
+    if voice.engine == KITTEN:
+        return KittenSynthesizer(voice, device=device)
+    from buddy_host.speech.voicestudio import OmniVoiceSynthesizer, VoiceStudioServer
+
+    server = VoiceStudioServer(log_path=default_home() / "logs" / "voicestudio.log")
+    synthesizer = OmniVoiceSynthesizer(voice, server)
+    synthesizer.warm_up()
+    return synthesizer
 
 
 def install_speed(codec, speed: float) -> bool:
@@ -73,6 +86,9 @@ class KittenSynthesizer:
         呼叫端（`SpeechScheduler`）保證只在合成單位之間呼叫。"""
         install_speed(self._tts.codec, voice.speed)
         self._voice = voice
+
+    def close(self) -> None:
+        """模型在自己的程序裡，沒有要收的。"""
 
     def synthesize(self, text: str, seed: int) -> np.ndarray:
         wav = self._tts.generate(

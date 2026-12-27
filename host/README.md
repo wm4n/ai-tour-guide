@@ -4,7 +4,7 @@ AI Buddy Tour v2 的家中主機服務。需要 [uv](https://docs.astral.sh/uv/)
 
 ```bash
 uv sync                      # 一般開發（FastAPI、測試）
-uv sync --group speech       # 要實際合成語音時（torch、KittenTTS 2、Whisper，約數 GB）
+uv sync --group speech       # 要實際合成語音時（torch、Whisper、備用的 KittenTTS 2，約數 GB）
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 uv run python -m buddy_host  # 啟動服務（旅程與問答端點會回 503，沒有指定準備器）
@@ -17,14 +17,15 @@ uv run python -m buddy_host --live                # 同上，上限取 config.to
 
 | 檔案／目錄 | 內容 |
 |---|---|
-| `config.toml` | `listen_host`（Tailscale 位址，不接受 `0.0.0.0`）、`listen_port`、`token`、`voice`（用哪個參考聲音，預設 `F2`） |
+| `config.toml` | `listen_host`（Tailscale 位址，不接受 `0.0.0.0`）、`listen_port`、`token`、`voice`（用哪個參考聲音，預設 `F2`）、`speech_engine`（`omnivoice` 預設，或 `kitten`，見「合成引擎」） |
 | `claude-token` | `claude setup-token` 產生的 OAuth token（只用 Claude Pro 訂閱，不用 API key） |
-| `voice/<名稱>/` | 參考聲音 `ref_24k.wav` 與逐字稿 `ref_text.txt`（缺逐字稿會直接報錯）；選填的 `voice.toml` 是這個聲音的語速、停頓、App 上的名稱與描述（見下方「聲音設定」），**有 `voice.toml` 的才列在 App 上** |
+| `voice/<名稱>/` | 參考聲音 `ref_24k.wav` 與逐字稿 `ref_text.txt`（缺逐字稿會直接報錯）；選填的 `voice.toml` 是這個聲音的語速、停頓、App 上的名稱與描述（見下方「聲音設定」），**有 `voice.toml` 的才列在 App 上**；選填的 `ref_omnivoice.wav`＋`ref_omnivoice.txt` 是 OmniVoice 專用的參考錄音 |
 | `usage.jsonl` | 每次 Claude 呼叫的用量紀錄 |
 | `journey.json` | 旅程記憶：這趟去過哪裡、用了幾次 Claude，以及永久記錄講過的景點與稿子（是位置歷史，不入 repo；壞檔會改名留存） |
 | `out/`、`cache/` | 合成產物、驗收紀錄、Overpass／Wikipedia 快取 |
 | `out/reports/` | 每趟一份用量報告 `tour-<開始時間>.json`（見下方「額度與用量報告」） |
 | `logs/host.log` | 主機日誌（見下方「日誌」） |
+| `logs/voicestudio.log` | VoiceStudio 後端自己的輸出（超過 10 MB 時，下次啟動換新檔、留一份舊的） |
 
 ## 日誌（`buddy_host.logs`）
 
@@ -46,7 +47,7 @@ uv run python -m buddy_host --live                # 同上，上限取 config.to
 
 ## 語音管線（`buddy_host.speech`）
 
-稿子 → 前處理（數字轉中文、去假名、切句、併成約 90 字一段）→ KittenTTS 2 合成 →
+稿子 → 前處理（數字轉中文、去假名、切句、併成約 60 字一段）→ 合成（OmniVoice）→
 Whisper 轉寫比對 CER（阿拉伯／中文數字先統一）→ 不合格換 seed（最多 4 次）→ 拆句 →
 拆分句 → 跳過。每段每次嘗試的 seed 與 CER 都寫進 `*.log.json`。
 
@@ -54,6 +55,17 @@ Whisper 轉寫比對 CER（阿拉伯／中文數字先統一）→ 不合格換 
 uv run python -m buddy_host.speech --text-file 稿子.txt --name demo
 uv run python -m buddy_host.speech --text-file 稿子.txt --name demo --voice M1 --answer  # 當成回答問題
 ```
+
+### 合成引擎（`speech/voicestudio.py`、`config.toml` 的 `speech_engine`）
+
+- **`omnivoice`（預設）**：透過這台 Mac 上的 [VoiceStudio](https://github.com/debpalash/VoiceStudio)（0.5.7）。真實模式與命令列工具會
+  自己啟動它的後端（只綁 `127.0.0.1:3911`，不必開桌面 App），已經有一個在跑就共用；主機結束時一起關掉。
+  全程在本機：後端帶著 `HF_HUB_OFFLINE=1`，不連雲端、不付費。權重是 CC-BY-NC，**限個人使用**。
+- 送進引擎前，文字與逐字稿會轉成**簡體**：OmniVoice 讀繁體會唸歪（「誰」「等連上了」）。稿子、畫面與驗收仍是繁體。
+- **當掉、卡住或一直回 5xx**：重啟後端再試一次（單次上限 45 秒，剛啟動時 90 秒）；還是不行才算這一段失敗，介紹走既有的退避重試，
+  問答跳過那一段。主機本身不會掛掉。M6 實測：合成途中砍掉後端 17 秒恢復，模型卡住 70 秒恢復。
+- **`kitten`**：KittenTTS 2，只當退路，不會自動切換。兩個引擎的音檔分開放（聲音鍵不同），切過去之前要先用它產生固定短句。
+- 設計與實測：`docs/superpowers/specs/2026-12-25-voicestudio-tts-design.md`。
 
 ### 聲音設定（`voice/<名稱>/voice.toml`，選填）
 
@@ -73,14 +85,14 @@ description = "女聲・溫暖"          # App 上的簡短描述
   `GET /v1/voices/{name}/phrases/{number}` 下載某聲音目前語速的某句短句（不存在回 404）。
   `current` 是 App 最後選的聲音（見下方「換聲音」）。都需要 `X-Buddy-Token`。
 
-- **語速**：在聲碼器之前把 mel 的時間軸線性插值壓短，再交給聲碼器重新生成聲音，音高與音色不變
+- **語速**：OmniVoice 直接用它的 `speed` 參數。KittenTTS 2 是在聲碼器之前把 mel 的時間軸線性插值壓短，再交給聲碼器重新生成聲音，音高與音色不變
   （上游 CosyVoice 的做法）。對成品音檔做時間伸縮（相位聲碼器）試過，聲音怪，不採用。
   Whisper 驗收檢查的是加速後的聲音。實作換掉了 kittenml 的 `S3Codec.decode`，
   `tests/speech/test_engines.py` 會在 kittenml 改版時提醒要重新檢查。
 - **停頓**：只壓縮回答問題的停頓（像平常聊天）；主動介紹保留停頓與段落換氣（像在說故事），
   被問題打斷時找句子開頭的 `unit_starts` 也照舊。靜音的判斷與 `librosa.effects.split` 相同
   （以整段最大音量為準，低於 35 dB），說話的部分一個取樣都不動，開頭與結尾各留上限的一半。
-- **沒有 `voice.toml` 的聲音一切照舊**：原速（完全走 kittenml 原本的解碼）、不壓停頓。
+- **沒有 `voice.toml` 的聲音一切照舊**：原速、不壓停頓。
 - **換聲音**：在 App 的設定頁點選（`POST /v1/voice`，`{"name": …, "playing_id": …, "played_ids": […]}`）。聲音不存在回 404；
   固定短句沒準備好、或缺參考錄音／逐字稿回 409；切到目前聲音回 200、只記 `played_ids`。請求立刻回應，
   合成器在下一個合成單位才換（正在進行的回答整題用舊聲音講完，下一題才換），並重讀該聲音的 `voice.toml`。
@@ -91,15 +103,15 @@ description = "女聲・溫暖"          # App 上的簡短描述
   在撤下之前先記成講過（同 `/v1/tour/played`），不會用新聲音重講。
   介紹快取是「稿子與聲音無關、音檔依聲音分開」：
   `out/narrations/<景點>.meta.json` 每個景點一份（稿子與指紋），音檔與合成紀錄放
-  `out/narrations/<聲音鍵>/`（聲音鍵＝`名稱@語速`，如 `F2@1.2`）。換聲音只重新合成、不會再呼叫 Claude；
+  `out/narrations/<聲音鍵>/`（聲音鍵＝`名稱@語速+引擎`，如 `F2@1.2+omnivoice`；KittenTTS 2 是 `F2@1.2`，以前做的都在那裡）。換聲音只重新合成、不會再呼叫 Claude；
   切回用過的聲音直接命中。聲音可設定之前留下的平放音檔不再使用，用到時從稿子重新合成。
 - **固定短句**：App 內建的（`app/assets/phrases/`）不會跟著換。每個聲音的短句用
   `python -m buddy_host.speech.phrases --voice <聲音> --auto` 自動產生（每句試多個 seed，
   挑通過驗收、CER 最低且較短的一版），放在 `out/voice-phrases/<聲音鍵>/<編號>.wav`；
-  改了語速，聲音鍵就變、要重新產生。某句沒有版本通過時不寫入、列出該句並以非 0 結束
+  改了語速或引擎，聲音鍵就變、要重新產生；換了參考錄音則不會變，要自己刪掉舊的。某句沒有版本通過時不寫入、列出該句並以非 0 結束
   （`--max-seeds` 可加大）。人工挑選的舊流程（不帶 `--auto`、`--finalize`）維持原樣。
 
-### 實測（M3／16 GB，2026-10-19）
+### 實測（KittenTTS 2，M3／16 GB，2026-10-19）
 
 名花之里原稿（含阿拉伯數字與日文假名，`docs/spikes/2026-10-18-kittentts2/texts/35_nabana_original.txt`）：
 

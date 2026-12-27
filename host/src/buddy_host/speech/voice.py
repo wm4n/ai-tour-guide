@@ -1,6 +1,6 @@
 """參考聲音：從 ~/.buddy-host/voice/<名稱>/ 讀取，不入 git。
 
-KittenTTS 2 必須同時給 reference_text。選填的 voice.toml 是這個聲音自己的語速與停頓設定，
+兩個引擎都要同時給逐字稿。選填的 voice.toml 是這個聲音自己的語速與停頓設定，
 以及 App 上顯示的名稱與描述；沒有這個檔的聲音一切照舊（原速、不壓停頓），但不會列在 App 上。
 """
 
@@ -10,8 +10,13 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from buddy_host.config import KITTEN, OMNIVOICE
+
 WAV_NAME = "ref_24k.wav"
 TEXT_NAME = "ref_text.txt"
+# OmniVoice 專用的參考錄音（選填）：錄音停在句子中間時，它會吃掉合成的句首，要另外截到完整句尾
+OMNIVOICE_WAV_NAME = "ref_omnivoice.wav"
+OMNIVOICE_TEXT_NAME = "ref_omnivoice.txt"
 SETTINGS_NAME = "voice.toml"
 CURRENT_NAME = "current"  # voice/current：App 最後選的聲音，重啟時優先於 config.toml
 SPEED_RANGE = (0.5, 2.0)
@@ -32,15 +37,18 @@ class ReferenceVoice:
     speed: float = 1.0
     # 回答問題時，超過這個長度的靜音縮到這個長度；None＝不壓（介紹永遠不壓）
     answer_max_pause_seconds: float | None = None
+    engine: str = KITTEN
 
     @property
     def key(self) -> str:
-        """聲音與語速；換了就代表同一份稿子要重新合成。"""
-        return voice_key(self.name, self.speed)
+        """聲音、語速與引擎；換了就代表同一份稿子要重新合成。"""
+        return voice_key(self.name, self.speed, self.engine)
 
 
-def voice_key(name: str, speed: float) -> str:
-    return f"{name}@{speed:g}"
+def voice_key(name: str, speed: float, engine: str) -> str:
+    """KittenTTS 2 的鍵沒有引擎名：它做的音檔早就以這個鍵存著。"""
+    key = f"{name}@{speed:g}"
+    return key if engine == KITTEN else f"{key}+{engine}"
 
 
 @dataclass(frozen=True)
@@ -55,7 +63,7 @@ class VoiceSettings:
 
 @dataclass(frozen=True)
 class VoiceProfile:
-    """App 清單上的一個聲音。`name` 是資料夾名（切換用），`key` 含目前的語速。"""
+    """App 清單上的一個聲音。`name` 是資料夾名（切換用），`key` 含目前的語速與引擎。"""
 
     name: str
     display_name: str
@@ -63,23 +71,31 @@ class VoiceProfile:
     key: str
 
 
-def load_reference(voice_dir: Path) -> ReferenceVoice:
+def load_reference(voice_dir: Path, engine: str) -> ReferenceVoice:
     if not voice_dir.is_dir():
         raise VoiceError(f"找不到參考聲音目錄：{voice_dir}")
-    wav_path = voice_dir / WAV_NAME
+    wav_name, text_name = WAV_NAME, TEXT_NAME
+    if engine == OMNIVOICE and (voice_dir / OMNIVOICE_WAV_NAME).is_file():
+        wav_name, text_name = OMNIVOICE_WAV_NAME, OMNIVOICE_TEXT_NAME  # 錄音與逐字稿要一起換
+    wav_path = voice_dir / wav_name
     if not wav_path.is_file():
-        raise VoiceError(f"參考聲音缺少 {WAV_NAME}：{voice_dir}")
-    text_path = voice_dir / TEXT_NAME
+        raise VoiceError(f"參考聲音缺少 {wav_name}：{voice_dir}")
+    text_path = voice_dir / text_name
     text = text_path.read_text(encoding="utf-8").strip() if text_path.is_file() else ""
     if not text:
-        raise VoiceError(f"參考聲音缺少 reference_text（{TEXT_NAME}），KittenTTS 2 必須提供")
+        raise VoiceError(f"參考聲音缺少 reference_text（{text_name}）：{voice_dir}")
     settings = _load_settings(voice_dir / SETTINGS_NAME)
     return ReferenceVoice(
-        wav_path, text, voice_dir.name, settings.speed, settings.answer_max_pause_seconds
+        wav_path,
+        text,
+        voice_dir.name,
+        settings.speed,
+        settings.answer_max_pause_seconds,
+        engine,
     )
 
 
-def list_voices(voices_dir: Path) -> list[VoiceProfile]:
+def list_voices(voices_dir: Path, engine: str) -> list[VoiceProfile]:
     """只有放了 voice.toml 的資料夾才算正式聲音；其餘（篩選時留下的候選）不列出。
 
     每次都重讀硬碟，改了名稱、描述、語速不必重啟。某個 voice.toml 壞了（例如改到一半就存檔）
@@ -102,15 +118,15 @@ def list_voices(voices_dir: Path) -> list[VoiceProfile]:
                 name=folder.name,
                 display_name=settings.display_name or folder.name,
                 description=settings.description,
-                key=voice_key(folder.name, settings.speed),
+                key=voice_key(folder.name, settings.speed, engine),
             )
         )
     return voices
 
 
-def find_voice(voices_dir: Path, name: str) -> VoiceProfile | None:
+def find_voice(voices_dir: Path, name: str, engine: str) -> VoiceProfile | None:
     """清單上叫這個名稱的聲音；只認清單上的，所以不會拿外來的名稱拼出別的路徑。"""
-    return next((voice for voice in list_voices(voices_dir) if voice.name == name), None)
+    return next((voice for voice in list_voices(voices_dir, engine) if voice.name == name), None)
 
 
 def read_current_voice(home: Path, configured: str) -> str:

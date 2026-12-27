@@ -2,7 +2,10 @@ import json
 import wave
 
 import numpy as np
+import pytest
 
+from buddy_host.config import KITTEN
+from buddy_host.speech import phrases as phrases_module
 from buddy_host.speech.phrases import (
     CANDIDATE_SEEDS,
     LEAD_FILLERS,
@@ -318,14 +321,14 @@ def _voice_with_phrases(home, name, *, speed="1.2", numbers=tuple(PHRASES)):
 def test_no_warning_when_the_current_voice_has_its_phrases(tmp_path, caplog):
     _voice_with_phrases(tmp_path, "M1")
 
-    assert warn_if_phrases_missing(tmp_path, "M1") is True
+    assert warn_if_phrases_missing(tmp_path, "M1", KITTEN) is True
     assert caplog.text == ""
 
 
 def test_warns_loudly_when_the_current_voice_lacks_phrases(tmp_path, caplog):
     _voice_with_phrases(tmp_path, "M1", numbers=[1, 2])
 
-    assert warn_if_phrases_missing(tmp_path, "M1") is False
+    assert warn_if_phrases_missing(tmp_path, "M1", KITTEN) is False
     assert "M1" in caplog.text
     assert "--voice M1 --auto" in caplog.text
 
@@ -333,5 +336,36 @@ def test_warns_loudly_when_the_current_voice_lacks_phrases(tmp_path, caplog):
 def test_warns_when_the_current_voice_has_no_voice_toml(tmp_path, caplog):
     (tmp_path / "voice" / "F2").mkdir(parents=True)
 
-    assert warn_if_phrases_missing(tmp_path, "F2") is False
+    assert warn_if_phrases_missing(tmp_path, "F2", KITTEN) is False
     assert "voice.toml" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("setting", "key"), [("", "M1@1.2+omnivoice"), ('speech_engine = "kitten"\n', "M1@1.2")]
+)
+def test_the_command_uses_the_engine_from_the_config(tmp_path, monkeypatch, setting, key):
+    folder = tmp_path / "voice" / "M1"
+    folder.mkdir(parents=True)
+    (folder / "voice.toml").write_text("speed = 1.2\n")
+    (folder / "ref_24k.wav").write_bytes(b"RIFF")
+    (folder / "ref_text.txt").write_text("參考逐字稿。", encoding="utf-8")
+    (tmp_path / "config.toml").write_text(setting)
+    monkeypatch.setenv("BUDDY_HOST_HOME", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["phrases", "--voice", "M1", "--auto"])
+    used = []
+
+    class Synthesizer:
+        sample_rate = 24000
+
+        def __init__(self, voice):
+            used.append(voice.key)
+
+    monkeypatch.setattr("buddy_host.speech.engines.create_synthesizer", Synthesizer)
+    monkeypatch.setattr("buddy_host.speech.engines.WhisperRecognizer", lambda *_: None)
+    monkeypatch.setattr(
+        phrases_module, "auto_voice_phrases", lambda _p, _r, out, **_: used.append(out.name) or []
+    )
+
+    phrases_module.main()
+
+    assert used == [key, key]

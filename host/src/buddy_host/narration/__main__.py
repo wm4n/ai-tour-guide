@@ -1,4 +1,4 @@
-"""為一個座標準備介紹（真的呼叫 Claude Code 與 KittenTTS）。
+"""為一個座標準備介紹（真的呼叫 Claude Code 與語音合成）。
 
 會消耗 Claude Pro 額度：每個景點一次 Sonnet 呼叫，所以必須帶 --confirm-llm-calls 確認次數。
 """
@@ -34,11 +34,12 @@ async def run(args: argparse.Namespace) -> dict:
     truststore.inject_into_ssl()
     home = default_home()
 
-    from buddy_host.speech.engines import KittenSynthesizer, WhisperRecognizer
+    from buddy_host.speech.engines import WhisperRecognizer, create_synthesizer
 
     t0 = time.perf_counter()
-    voice = load_reference(home / "voice" / load_config(home).voice)
-    synth = KittenSynthesizer(voice)
+    config = load_config(home)
+    voice = load_reference(home / "voice" / config.voice, config.speech_engine)
+    synth = create_synthesizer(voice)
     asr = WhisperRecognizer(home / "cache" / "whisper")
     load_seconds = time.perf_counter() - t0
     speech = SpeechPipeline(synth, asr, PipelineConfig())

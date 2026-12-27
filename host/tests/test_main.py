@@ -83,12 +83,17 @@ def test_real_mode_counts_claude_calls_in_the_same_journey_the_tour_uses(
     monkeypatch.setenv("BUDDY_HOST_HOME", str(tmp_path))
     monkeypatch.setattr("sys.argv", ["buddy_host", "--max-llm-calls", "1"])
 
+    closed = []
+
     class Stub:
         key = "F2@1"  # 同時當參考聲音
         answer_max_pause_seconds = None
 
         def __init__(self, *_, **__):
             pass
+
+        def close(self):
+            closed.append(True)
 
         async def nearby(self, box):
             return []
@@ -100,7 +105,7 @@ def test_real_mode_counts_claude_calls_in_the_same_journey_the_tour_uses(
             return LlmResult("好的。", "sonnet", {}, {}, {}, 1)
 
     monkeypatch.setattr("truststore.inject_into_ssl", lambda: None)
-    monkeypatch.setattr("buddy_host.speech.engines.KittenSynthesizer", Stub)
+    monkeypatch.setattr("buddy_host.speech.engines.create_synthesizer", Stub)
     monkeypatch.setattr("buddy_host.speech.engines.WhisperRecognizer", Stub)
     monkeypatch.setattr("buddy_host.speech.voice.load_reference", Stub)
     monkeypatch.setattr("buddy_host.places.overpass.OverpassClient", Stub)
@@ -133,6 +138,44 @@ def test_real_mode_counts_claude_calls_in_the_same_journey_the_tour_uses(
         client.post("/v1/tour/start", json=here)
         reasons.append(ask())
 
+    assert closed == [True]  # 主機結束時要關掉合成引擎的後端
     assert saved["trip"]["ended"] is False
     assert saved["llm_calls"] == 1
     assert reasons == ["no_audio", "llm_budget", "no_audio"]  # 新的一趟重新計算
+
+
+def test_without_voicestudio_the_host_says_so_and_stops(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    voice = tmp_path / "voice" / "F2"
+    voice.mkdir(parents=True)
+    (voice / "ref_24k.wav").write_bytes(b"RIFF")
+    (voice / "ref_text.txt").write_text("參考逐字稿。", encoding="utf-8")
+    monkeypatch.setenv("BUDDY_HOST_HOME", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["buddy_host", "--max-llm-calls", "1"])
+    monkeypatch.setattr("truststore.inject_into_ssl", lambda: None)
+    monkeypatch.setattr("buddy_host.speech.voicestudio.PROJECT", tmp_path / "not-installed")
+
+    with pytest.raises(SystemExit):
+        entry.main()
+
+    assert "找不到 VoiceStudio" in log_path(tmp_path).read_text(encoding="utf-8")
+
+
+def test_replay_mode_labels_narrations_with_the_configured_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """重播的聲音鍵要和聲音清單一致，不然 App 會一直以為主機換了聲音。"""
+    voice = tmp_path / "voice" / "F2"
+    voice.mkdir(parents=True)
+    (voice / "voice.toml").write_text("speed = 1.2\n", encoding="utf-8")
+    monkeypatch.setenv("BUDDY_HOST_HOME", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["buddy_host", "--replay-dir", str(tmp_path / "replay")])
+    started = {}
+    monkeypatch.setattr(entry.uvicorn, "run", lambda app, **_: started.update(app=app))
+
+    entry.main()
+
+    with TestClient(started["app"]) as client:
+        listed = client.get("/v1/voices").json()["voices"][0]["key"]
+        assert client.get("/v1/tour/narrations").json()["voice"] == listed == "F2@1.2+omnivoice"

@@ -18,11 +18,12 @@ import uvicorn
 
 from buddy_host import __version__
 from buddy_host.app import create_app
-from buddy_host.config import default_home, load_config
+from buddy_host.config import HostConfig, default_home, load_config
 from buddy_host.llm.claude_cli import ClaudeSettings
 from buddy_host.logs import configure_logging, hide_from_logs
 from buddy_host.speech.phrases import warn_if_phrases_missing
 from buddy_host.speech.voice import find_voice, read_current_voice, voice_key
+from buddy_host.speech.voicestudio import VoiceStudioMissingError
 from buddy_host.tour.journey import JourneyMemory
 
 logger = logging.getLogger("buddy_host.main")  # 以 python -m 執行時 __name__ 是 __main__
@@ -44,9 +45,11 @@ def open_photo_store():
     return store
 
 
-def build_real_services(max_llm_calls: int, voice_name: str, journey: JourneyMemory):
-    """回傳（介紹準備器, 問答服務的工廠, 換聲音）；兩邊共用同一個有上限的 Claude 客戶端，
-    這一趟用了幾次記在旅程記憶裡。"""
+def build_real_services(max_llm_calls: int, config: HostConfig, journey: JourneyMemory):
+    """回傳（介紹準備器, 問答服務的工廠, 換聲音, 結束時要做的事）。
+
+    介紹與問答共用同一個有上限的 Claude 客戶端，這一趟用了幾次記在旅程記憶裡。
+    """
     import httpx2
     import truststore
 
@@ -59,7 +62,7 @@ def build_real_services(max_llm_calls: int, voice_name: str, journey: JourneyMem
     from buddy_host.places.overpass import OverpassClient
     from buddy_host.places.wikipedia import WikipediaClient
     from buddy_host.qa.service import QaService
-    from buddy_host.speech.engines import KittenSynthesizer, WhisperRecognizer
+    from buddy_host.speech.engines import WhisperRecognizer, create_synthesizer
     from buddy_host.speech.pipeline import PipelineConfig, SpeechPipeline
     from buddy_host.speech.scheduler import SpeechScheduler
     from buddy_host.speech.voice import load_reference
@@ -67,10 +70,11 @@ def build_real_services(max_llm_calls: int, voice_name: str, journey: JourneyMem
     truststore.inject_into_ssl()
     home = default_home()
     # 介紹與問答共用同一顆 GPU 與同一組模型：問答優先，介紹在合成單位之間讓路
-    voice = load_reference(home / "voice" / voice_name)
+    voice = load_reference(home / "voice" / config.voice, config.speech_engine)
+    synthesizer = create_synthesizer(voice)
     speech = SpeechScheduler(
         SpeechPipeline(
-            KittenSynthesizer(voice),
+            synthesizer,
             WhisperRecognizer(home / "cache" / "whisper"),
             PipelineConfig(answer_max_pause_seconds=voice.answer_max_pause_seconds),
         )
@@ -105,7 +109,7 @@ def build_real_services(max_llm_calls: int, voice_name: str, journey: JourneyMem
         return service
 
     # 合成器在下一個合成單位才換；介紹的聲音鍵（音檔放哪個聲音底下）由旅程跟著換
-    return preparer, answerer, speech.change_voice
+    return preparer, answerer, speech.change_voice, synthesizer.close
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -172,21 +176,24 @@ def main() -> None:
     ensure_bindable(config.listen_host, config.listen_port)
     # App 最後選的聲音（voice/current）優先於 config.toml；只在這裡解析一次
     config = dataclasses.replace(config, voice=read_current_voice(home, config.voice))
-    warn_if_phrases_missing(home, config.voice)
+    warn_if_phrases_missing(home, config.voice, config.speech_engine)
     # 重播模式只在桌上跑通流程，不寫進真實的「講過哪些地方」
     journey = JourneyMemory(None if args.replay_dir else home / "journey.json")
     preparer = None
     answerer = None
     change_voice = None
+    on_shutdown = None
     if args.replay_dir:
         from buddy_host.qa.replay import CannedLlm, NoNearby, ToneSpeech
         from buddy_host.qa.service import QaService
         from buddy_host.tour.replay import ReplayPreparer
 
-        profile = find_voice(home / "voice", config.voice)
+        profile = find_voice(home / "voice", config.voice, config.speech_engine)
         preparer = ReplayPreparer(
             args.replay_dir,
-            voice_key=profile.key if profile else voice_key(config.voice, 1.0),
+            voice_key=(
+                profile.key if profile else voice_key(config.voice, 1.0, config.speech_engine)
+            ),
         )
 
         def answerer(quota, journey):
@@ -208,13 +215,20 @@ def main() -> None:
             live=args.live, max_llm_calls=args.max_llm_calls, config_cap=config.max_llm_calls
         )
     ) is not None:
-        preparer, answerer, change_voice = build_real_services(cap, config.voice, journey)
+        try:
+            preparer, answerer, change_voice, on_shutdown = build_real_services(
+                cap, config, journey
+            )
+        except VoiceStudioMissingError as error:
+            logger.error("%s", error)
+            sys.exit(1)
 
     logger.info(
-        "主機啟動：版本 %s，%s，聲音 %s",
+        "主機啟動：版本 %s，%s，聲音 %s（%s）",
         __version__,
         "重播模式" if args.replay_dir else f"Claude 每趟上限 {cap} 次" if preparer else "閒置模式",
         config.voice,
+        config.speech_engine,
     )
     app = create_app(
         config,
@@ -225,6 +239,7 @@ def main() -> None:
         journey=journey,
         answerer_factory=answerer,
         on_voice_change=change_voice,
+        on_shutdown=on_shutdown,
     )
     uvicorn.run(
         app,

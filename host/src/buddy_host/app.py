@@ -123,12 +123,15 @@ def create_app(
     answerer_factory: AnswererFactory | None = None,
     photo_purge_interval_s: float = PHOTO_PURGE_INTERVAL_S,
     on_voice_change: Callable[[ReferenceVoice], None] | None = None,
+    on_shutdown: Callable[[], None] | None = None,
 ) -> FastAPI:
     """`answerer_factory` 拿到與旅程共用的額度閘門和旅程記憶，回傳問答服務；沒給就不開問答。
 
     `config.voice` 是啟動時的目前聲音（已套用 voice/current）。App 換聲音時把重讀過的聲音交給
     `on_voice_change`（讓合成器在下一個合成單位換）；沒給（重播模式）就只記下選擇。介紹的聲音
     （`preparer.voice_key`）由旅程跟著換。
+
+    `on_shutdown` 在主機結束時呼叫（關掉合成引擎的後端）。
     """
     journey = journey if journey is not None else JourneyMemory()
     quota = QuotaGate()  # 旅程準備與問答共用：任一邊撞到額度，兩邊一起停
@@ -149,6 +152,8 @@ def create_app(
             if purger is not None:
                 purger.cancel()
                 await asyncio.gather(purger, return_exceptions=True)
+            if on_shutdown is not None:
+                await asyncio.to_thread(on_shutdown)
 
     current_voice = config.voice
 
@@ -180,14 +185,14 @@ def create_app(
             "current": current_voice,
             "voices": [
                 {**asdict(voice), "phrases_ready": phrases_ready(config.home, voice.key)}
-                for voice in list_voices(config.home / "voice")
+                for voice in list_voices(config.home / "voice", config.speech_engine)
             ],
         }
 
     @app.get("/v1/voices/{name}/phrases/{number}", dependencies=[authed])
     def voice_phrase(name: str, number: int) -> FileResponse:
         """某個聲音（目前語速）的一句固定短句；只認清單上的聲音，不拿輸入拼路徑。"""
-        voice = find_voice(config.home / "voice", name)
+        voice = find_voice(config.home / "voice", name, config.speech_engine)
         path = None
         if voice is not None and number in PHRASES:
             path = voice_phrases_dir(config.home, voice.key) / f"{number}.wav"
@@ -209,13 +214,13 @@ def create_app(
         nonlocal current_voice
         voice = None
         if body.name != current_voice:
-            profile = find_voice(config.home / "voice", body.name)
+            profile = find_voice(config.home / "voice", body.name, config.speech_engine)
             if profile is None:
                 raise HTTPException(status_code=404, detail="找不到這個聲音")
             if not phrases_ready(config.home, profile.key):
                 raise HTTPException(status_code=409, detail="這個聲音的固定短句還沒準備好")
             try:  # 重讀 voice.toml：主機開著時改的語速與停頓上限也會套用
-                voice = load_reference(config.home / "voice" / profile.name)
+                voice = load_reference(config.home / "voice" / profile.name, config.speech_engine)
             except VoiceError:
                 detail = "這個聲音缺少參考錄音或逐字稿"
                 raise HTTPException(status_code=409, detail=detail) from None

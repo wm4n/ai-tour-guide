@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from buddy_host.app import create_app
-from buddy_host.config import HostConfig
+from buddy_host.config import KITTEN, OMNIVOICE, HostConfig
 from buddy_host.narration.preparer import PreparedNarration
 from buddy_host.speech.phrases import PHRASES, voice_phrases_dir
 from buddy_host.speech.voice import read_current_voice
@@ -20,9 +20,14 @@ M1_TOML = "speed = 1.2\ndisplay_name = '示範男聲'\ndescription = '男聲・�
 
 
 def make_client(
-    home: Path, voice: str = "F2", on_voice_change=None, preparer=None, journey=None
+    home: Path,
+    voice: str = "F2",
+    on_voice_change=None,
+    preparer=None,
+    journey=None,
+    engine: str = KITTEN,
 ) -> TestClient:
-    config = HostConfig(home=home, token="s3cret", voice=voice)
+    config = HostConfig(home=home, token="s3cret", voice=voice, speech_engine=engine)
     return TestClient(
         create_app(config, preparer, on_voice_change=on_voice_change, journey=journey)
     )
@@ -415,3 +420,37 @@ def test_the_narrations_start_in_the_voice_the_host_started_with(tmp_path):
 
     with make_client(tmp_path, preparer=preparer) as client:
         assert client.get("/v1/tour/narrations", headers=TOKEN).json()["voice"] == "F2@1.2"
+
+
+def test_after_changing_engine_nothing_made_by_the_old_one_is_served(tmp_path):
+    """清單、短句下載、換聲音都要用新引擎的鍵；任何一處漏了，就會播到舊引擎的短句。"""
+    add_usable_voice(tmp_path, "F2")
+    add_usable_voice(tmp_path, "M1")  # 只有舊引擎的短句
+    changed = []
+    client = make_client(tmp_path, engine=OMNIVOICE, on_voice_change=changed.append)
+
+    def listed() -> dict:
+        voices = client.get("/v1/voices", headers=TOKEN).json()["voices"]
+        return {v["name"]: (v["key"], v["phrases_ready"]) for v in voices}
+
+    assert listed()["M1"] == ("M1@1.2+omnivoice", False)
+    assert client.get("/v1/voices/M1/phrases/1", headers=TOKEN).status_code == 404
+    assert client.post("/v1/voice", json={"name": "M1"}, headers=TOKEN).status_code == 409
+
+    add_phrases(tmp_path, "M1@1.2+omnivoice")
+
+    assert listed()["M1"] == ("M1@1.2+omnivoice", True)
+    phrase = client.get("/v1/voices/M1/phrases/1", headers=TOKEN)
+    assert phrase.content == b"RIFF M1@1.2+omnivoice 1"
+    assert client.post("/v1/voice", json={"name": "M1"}, headers=TOKEN).status_code == 200
+    assert [voice.key for voice in changed] == ["M1@1.2+omnivoice"]
+
+
+def test_shutting_down_runs_the_hook(tmp_path):
+    stopped = []
+    config = HostConfig(home=tmp_path)
+
+    with TestClient(create_app(config, on_shutdown=lambda: stopped.append(True))):
+        assert stopped == []
+
+    assert stopped == [True]

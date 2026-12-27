@@ -93,3 +93,17 @@ async def test_replayed_narrations_are_labelled_with_the_current_voice(tmp_path)
     assert first.voice == "F2@1.2"
     assert (again.voice, again.wav_path) == ("M1@1.2", first.wav_path)
     assert seen == [again]
+
+
+async def test_audio_made_with_the_current_voice_is_preferred(tmp_path):
+    """同一段介紹有兩個引擎的音檔時，要播目前這個的，不是排在前面的。"""
+    write_fixture(tmp_path, "近", 25.0562, 121.5100)
+    flat = tmp_path / "近.wav"
+    for key in ("M1@1.2", "M1@1.2+omnivoice"):
+        (tmp_path / key).mkdir()
+        (tmp_path / key / "近.wav").write_bytes(flat.read_bytes())
+    flat.unlink()
+
+    [found] = await ReplayPreparer(tmp_path, voice_key="M1@1.2+omnivoice").prepare(HERE)
+
+    assert found.wav_path.parent.name == "M1@1.2+omnivoice"

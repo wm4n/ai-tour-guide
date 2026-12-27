@@ -10,7 +10,7 @@ python -m buddy_host.speech.phrases --finalize 1:42 2:42 ...
 
 python -m buddy_host.speech.phrases --voice <聲音> --auto [--max-seeds 8]
     不必人工挑選：每句試多個 seed，在通過驗收門檻的版本裡挑 CER 最低（同分取較短）的一版
-    → ~/.buddy-host/out/voice-phrases/<聲音鍵>/<編號>.wav（聲音鍵含語速，如 F2@1.2）
+    → ~/.buddy-host/out/voice-phrases/<聲音鍵>/<編號>.wav（聲音鍵含語速與引擎，如 F2@1.2+omnivoice）
     開頭是語氣詞的句子（嗯、喔）機器驗不準，通過的版本都另存在 candidates/<編號>_seed<seed>.wav，
     聽過覺得自動挑的不好，直接把喜歡的複製成 <編號>.wav。
     上面兩條人工流程的輸出目錄不受影響。某句沒有任何版本通過就不寫那一句，列出來並以非 0 結束。
@@ -72,7 +72,7 @@ class Candidate:
 
 
 class _ReviewOnly:
-    """只做驗收（不合成）時用的替身，省下載入 KittenTTS 的記憶體與時間。"""
+    """只做驗收（不合成）時用的替身，省下載入合成引擎的記憶體與時間。"""
 
     def __init__(self, sample_rate: int):
         self.sample_rate = sample_rate
@@ -89,7 +89,7 @@ def _read_wav(path: Path) -> tuple[np.ndarray, int]:
 
 
 def voice_phrases_dir(home: Path, voice_key: str) -> Path:
-    """某個聲音（含語速）的固定短句；和人工挑選流程的 out/phrases 分開。"""
+    """某個聲音（含語速與引擎）的固定短句；和人工挑選流程的 out/phrases 分開。"""
     return home / "out" / "voice-phrases" / voice_key
 
 
@@ -105,14 +105,14 @@ def seed_sequence(count: int) -> tuple[int, ...]:
 
 
 def phrases_ready(home: Path, voice_key: str, phrases: Mapping[int, object] = PHRASES) -> bool:
-    """這個聲音（目前語速）的固定短句是不是每一句都已經產生。改了語速，聲音鍵就變了。"""
+    """這個聲音的固定短句是不是每一句都已經產生。改了語速或引擎，聲音鍵就變了。"""
     folder = voice_phrases_dir(home, voice_key)
     return all((folder / f"{number}.wav").is_file() for number in phrases)
 
 
-def warn_if_phrases_missing(home: Path, name: str) -> bool:
+def warn_if_phrases_missing(home: Path, name: str, engine: str) -> bool:
     """主機啟動時檢查目前聲音的固定短句；沒準備好就大聲警告（照常運作，App 也會顯示警示）。"""
-    voice = find_voice(home / "voice", name)
+    voice = find_voice(home / "voice", name, engine)
     if voice is None:
         logger.warning("目前的聲音 %s 沒有 voice.toml：不會列在 App 上，固定短句也無法產生", name)
         return False
@@ -225,8 +225,9 @@ def finalize(home: Path, voice_picks: dict[int, int]) -> None:
 
 def main() -> None:
     home = default_home()
+    config = load_config(home)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--voice", default=load_config(home).voice)
+    parser.add_argument("--voice", default=config.voice)
     parser.add_argument("--out-dir", type=Path, default=home / "out" / "phrases")
     parser.add_argument("--only", type=int, nargs="*")
     parser.add_argument(
@@ -245,11 +246,11 @@ def main() -> None:
         finalize(home, picks)
         return
 
-    from buddy_host.speech.engines import KittenSynthesizer, WhisperRecognizer
+    from buddy_host.speech.engines import WhisperRecognizer, create_synthesizer
     from buddy_host.speech.voice import load_reference
 
-    voice = load_reference(home / "voice" / args.voice)
-    synth = KittenSynthesizer(voice)
+    voice = load_reference(home / "voice" / args.voice, config.speech_engine)
+    synth = create_synthesizer(voice)
     pipeline = SpeechPipeline(
         synth, WhisperRecognizer(home / "cache" / "whisper"), PipelineConfig()
     )

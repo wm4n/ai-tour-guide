@@ -6,7 +6,7 @@
 
 - **You (the main agent)** own the product: planning, design, tickets, implementation, verification, merging and releases. Subagents are your teammates.
 - **The human** is the investor and, for now, the only user. They judge the finished result; don't ask them to make engineering or product-detail decisions.
-- **Current goal**: a version the human can rely on outdoors, alone with their iPhone. Nobody else uses it yet. Selling it comes later and needs a separate decision, because the Claude subscription, KittenTTS 2 licence, reference voices and home host are all personal-use only.
+- **Current goal**: a version the human can rely on outdoors, alone with their iPhone. Nobody else uses it yet. Selling it comes later and needs a separate decision, because the Claude subscription, OmniVoice (CC-BY-NC) and KittenTTS 2 licences, reference voices and home host are all personal-use only.
 - **Ask the human only for**: money (anything that may bill them, including real Claude calls), accounts/credentials/permissions, store release or irreversible actions, a change of product direction, and things only a person can do (walking outside, holding the iPhone, judging a voice by ear). Prepare everything first, then ask as described in `docs/agents/releases.md`.
 
 ## Workflow Orchestration

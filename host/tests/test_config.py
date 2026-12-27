@@ -119,3 +119,20 @@ def test_max_llm_calls_must_be_positive_int(tmp_path: Path, value: str):
 
     with pytest.raises(ConfigError, match="max_llm_calls"):
         load_config(tmp_path)
+
+
+def test_omnivoice_is_the_default_speech_engine(tmp_path: Path):
+    assert load_config(tmp_path).speech_engine == "omnivoice"
+
+
+def test_the_speech_engine_can_go_back_to_kitten(tmp_path: Path):
+    write_config(tmp_path, 'speech_engine = "kitten"\n')
+
+    assert load_config(tmp_path).speech_engine == "kitten"
+
+
+def test_an_unknown_speech_engine_is_a_clear_error(tmp_path: Path):
+    write_config(tmp_path, 'speech_engine = "voxcpm"\n')
+
+    with pytest.raises(ConfigError, match="speech_engine"):
+        load_config(tmp_path)

@@ -71,7 +71,7 @@ Always 權限請求、鎖定畫面資訊、各項流程與單元／模擬器端�
 - [ ] M6 的主機更新到最新的 `main`（含 #33～#36），重新 `uv sync --group speech` 再啟動真實模式
       （`caffeinate -is uv run python -m buddy_host --max-llm-calls N`）。
 - [ ] 手機裝的是同一版 `main` build 出來的 App。
-- [ ] 設定頁的「聲音」區看得到主機上的聲音（F2、M1、M2 可選；F3 標「短句尚未準備」）。
+- [ ] 設定頁的「聲音」區看得到主機上的聲音（F2、F3、M1、M2 都可選）。
 - [ ] 出發前在主機記下寫稿次數：`grep -c '"purpose": "write"' ~/.buddy-host/usage.jsonl` → ＿＿
 
 切換要在**附近有兩段以上介紹已經準備好**的時候做（第 1、5 項），才看得出「沒播的舊介紹丟掉重做」。

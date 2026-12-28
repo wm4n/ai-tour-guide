@@ -12,6 +12,7 @@
 // 這個測試確認「問題送得出去、答案一段段播得出來、畫面回到可以再問」；
 // 真人的聲音辨識（本機 zh-TW 是否可用）與實際聽感要實機驗（#10、#8）。
 import 'package:buddy_tour/main.dart' as app;
+// ignore: deprecated_member_use, 之後改用 material_ui（#72）
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';

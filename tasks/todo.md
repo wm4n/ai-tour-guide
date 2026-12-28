@@ -741,3 +741,10 @@ M3 上的驗證（2026-12-12；暫存家目錄、label `com.wm4n.buddy-host.test
 - PR #70 獨立審查抓到：模型閒置 5 分鐘仍會被卸載（VoiceStudio 有兩個閒置時限，我只設了一個）；另修了孤兒後端沒人關、關機要等重試、後端不能執行時主機起不來。
 - 試聽（使用者，2026-12-29）：M1 效果相當好，定為男聲選項，短句沿用自動採用的版本（轉寫漏掉「喔」的 2 號，使用者回報有聽到）。其他三個聲音沒有另外評。
 - 還沒驗證：重開機後自動起來（跟著 #15 的常駐服務）、真實模式、iPhone 上的播放。
+
+## #15 TestFlight 準備：Bundle ID 與 Flutter 版本（2026-12-29，分支 `chore/testflight-bundle-id`）
+
+- Bundle ID 改成使用者在 App Store Connect 註冊的 `com.wman.buddytour`（原本是 `com.wm4n.buddyTour`）。對手機來說是另一個 App：舊的要自己刪，主機連線設定要重填。
+- 之後在 M6 建置與上傳，它的 Flutter 是 3.50.1，所以 CI 從 3.41.6 升到同一版；最低系統隨之從 iOS 13 變成 iOS 15。別台電腦要建置也得先升到 3.50 以上。
+- `flutter/material.dart` 在新版被標成淘汰，8 個檔案先用行內 ignore，改用 `material_ui` 另開 #72。
+- 驗證：App 604 項、analyze 乾淨、三支腳本測試通過、不簽章的 release 建置成功。還沒做：簽章、上傳、手機安裝。

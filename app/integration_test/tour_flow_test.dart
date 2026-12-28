@@ -7,6 +7,7 @@
 //
 // 這個測試只確認「有自動播出」；duck 其他 App 與耳機暫停鍵要實機或手動確認。
 import 'package:buddy_tour/main.dart' as app;
+// ignore: deprecated_member_use, 之後改用 material_ui（#72）
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';

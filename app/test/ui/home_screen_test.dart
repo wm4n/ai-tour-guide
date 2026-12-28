@@ -22,6 +22,7 @@ import 'package:buddy_tour/ui/home_screen.dart';
 import 'package:buddy_tour/voice/phrase_store.dart';
 import 'package:buddy_tour/voice/voice_api.dart';
 import 'package:buddy_tour/voice/voice_controller.dart';
+// ignore: deprecated_member_use, 之後改用 material_ui（#72）
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';

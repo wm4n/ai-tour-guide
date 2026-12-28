@@ -36,6 +36,11 @@ void main() {
     expect(plist, contains('<key>NSCameraUsageDescription</key>'));
   });
 
+  test('explains the photo library reference the camera plugin brings in', () {
+    // App 只用相機，但 image_picker 引用了照片圖庫的 API；沒有這項說明，上傳 App Store Connect 會被退回
+    expect(plist, contains('<key>NSPhotoLibraryUsageDescription</key>'));
+  });
+
   test('compiles the location permission code that upgrades to always', () {
     // permission_handler 預設不編入任何權限；少了這個巨集，請求「永遠」會靜靜地什麼都不做
     final podfile = File('ios/Podfile').readAsStringSync();

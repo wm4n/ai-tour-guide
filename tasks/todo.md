@@ -747,4 +747,5 @@ M3 上的驗證（2026-12-12；暫存家目錄、label `com.wm4n.buddy-host.test
 - Bundle ID 改成使用者在 App Store Connect 註冊的 `com.wman.buddytour`（原本是 `com.wm4n.buddyTour`）。對手機來說是另一個 App：舊的要自己刪，主機連線設定要重填。
 - 之後在 M6 建置與上傳，它的 Flutter 是 3.50.1，所以 CI 從 3.41.6 升到同一版；最低系統隨之從 iOS 13 變成 iOS 15。別台電腦要建置也得先升到 3.50 以上。
 - `flutter/material.dart` 在新版被標成淘汰，8 個檔案先用行內 ignore，改用 `material_ui` 另開 #72。
-- 驗證：App 604 項、analyze 乾淨、三支腳本測試通過、不簽章的 release 建置成功。還沒做：簽章、上傳、手機安裝。
+- PR #73 獨立審查抓到：`image_picker` 引用照片圖庫 API，`Info.plist` 缺用途說明，上傳會被退回；已補並加測試。Swift Package Manager 的關閉改寫在 `pubspec.yaml`，不靠這台的全域設定。
+- 驗證：App 605 項、analyze 乾淨、三支腳本測試通過、不簽章的 release 建置成功。還沒做：簽章、上傳、手機安裝。

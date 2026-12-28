@@ -13,7 +13,7 @@ app_dir="$root/app"
 pbxproj="$app_dir/ios/Runner.xcodeproj/project.pbxproj"
 phrases_dir="$app_dir/assets/phrases"
 ipa_dir="$app_dir/build/ios/ipa"
-bundle_id="com.wm4n.buddyTour"
+bundle_id="com.wman.buddytour"
 check_only=0
 build_number=""
 

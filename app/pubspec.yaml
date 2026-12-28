@@ -71,6 +71,9 @@ dev_dependencies:
 
 # The following section is specific to Flutter packages.
 flutter:
+  config:
+    # flutter_compass 還不支援 Swift Package Manager；寫在這裡，每台電腦的建置方式才一致
+    enable-swift-package-manager: false
 
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in

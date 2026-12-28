@@ -48,7 +48,7 @@ curl -H "X-Buddy-Token: <token>" localhost:8765/v1/status   # 需要 token
 
 ### 2. iPhone App
 
-需要 Flutter 3.41 以上與 Xcode。
+需要 Flutter 3.50 以上與 Xcode。
 
 ```bash
 cd app

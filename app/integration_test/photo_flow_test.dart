@@ -10,6 +10,7 @@
 // 要先授權定位並設起點（見 app/README.md「模擬器端到端測試」）。
 // 真的相機、指南針的讀數與 Claude 看圖的結果要實機＋真實 Claude 驗證（須先取得使用者同意呼叫次數）。
 import 'package:buddy_tour/main.dart' as app;
+// ignore: deprecated_member_use, 之後改用 material_ui（#72）
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';

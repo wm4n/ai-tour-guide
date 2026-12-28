@@ -80,7 +80,7 @@ cd app && flutter test integration_test/photo_flow_test.dart -d <模擬器 UDID>
 ```
 
 注意：`flutter test` 每次都會重新安裝 App，**定位權限會被重設**；要在測試期間持續授權
-（`xcrun simctl privacy <UDID> grant location com.wm4n.buddyTour`），不然「出發」會卡在權限對話框。
+（`xcrun simctl privacy <UDID> grant location com.wman.buddytour`），不然「出發」會卡在權限對話框。
 模擬器若跳出 Apple 帳號驗證等系統對話框，改用一台沒登入帳號的新模擬器（`xcrun simctl create`）。
 
 實機才驗得到：真的相機與權限對話框、指南針讀數的準確度、Claude 看圖回答得對不對（須使用者先同意呼叫次數）。
@@ -107,7 +107,7 @@ cd host && uv run python -m buddy_host --replay-dir ~/.buddy-host/out/narrations
 cd host && uv run python -m buddy_host --max-llm-calls 6
 
 # 2. 模擬器：授權定位，設起點
-xcrun simctl privacy booted grant location com.wm4n.buddyTour
+xcrun simctl privacy booted grant location com.wman.buddytour
 xcrun simctl location booted set 25.055492,121.51031
 
 # 3. 跑整合測試（它會按「出發」），另開終端機播放 GPX 路線

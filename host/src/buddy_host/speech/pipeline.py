@@ -3,6 +3,7 @@
 合成與轉寫都是注入的介面，管線本身不依賴 torch／whisper，可以用假引擎測試。
 """
 
+import logging
 import re
 import time
 import wave
@@ -16,7 +17,7 @@ import numpy as np
 
 from buddy_host.files import replacing
 from buddy_host.speech.cer import cer as compute_cer
-from buddy_host.speech.cer import normalize
+from buddy_host.speech.cer import expected_sounds, normalize, sounds_same
 from buddy_host.speech.onset import trim_lead
 from buddy_host.speech.pauses import cap_pauses as shorten_pauses
 from buddy_host.speech.preroll import WordTiming, analyze_preroll
@@ -27,7 +28,12 @@ from buddy_host.speech.text_prep import (
 )
 from buddy_host.speech.voice import ReferenceVoice
 
+logger = logging.getLogger(__name__)
+
 _PIECE_RE = re.compile(r"[^，、；：]+[，、；：]?")
+# Whisper 聽整句時常漏掉開頭的短語（對了，）；重聽開頭這麼長，夠把短語唸完
+_OPENER_SECONDS = 1.5
+_OPENER_MAX_CHARS = 4
 
 
 class Synthesizer(Protocol):
@@ -177,6 +183,7 @@ class SpeechPipeline:
             with unit_guard() if unit_guard else nullcontext():
                 chunk = self._speak(chunk_text, opening=index == 1)
             chunks.append(chunk)
+            _log_imperfect(chunk)
             if self._progress:
                 self._progress(index, len(planned), chunk)
             if chunk.audio is not None:
@@ -219,18 +226,28 @@ class SpeechPipeline:
             return ChunkResult(text, "approx", attempts, audio=best[1])
         split = _split_once(text) if self._config.split_on_failure else None
         if split is None:
-            if best and best[0] <= self._config.leaf_approx_cer:
-                return ChunkResult(text, "approx", attempts, audio=best[1])
-            return ChunkResult(text, "skipped", attempts)
+            return self._keep_best_or_skip(text, attempts, [], best)
 
         kind, pieces = split
         results = [self._speak(piece, opening and i == 0) for i, piece in enumerate(pieces)]
         good = [r.audio for r in results if r.audio is not None]
-        # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，整句跳過
+        # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，改用整句唸得最好的一版
         if not good or (kind == "clause" and len(good) < len(results)):
-            return ChunkResult(text, "skipped", attempts, results)
+            return self._keep_best_or_skip(text, attempts, results, best)
         audio = self._join(good) if kind == "sentence" else np.concatenate(good)
         return ChunkResult(text, "split", attempts, results, audio)
+
+    def _keep_best_or_skip(
+        self,
+        text: str,
+        attempts: list[Attempt],
+        pieces: list[ChunkResult],
+        best: tuple[float, np.ndarray] | None,
+    ) -> ChunkResult:
+        """不能再拆了：大致唸對的就收下，錯得太多才丟掉（少一句內容比字音不準更糟）。"""
+        if best and best[0] <= self._config.leaf_approx_cer:
+            return ChunkResult(text, "approx", attempts, pieces, best[1])
+        return ChunkResult(text, "skipped", attempts, pieces)
 
     def threshold_for(self, text: str) -> float:
         if len(normalize(text)) <= self._config.short_text_chars:
@@ -282,7 +299,9 @@ class SpeechPipeline:
         trimmed = 0.0
         if words is not None:
             verdict = analyze_preroll(text, words)
-            if not verdict.ok:
+            if not verdict.ok and (opener := self._dropped_opener(text, hypothesis, audio)):
+                hypothesis = opener + hypothesis
+            elif not verdict.ok:
                 rejected = verdict.reason
             elif verdict.trim_to:
                 trimmed_audio = audio[int(round(verdict.trim_to * rate)) :]
@@ -307,6 +326,26 @@ class SpeechPipeline:
         )
         return attempt, audio
 
+    def _dropped_opener(self, text: str, hypothesis: str, audio: np.ndarray) -> str | None:
+        """開頭的短語其實有唸、只是聽整句時被漏掉：只聽開頭確認，聽到了就回傳那個短語。
+
+        少了這一步，四個 seed 都會因為同一個漏聽被退，最後把句子拆成好幾段重做。
+        """
+        clauses = _PIECE_RE.findall(text)
+        opener = normalize(clauses[0]) if len(clauses) > 1 else ""
+        if not 0 < len(opener) <= _OPENER_MAX_CHARS:
+            return None
+        sounds = expected_sounds(normalize(text))
+        after = sounds[len(opener) :][:2]
+        if not _starts_like(normalize(hypothesis), after):
+            return None  # 不是從短語後面開始的：是唸成別的字，不是漏聽
+        start = audio[: int(self._synth.sample_rate * _OPENER_SECONDS)]
+        heard, words = self._transcribe(start)
+        verdict = analyze_preroll(text, words or [])
+        if not verdict.ok or verdict.trim_to:  # 短語前面有多餘的聲音：退回重做
+            return None
+        return opener if _starts_like(normalize(heard), sounds[: len(opener)]) else None
+
     def _transcribe(self, audio: np.ndarray) -> tuple[str, list[WordTiming] | None]:
         rate = self._synth.sample_rate
         with_words = getattr(self._asr, "transcribe_words", None)
@@ -314,6 +353,23 @@ class SpeechPipeline:
             return self._asr.transcribe(audio, rate), None
         text, words = with_words(audio, rate)
         return text, words
+
+
+def _starts_like(heard: str, expected: list[tuple[str, str]]) -> bool:
+    """`heard`（已正規化）的開頭聽起來就是 `expected`。"""
+    return len(heard) >= len(expected) and all(map(sounds_same, expected, heard))
+
+
+def _log_imperfect(chunk: ChunkResult) -> None:
+    """丟掉的句子、與收下但唸得不準的句子都留紀錄：新的唸錯地名要靠這個找出來。"""
+    if chunk.status == "skipped":
+        logger.warning("合成一直不過，丟掉這一句：%s", chunk.text)
+    elif chunk.status == "approx":
+        best = min((a for a in chunk.attempts if a.rejected is None), key=lambda a: a.cer)
+        logger.info("唸得不準但收下：%s（聽起來像：%s）", chunk.text, best.hypothesis)
+    elif chunk.status == "split":
+        for piece in chunk.pieces:
+            _log_imperfect(piece)
 
 
 def _split_once(text: str) -> tuple[Literal["sentence", "clause"], list[str]] | None:

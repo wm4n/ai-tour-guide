@@ -10,6 +10,7 @@ dependencies = [
     "opencc-python-reimplemented>=0.1.7",
     "numpy>=2.5.4",
     "truststore>=0.10.5",
+    "pypinyin>=0.56.0",
 ]
 
 [dependency-groups]

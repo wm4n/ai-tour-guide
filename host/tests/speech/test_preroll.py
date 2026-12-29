@@ -72,3 +72,20 @@ def test_arabic_numerals_still_match_a_chinese_numeral_start():
     verdict = analyze_preroll("二零零四年開始", [w("2004年", 0.0), w("開始", 0.8)])
 
     assert verdict.ok
+
+
+def test_a_first_word_written_with_a_homophone_is_the_same_start():
+    verdict = analyze_preroll("殿裡那尊觀音", [w("店", 0.0), w("裡", 0.3)])
+
+    assert verdict.ok and verdict.trim_to is None
+
+
+def test_the_start_after_a_filler_can_be_written_with_a_homophone():
+    verdict = analyze_preroll("殿裡那尊觀音", [w("呃", 0.0), w("店", 0.8), w("裡", 1.0)])
+
+    assert verdict.ok
+    assert verdict.trim_to == pytest.approx(0.8 - 0.15)
+
+
+def test_an_expected_text_without_any_word_is_rejected_without_crashing():
+    assert not analyze_preroll("……。", [w("謝謝", 0.0)]).ok

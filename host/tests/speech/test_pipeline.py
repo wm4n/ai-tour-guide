@@ -340,8 +340,10 @@ def test_wrong_first_word_rejects_the_attempt_even_with_perfect_cer():
 def test_short_text_needs_an_almost_exact_transcript():
     short = "額度用完了，我先安靜陪你走。"  # 12 字
     wrong = {(short, s): "眾度用完了，我先安靜陪你走。" for s in (1234, 7, 42, 2026)}
-    # approx_cer=0：關掉「差一點就收下」，只看短句門檻（固定短句挑選走這條嚴格路徑）
-    pipeline, _, _ = make_words(lead=0.0, text_for=wrong, first_word="額", approx_cer=0.0)
+    # 兩個 approx 都是 0：關掉「差一點就收下」，只看短句門檻（固定短句挑選走這條嚴格路徑）
+    pipeline, _, _ = make_words(
+        lead=0.0, text_for=wrong, first_word="額", approx_cer=0.0, leaf_approx_cer=0.0
+    )
 
     result = pipeline.run(short)
 
@@ -708,3 +710,171 @@ def test_an_interrupted_write_leaves_the_previous_audio_alone(tmp_path: Path, mo
     assert wav_path.read_bytes() == before
     assert not (tmp_path / "new.wav").exists()
     assert not list(tmp_path.glob("*.tmp"))
+
+
+# ---- 寧可唸得不準，也不要整句消失（使用者的試聽回饋；#75 少了講出地名的那一句）----
+
+ALL_SEEDS = (1234, 7, 42, 2026)
+
+
+def test_a_mostly_right_sentence_is_kept_when_one_of_its_clauses_cannot_pass():
+    text = "我們眼前這座，就是東邊龍山寺。"  # 13 字
+    wrong = {(text, s): "我們眼前這座就是亂七龍山寺" for s in ALL_SEEDS}  # 2/13 ≈ 0.15
+    wrong.update({("就是東邊龍山寺。", s): "就是亂七八糟寺" for s in ALL_SEEDS})
+    pipeline, _ = make(wrong=wrong)
+
+    [chunk] = pipeline.run(text).chunks
+
+    assert chunk.status == "approx"
+    assert len(chunk.audio) == len(text) * 10
+
+
+def test_a_sentence_that_is_mostly_wrong_is_still_dropped_and_logged(caplog):
+    text = "大稻埕是老街。"
+    pipeline, _ = make(wrong={(text, s): "完全聽不懂在說啥" for s in ALL_SEEDS})
+
+    with caplog.at_level("WARNING"):
+        [chunk] = pipeline.run(text).chunks
+
+    assert chunk.status == "skipped"
+    assert text in caplog.text
+
+
+# ---- 開頭的短語（對了，）有唸、但 Whisper 聽整句時漏掉：只重聽開頭再決定（#75）----
+
+OPENER = "對了，聽說這裡拜月老很有名。"
+
+
+class DropsTheOpener:
+    """聽整句時漏掉開頭的短語；只聽開頭那一小段時回傳 `lead`。"""
+
+    def __init__(self, lead: str, whole: str = "聽說這裡拜月老很有名", lead_starts: float = 0.0):
+        self.lead, self.whole, self.lead_starts = lead, whole, lead_starts
+        self.listened: list[int] = []
+
+    def transcribe_words(self, audio, sample_rate):
+        self.listened.append(len(audio))
+        heard, start = (self.whole, 0.0) if len(audio) >= 2000 else (self.lead, self.lead_starts)
+        return heard, [WordTiming(heard[:1], start, start + 0.2)] if heard else []
+
+
+def test_an_opener_the_recogniser_dropped_is_confirmed_by_listening_to_the_start_again():
+    synth = FixedSynth()
+    pipeline = SpeechPipeline(synth, DropsTheOpener("對了 聽說這"))
+
+    [chunk] = pipeline.run(OPENER).chunks
+
+    assert chunk.status == "ok"
+    assert [a.seed for a in chunk.attempts] == [1234]
+    assert chunk.attempts[0].rejected is None
+
+
+@pytest.mark.parametrize("lead", ["聽說這裡", "最了 聽說這", ""])
+def test_an_opener_that_is_not_heard_at_the_start_either_is_rejected(lead):
+    pipeline = SpeechPipeline(FixedSynth(), DropsTheOpener(lead))
+
+    attempt, _ = pipeline.attempt(OPENER, 1234)
+
+    assert attempt.rejected
+
+
+def test_a_confirmed_opener_does_not_excuse_errors_in_the_rest():
+    pipeline = SpeechPipeline(FixedSynth(), DropsTheOpener("對了", whole="聽說這裡賣芒果很便宜"))
+
+    attempt, _ = pipeline.attempt(OPENER, 1234)
+
+    assert attempt.cer > 0.3
+
+
+def test_an_opener_heard_as_other_words_in_the_whole_sentence_is_not_a_dropped_one():
+    whole = "最了聽說這裡拜月老很有名"  # 唸錯了，不是漏聽：不靠重聽開頭放行
+    pipeline = SpeechPipeline(FixedSynth(), DropsTheOpener("對了", whole=whole))
+
+    attempt, _ = pipeline.attempt(OPENER, 1234)
+
+    assert attempt.rejected
+
+
+def test_a_confirmed_opener_with_noise_before_it_is_still_rejected():
+    pipeline = SpeechPipeline(FixedSynth(), DropsTheOpener("對了 聽說", lead_starts=0.9))
+
+    attempt, _ = pipeline.attempt(OPENER, 1234)
+
+    assert attempt.rejected
+
+
+def test_only_the_first_second_and_a_half_is_listened_to_again():
+    recogniser = DropsTheOpener("對了 聽說這")
+
+    SpeechPipeline(FixedSynth(), recogniser).attempt(OPENER, 1234)
+
+    assert recogniser.listened == [2000, 1500]
+
+
+def test_a_long_first_clause_is_not_treated_as_a_dropped_opener():
+    text = "走進老街裡，聽說這裡拜月老很有名。"  # 漏掉五個字是少了內容，不是漏聽短語
+    pipeline = SpeechPipeline(FixedSynth(), DropsTheOpener("走進老街裡"))
+
+    attempt, _ = pipeline.attempt(text, 1234)
+
+    assert attempt.rejected
+
+
+def test_a_sentence_that_was_kept_is_not_logged_as_dropped(caplog):
+    text = "我們眼前這座，就是東邊龍山寺。"
+    wrong = {(text, s): "我們眼前這座就是亂七龍山寺" for s in ALL_SEEDS}
+    wrong.update({("就是東邊龍山寺。", s): "就是亂七八糟寺" for s in ALL_SEEDS})
+    pipeline, _ = make(wrong=wrong)
+
+    with caplog.at_level("INFO"):
+        pipeline.run(text)
+
+    assert "丟掉" not in caplog.text
+    assert "亂七龍山寺" in caplog.text  # 收下但唸得不準：留下聽到的字，才找得到新的唸錯地名
+
+
+def test_a_dropped_sentence_is_logged_once(caplog):
+    text = "走進老街，看見紅磚樓。"
+    wrong = {(t, s): "亂" for t in (text, "看見紅磚樓。") for s in ALL_SEEDS}
+    pipeline, _ = make(wrong=wrong)
+
+    with caplog.at_level("WARNING"):
+        pipeline.run(text)
+
+    assert [r.getMessage().count(text) for r in caplog.records] == [1]
+
+
+def test_the_lost_sentence_of_a_split_chunk_is_logged_by_itself(caplog):
+    good, bad = "甲甲甲甲。", "乙乙乙乙。"
+    wrong = {(t, s): "亂" for t in (good + bad, bad) for s in ALL_SEEDS}
+    pipeline, _ = make(wrong=wrong)
+
+    with caplog.at_level("WARNING"):
+        pipeline.run(good + bad)
+
+    [record] = caplog.records
+    assert bad in record.getMessage() and good not in record.getMessage()
+
+
+def test_the_log_of_a_kept_sentence_shows_what_was_heard_in_the_kept_version(caplog):
+    text = "等一下經過的時候可以瞄一眼門口。"
+    pipeline, _, _ = make_words(lead=0.0)
+    pipeline._asr = type(
+        "Heard",
+        (),
+        {
+            "calls": 0,
+            "transcribe_words": lambda self, audio, rate: (
+                # 第一次句首不對（退回），之後每次都錯一個字
+                ("謝" + text[1:], [WordTiming("謝", 0.0, 0.2)])
+                if pipeline._synth.calls[-1][1] == 1234
+                else (_wrong_by_one(text), [WordTiming(text[0], 0.0, 0.2)])
+            ),
+        },
+    )()
+
+    with caplog.at_level("INFO"):
+        [chunk] = pipeline.run(text).chunks
+
+    assert chunk.status == "approx"
+    assert _wrong_by_one(text) in caplog.text

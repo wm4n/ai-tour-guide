@@ -64,3 +64,34 @@ def test_homophone_spellings_whisper_prefers_are_unified(reference, hypothesis):
 
 def test_homophone_unification_does_not_hide_other_errors():
     assert cer("台北霞海城隍廟", "台北霞海城黃苗") > 0
+
+
+@pytest.mark.parametrize(
+    ("reference", "hypothesis"),
+    [
+        ("你看一下殿裡那尊觀音", "你看一下店裡那尊關音"),  # 同音字：聽起來一樣，不是唸錯
+        ("聽說這裡拜月老", "聽說這裡拜越老"),
+        ("猛甲龍山寺", "蒙甲龍山寺"),  # 「蒙」也讀三聲
+        ("沿著河邊走", "沿着河邊走"),
+        ("這裡的龍柱雕得很細", "這裡的龍柱雕的很細"),  # 助詞都讀輕聲，Whisper 常混用
+        ("慢慢地走過去", "慢慢的走過去"),
+        ("猛甲龍山寺", "艋舺龍山寺"),  # 合成前換成同音字，Whisper 卻寫對了原本的地名
+    ],
+)
+def test_characters_that_sound_the_same_are_not_errors(reference, hypothesis):
+    assert cer(reference, hypothesis) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("reference", "hypothesis"),
+    [
+        ("額度用完了", "眾珠用完了"),
+        ("就是艋舺龍山寺", "就是夢品龍山寺"),
+        ("在這裡買東西", "在這裡賣東西"),  # 只差聲調也是唸錯
+        ("聽他說故事", "聽他月故事"),  # 「說」另有冷僻讀音 yuè，這裡不是那樣唸
+        ("這間店很有名", "這見店很有名"),
+        ("國王住過這裡", "國望住過這裡"),
+    ],
+)
+def test_characters_that_sound_different_are_still_errors(reference, hypothesis):
+    assert cer(reference, hypothesis) > 0

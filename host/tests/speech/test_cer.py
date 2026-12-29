@@ -85,6 +85,9 @@ def test_characters_that_sound_the_same_are_not_errors(reference, hypothesis):
         ("額度用完了", "眾珠用完了"),
         ("就是艋舺龍山寺", "就是夢品龍山寺"),
         ("在這裡買東西", "在這裡賣東西"),  # 只差聲調也是唸錯
+        ("聽他說故事", "聽他月故事"),  # 「說」另有冷僻讀音 yuè，這裡不是那樣唸
+        ("這間店很有名", "這見店很有名"),
+        ("國王住過這裡", "國望住過這裡"),
     ],
 )
 def test_characters_that_sound_different_are_still_errors(reference, hypothesis):

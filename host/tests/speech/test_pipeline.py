@@ -748,12 +748,14 @@ OPENER = "對了，聽說這裡拜月老很有名。"
 class DropsTheOpener:
     """聽整句時漏掉開頭的短語；只聽開頭那一小段時回傳 `lead`。"""
 
-    def __init__(self, lead: str, whole: str = "聽說這裡拜月老很有名"):
-        self.lead, self.whole = lead, whole
+    def __init__(self, lead: str, whole: str = "聽說這裡拜月老很有名", lead_starts: float = 0.0):
+        self.lead, self.whole, self.lead_starts = lead, whole, lead_starts
+        self.listened: list[int] = []
 
     def transcribe_words(self, audio, sample_rate):
-        heard = self.whole if len(audio) >= 2000 else self.lead
-        return heard, [WordTiming(heard[:1], 0.0, 0.2)] if heard else []
+        self.listened.append(len(audio))
+        heard, start = (self.whole, 0.0) if len(audio) >= 2000 else (self.lead, self.lead_starts)
+        return heard, [WordTiming(heard[:1], start, start + 0.2)] if heard else []
 
 
 def test_an_opener_the_recogniser_dropped_is_confirmed_by_listening_to_the_start_again():
@@ -791,3 +793,52 @@ def test_an_opener_heard_as_other_words_in_the_whole_sentence_is_not_a_dropped_o
     attempt, _ = pipeline.attempt(OPENER, 1234)
 
     assert attempt.rejected
+
+
+def test_a_confirmed_opener_with_noise_before_it_is_still_rejected():
+    pipeline = SpeechPipeline(FixedSynth(), DropsTheOpener("對了 聽說", lead_starts=0.9))
+
+    attempt, _ = pipeline.attempt(OPENER, 1234)
+
+    assert attempt.rejected
+
+
+def test_only_the_first_second_and_a_half_is_listened_to_again():
+    recogniser = DropsTheOpener("對了 聽說這")
+
+    SpeechPipeline(FixedSynth(), recogniser).attempt(OPENER, 1234)
+
+    assert recogniser.listened == [2000, 1500]
+
+
+def test_a_long_first_clause_is_not_treated_as_a_dropped_opener():
+    text = "走進老街裡，聽說這裡拜月老很有名。"  # 漏掉五個字是少了內容，不是漏聽短語
+    pipeline = SpeechPipeline(FixedSynth(), DropsTheOpener("走進老街裡"))
+
+    attempt, _ = pipeline.attempt(text, 1234)
+
+    assert attempt.rejected
+
+
+def test_a_sentence_that_was_kept_is_not_logged_as_dropped(caplog):
+    text = "我們眼前這座，就是東邊龍山寺。"
+    wrong = {(text, s): "我們眼前這座就是亂七龍山寺" for s in ALL_SEEDS}
+    wrong.update({("就是東邊龍山寺。", s): "就是亂七八糟寺" for s in ALL_SEEDS})
+    pipeline, _ = make(wrong=wrong)
+
+    with caplog.at_level("INFO"):
+        pipeline.run(text)
+
+    assert "丟掉" not in caplog.text
+    assert "亂七龍山寺" in caplog.text  # 收下但唸得不準：留下聽到的字，才找得到新的唸錯地名
+
+
+def test_a_dropped_sentence_is_logged_once(caplog):
+    text = "走進老街，看見紅磚樓。"
+    wrong = {(t, s): "亂" for t in (text, "看見紅磚樓。") for s in ALL_SEEDS}
+    pipeline, _ = make(wrong=wrong)
+
+    with caplog.at_level("WARNING"):
+        pipeline.run(text)
+
+    assert [r.getMessage().count(text) for r in caplog.records] == [1]

@@ -8,7 +8,7 @@ import re
 from functools import lru_cache
 
 from opencc import OpenCC
-from pypinyin import Style, pinyin
+from pypinyin import Style, lazy_pinyin, pinyin
 
 from buddy_host.speech.text_prep import numbers_to_chinese, respell
 
@@ -23,33 +23,41 @@ def normalize(text: str) -> str:
     return "".join(_KEEP_RE.findall(text))
 
 
-@lru_cache(maxsize=8192)
-def _readings(char: str) -> tuple[str, ...]:
-    """這個字的所有讀音（含聲調），最常用的在前面；不是中文字時就是它自己。"""
-    return tuple(pinyin(char, style=Style.TONE3, heteronym=True)[0])
+def expected_sounds(text: str) -> list[tuple[str, str]]:
+    """原稿（已正規化）每個字該怎麼唸：（字, 讀音含聲調）。
 
-
-def sounds_same(a: str, b: str) -> bool:
-    """兩個字（已正規化）聽起來一樣：其中一個最常用的讀音，是另一個的讀音之一。
-
-    不要求兩邊都用最常用的讀音（猛甲→蒙甲，「蒙」也讀三聲）；聲調不同就算不同（買／賣）。
+    讀音看上下文：「說」另有冷僻讀音 yuè，在「說故事」裡只讀 shuō。
     """
-    return a == b or _readings(a)[0] in _readings(b) or _readings(b)[0] in _readings(a)
+    return list(zip(text, lazy_pinyin(text, style=Style.TONE3, errors=list), strict=True))
 
 
-def _edit_distance(a: str, b: str) -> int:
-    row = list(range(len(b) + 1))
-    for i, ca in enumerate(a, start=1):
+@lru_cache(maxsize=8192)
+def _readings(char: str) -> frozenset[str]:
+    return frozenset(pinyin(char, style=Style.TONE3, heteronym=True)[0])
+
+
+def sounds_same(expected: tuple[str, str], heard: str) -> bool:
+    """聽寫的字和原稿同字，或讀得出原稿的音；聲調不同就算不同（買／賣）。
+
+    聽寫那邊接受任何讀音（猛甲→蒙甲，「蒙」也讀三聲）：Whisper 寫哪個字是它的選擇，不代表怎麼唸。
+    """
+    char, sound = expected
+    return heard == char or sound in _readings(heard)
+
+
+def _edit_distance(expected: list[tuple[str, str]], heard: str) -> int:
+    row = list(range(len(heard) + 1))
+    for i, sound in enumerate(expected, start=1):
         previous, row[0] = row[0], i
-        for j, cb in enumerate(b, start=1):
+        for j, char in enumerate(heard, start=1):
             current = row[j]
-            row[j] = min(row[j] + 1, row[j - 1] + 1, previous + (not sounds_same(ca, cb)))
+            row[j] = min(row[j] + 1, row[j - 1] + 1, previous + (not sounds_same(sound, char)))
             previous = current
-    return row[len(b)]
+    return row[len(heard)]
 
 
 def cer(reference: str, hypothesis: str) -> float:
     ref, hyp = normalize(reference), normalize(hypothesis)
     if not ref:
         return 0.0
-    return _edit_distance(ref, hyp) / len(ref)
+    return _edit_distance(expected_sounds(ref), hyp) / len(ref)

@@ -328,7 +328,7 @@ def test_clean_start_is_not_trimmed_and_not_rechecked():
 
 
 def test_wrong_first_word_rejects_the_attempt_even_with_perfect_cer():
-    pipeline, synth, _ = make_words(lead=0.0, first_word="謝")
+    pipeline, synth, _ = make_words(lead=0.0, first_word="謝", split_on_failure=False)
 
     result = pipeline.run("我恢復了，我們繼續。")
 

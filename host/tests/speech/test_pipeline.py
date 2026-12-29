@@ -332,7 +332,7 @@ def test_wrong_first_word_rejects_the_attempt_even_with_perfect_cer():
 
     result = pipeline.run("我恢復了，我們繼續。")
 
-    assert result.chunks[0].status != "ok"
+    assert result.chunks[0].status == "approx"
     assert len(synth.calls) >= 4  # 每個 seed 都試過，才考慮收下句首唸錯的版本
     assert all(a.rejected for a in result.chunks[0].attempts)
 
@@ -934,3 +934,80 @@ def test_a_misread_start_with_many_other_errors_is_still_dropped():
     pipeline = misreading("切掉老鼠真的很難看喔")
 
     assert pipeline.run(STARTS_WITH_NAME).chunks[0].status == "skipped"
+
+
+CLAUSES_WITH_NAME = "茄苳老街，真的很熱鬧又好玩。"
+
+
+class MisreadsByText(MisreadsTheStart):
+    """照（文字, seed）決定聽到什麼；沒寫的就是完全正確。"""
+
+    def transcribe_words(self, audio, sample_rate):
+        text, seed = self.synth.calls[-1]
+        heard = self.heard.get((text, seed), text)
+        return heard, [WordTiming(heard[0], 0.0, 0.2)]
+
+
+def misreading_by_text(heard):
+    synth = FixedSynth()
+    config = PipelineConfig(opening_extra_seeds=())
+    return SpeechPipeline(synth, MisreadsByText(synth, "", heard), config)
+
+
+def test_a_whole_sentence_with_the_right_start_wins_over_pieces_with_a_misread_start():
+    heard = {(CLAUSES_WITH_NAME, s): "切苳老街真的很惹腦又好玩" for s in ALL_SEEDS}
+    heard[(CLAUSES_WITH_NAME, 42)] = "茄苳老街真的很惹腦又好玩"
+    heard |= {("茄苳老街，", s): "切苳老街" for s in ALL_SEEDS}
+
+    result = misreading_by_text(heard).run(CLAUSES_WITH_NAME)
+
+    assert result.chunks[0].status == "approx"
+    assert float(result.audio[0]) == pytest.approx(42 / 10000)
+    assert len(result.audio) == 2000  # 整句一版，不是兩段接起來
+
+
+def test_pieces_with_a_misread_start_are_used_when_the_whole_sentence_is_unusable():
+    heard = {(CLAUSES_WITH_NAME, s): "完全聽不懂在說些什麼東西呢" for s in ALL_SEEDS}
+    heard |= {("茄苳老街，", s): "切苳老街" for s in ALL_SEEDS}
+
+    result = misreading_by_text(heard).run(CLAUSES_WITH_NAME)
+
+    assert result.chunks[0].status == "split"
+    assert len(result.audio) == 2 * 2000
+
+
+def test_a_misread_whole_sentence_is_kept_when_a_piece_cannot_be_used():
+    heard = {(CLAUSES_WITH_NAME, s): "切苳老街真的很熱鬧又好玩" for s in ALL_SEEDS}
+    heard[(CLAUSES_WITH_NAME, 2026)] = "切苳老街真的很惹腦又好玩"  # 最後一版比較差
+    heard |= {("真的很熱鬧又好玩。", s): "亂" for s in ALL_SEEDS}
+
+    result = misreading_by_text(heard).run(CLAUSES_WITH_NAME)
+
+    assert result.chunks[0].status == "approx"
+    assert float(result.audio[0]) == pytest.approx(1234 / 10000)
+
+
+def test_a_version_still_noisy_after_trimming_is_kept_without_the_trimmed_part():
+    class AlwaysLate:
+        def transcribe_words(self, audio, sample_rate):
+            start = 0.9 if len(audio) >= 2000 else 0.5  # 裁過之後，前面還是有雜音
+            return "我們到老街了", [WordTiming("我", start, start + 0.2)]
+
+    config = PipelineConfig(opening_extra_seeds=())
+    result = SpeechPipeline(FixedSynth(), AlwaysLate(), config).run("我們到老街了。")
+
+    assert result.chunks[0].status == "approx"
+    assert len(result.audio) == 2000 - 750
+    assert result.chunks[0].kept.trimmed_seconds == pytest.approx(0.75)
+
+
+def test_a_text_without_any_word_never_keeps_what_the_engine_made_up():
+    pipeline = misreading("謝謝觀看")
+
+    assert pipeline.run("……。").chunks[0].status == "skipped"
+
+
+def test_the_log_says_which_attempt_was_kept():
+    log = misreading("切苳老街真的很熱鬧喔").run(STARTS_WITH_NAME).to_log()
+
+    assert log["chunks"][0]["kept_seed"] == 1234

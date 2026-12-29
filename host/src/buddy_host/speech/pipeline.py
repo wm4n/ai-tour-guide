@@ -111,6 +111,7 @@ class SpeechResult:
             return {
                 "text": s.text,
                 "status": s.status,
+                "kept_seed": s.kept.seed if s.kept else None,  # approx 時收下的是哪一次
                 "attempts": [
                     {
                         "seed": a.seed,
@@ -236,9 +237,14 @@ class SpeechPipeline:
         kind, pieces = split
         results = [self._speak(piece, opening and i == 0) for i, piece in enumerate(pieces)]
         good = [r.audio for r in results if r.audio is not None]
-        # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，改用整句唸得最好的一版
-        if not good or (kind == "clause" and len(good) < len(results)):
-            return self._keep_best_or_skip(text, attempts, results, best, misread)
+        complete = len(good) == len(results)
+        # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，改用整句唸得最好的一版。
+        # 分句的句首唸錯時也先看整句（可能唸對了，語氣也連貫），整句不能用才接分句
+        misread_piece = any(r.kept and r.kept.rejected for r in results)
+        if not good or (kind == "clause" and (misread_piece or not complete)):
+            whole = self._keep_best_or_skip(text, attempts, results, best, misread)
+            if whole.audio is not None or not complete:
+                return whole
         audio = self._join(good) if kind == "sentence" else np.concatenate(good)
         return ChunkResult(text, "split", attempts, results, audio)
 
@@ -253,7 +259,7 @@ class SpeechPipeline:
 
         `candidates` 依偏好排列：句首唸對的優先，都不行才用句首唸錯的（罕見地名常在句首）。
         """
-        for candidate in candidates:
+        for candidate in candidates if normalize(text) else ():  # 沒有字的稿子，CER 固定是 0
             if candidate and candidate[0].cer <= self._config.leaf_approx_cer:
                 attempt, audio = candidate
                 return ChunkResult(text, "approx", attempts, pieces, audio, attempt)
@@ -317,9 +323,9 @@ class SpeechPipeline:
                 trimmed_audio = audio[int(round(verdict.trim_to * rate)) :]
                 hypothesis, words = self._transcribe(trimmed_audio)
                 again = analyze_preroll(text, words or [])
-                if again.ok and not again.trim_to:
-                    audio, trimmed = trimmed_audio, verdict.trim_to
-                else:
+                # 裁完仍不合格也用裁過的：音檔要和拿來算 CER 的辨識結果是同一版
+                audio, trimmed = trimmed_audio, verdict.trim_to
+                if not again.ok or again.trim_to:
                     rejected = f"{verdict.reason}; still bad after trim: {again.reason}"
         # Whisper 的時間戳記抓不到的前導（低音量的雜音＋近乎靜音）改用能量判斷再裁一次
         audio, energy_trim = trim_lead(audio, rate)

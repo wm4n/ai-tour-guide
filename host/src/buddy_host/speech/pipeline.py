@@ -3,6 +3,7 @@
 合成與轉寫都是注入的介面，管線本身不依賴 torch／whisper，可以用假引擎測試。
 """
 
+import logging
 import re
 import time
 import wave
@@ -26,6 +27,8 @@ from buddy_host.speech.text_prep import (
     split_sentences,
 )
 from buddy_host.speech.voice import ReferenceVoice
+
+logger = logging.getLogger(__name__)
 
 _PIECE_RE = re.compile(r"[^，、；：]+[，、；：]?")
 
@@ -219,18 +222,29 @@ class SpeechPipeline:
             return ChunkResult(text, "approx", attempts, audio=best[1])
         split = _split_once(text) if self._config.split_on_failure else None
         if split is None:
-            if best and best[0] <= self._config.leaf_approx_cer:
-                return ChunkResult(text, "approx", attempts, audio=best[1])
-            return ChunkResult(text, "skipped", attempts)
+            return self._keep_best_or_skip(text, attempts, [], best)
 
         kind, pieces = split
         results = [self._speak(piece, opening and i == 0) for i, piece in enumerate(pieces)]
         good = [r.audio for r in results if r.audio is not None]
-        # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，整句跳過
+        # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，改用整句唸得最好的一版
         if not good or (kind == "clause" and len(good) < len(results)):
-            return ChunkResult(text, "skipped", attempts, results)
+            return self._keep_best_or_skip(text, attempts, results, best)
         audio = self._join(good) if kind == "sentence" else np.concatenate(good)
         return ChunkResult(text, "split", attempts, results, audio)
+
+    def _keep_best_or_skip(
+        self,
+        text: str,
+        attempts: list[Attempt],
+        pieces: list[ChunkResult],
+        best: tuple[float, np.ndarray] | None,
+    ) -> ChunkResult:
+        """不能再拆了：大致唸對的就收下，錯得太多才丟掉（少一句內容比字音不準更糟，所以要留紀錄）。"""
+        if best and best[0] <= self._config.leaf_approx_cer:
+            return ChunkResult(text, "approx", attempts, pieces, best[1])
+        logger.warning("合成一直不過，丟掉這一句：%s", text)
+        return ChunkResult(text, "skipped", attempts, pieces)
 
     def threshold_for(self, text: str) -> float:
         if len(normalize(text)) <= self._config.short_text_chars:

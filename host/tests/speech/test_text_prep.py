@@ -201,3 +201,23 @@ class TestParagraphs:
 
     def test_empty_text_has_no_paragraphs(self):
         assert prepare_paragraphs(" \n\n ") == []
+
+
+@pytest.mark.parametrize(
+    ("written", "spoken"),
+    [
+        ("我們眼前這座，就是艋舺龍山寺。", "我們眼前這座，就是猛甲龍山寺。"),
+        ("前面是赤崁樓。", "前面是赤看樓。"),
+        ("這是南鯤鯓代天府。", "這是南昆身代天府。"),
+        ("沿著瑠公圳走。", "沿著留公圳走。"),
+        ("猴硐有很多貓。", "猴洞有很多貓。"),
+        ("這裡是茄萣海邊。", "這裡是加定海邊。"),
+        ("下一站是枋寮。", "下一站是方寮。"),
+    ],
+)
+def test_place_names_the_engine_cannot_read_are_respelled_with_homophones(written, spoken):
+    assert prepare_sentences(written) == [spoken]
+
+
+def test_a_character_that_is_only_special_inside_a_place_name_is_left_alone():
+    assert prepare_sentences("他在吃番茄。") == ["他在吃番茄。"]

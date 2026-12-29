@@ -11,6 +11,22 @@ _CLOSERS = '」』）)”"'
 _TERMINALS = "。！？"
 _COMMA_ENDINGS = "，、；：,;:"
 
+# 引擎唸不出的字（M6 實測 OmniVoice：艋舺→「夢品」、赤崁→「吃開」、猴硐→「豪桶」），合成前換成
+# 同音的常用字。只影響唸法，稿子與 App 顯示的不變；遇到新的唸錯再加
+_RESPELLED_NAMES = {"茄萣": "加定"}  # 「茄」在地名裡才讀「加」
+_RESPELLED_CHARS = str.maketrans(
+    {
+        "艋": "猛",
+        "舺": "甲",
+        "崁": "看",
+        "鯤": "昆",
+        "鯓": "身",
+        "瑠": "留",
+        "硐": "洞",
+        "枋": "方",
+    }
+)
+
 _KANA = "぀-ゟ゠-ヿㇰ-ㇿｦ-ﾟ"
 _KANA_RE = re.compile(f"[{_KANA}]")
 _QUOTED_KANA_RE = re.compile(f"[「『][^」』]*[{_KANA}][^」』]*[」』]")
@@ -145,8 +161,15 @@ def split_sentences(text: str) -> list[str]:
     return sentences
 
 
+def respell(text: str) -> str:
+    """把引擎唸不出的地名用字換成同音的常用字。"""
+    for name, sound in _RESPELLED_NAMES.items():
+        text = text.replace(name, sound)
+    return text.translate(_RESPELLED_CHARS)
+
+
 def prepare_sentences(text: str) -> list[str]:
-    return split_sentences(numbers_to_chinese(remove_kana(text)))
+    return split_sentences(respell(numbers_to_chinese(remove_kana(text))))
 
 
 def prepare_paragraphs(text: str) -> list[list[str]]:

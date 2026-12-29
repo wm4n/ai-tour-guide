@@ -5,7 +5,7 @@
 
 from dataclasses import dataclass
 
-from buddy_host.speech.cer import normalize
+from buddy_host.speech.cer import normalize, sounds_same
 
 FILLERS = frozenset("啊阿呃嗯欸喔哦哇")
 MAX_LEAD_SECONDS = 0.3  # 開口前允許的空白（一句話開頭本來就會有一點呼吸）
@@ -36,16 +36,18 @@ def analyze_preroll(expected: str, words: list[WordTiming]) -> PrerollVerdict:
         return PrerollVerdict(False, "no words recognised")
 
     head = _first_char(expected)
+    if not head:
+        return PrerollVerdict(False, "nothing to say, but words were recognised")
     first_text, first = spoken[0]
 
     if first_text[0] in FILLERS and head != first_text[0]:
         for text, word in spoken[1:]:
-            if text.startswith(head):
+            if sounds_same(text[0], head):
                 trim_to = max(0.0, word.start - TRIM_MARGIN_SECONDS)
                 return PrerollVerdict(True, f"leading filler {first_text!r} cut", trim_to)
         return PrerollVerdict(False, f"leading filler {first_text!r}, expected start not found")
 
-    if not first_text.startswith(head):
+    if not sounds_same(first_text[0], head):
         return PrerollVerdict(False, f"first word {first_text!r} does not match expected {head!r}")
 
     if first.start > MAX_LEAD_SECONDS:

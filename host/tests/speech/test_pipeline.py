@@ -340,8 +340,10 @@ def test_wrong_first_word_rejects_the_attempt_even_with_perfect_cer():
 def test_short_text_needs_an_almost_exact_transcript():
     short = "額度用完了，我先安靜陪你走。"  # 12 字
     wrong = {(short, s): "眾度用完了，我先安靜陪你走。" for s in (1234, 7, 42, 2026)}
-    # approx_cer=0：關掉「差一點就收下」，只看短句門檻（固定短句挑選走這條嚴格路徑）
-    pipeline, _, _ = make_words(lead=0.0, text_for=wrong, first_word="額", approx_cer=0.0)
+    # 兩個 approx 都是 0：關掉「差一點就收下」，只看短句門檻（固定短句挑選走這條嚴格路徑）
+    pipeline, _, _ = make_words(
+        lead=0.0, text_for=wrong, first_word="額", approx_cer=0.0, leaf_approx_cer=0.0
+    )
 
     result = pipeline.run(short)
 
@@ -708,3 +710,31 @@ def test_an_interrupted_write_leaves_the_previous_audio_alone(tmp_path: Path, mo
     assert wav_path.read_bytes() == before
     assert not (tmp_path / "new.wav").exists()
     assert not list(tmp_path.glob("*.tmp"))
+
+
+# ---- 寧可唸得不準，也不要整句消失（使用者的試聽回饋；#75 少了講出地名的那一句）----
+
+ALL_SEEDS = (1234, 7, 42, 2026)
+
+
+def test_a_mostly_right_sentence_is_kept_when_one_of_its_clauses_cannot_pass():
+    text = "我們眼前這座，就是東邊龍山寺。"  # 13 字
+    wrong = {(text, s): "我們眼前這座就是亂七龍山寺" for s in ALL_SEEDS}  # 2/13 ≈ 0.15
+    wrong.update({("就是東邊龍山寺。", s): "就是亂七八糟寺" for s in ALL_SEEDS})
+    pipeline, _ = make(wrong=wrong)
+
+    [chunk] = pipeline.run(text).chunks
+
+    assert chunk.status == "approx"
+    assert len(chunk.audio) == len(text) * 10
+
+
+def test_a_sentence_that_is_mostly_wrong_is_still_dropped_and_logged(caplog):
+    text = "大稻埕是老街。"
+    pipeline, _ = make(wrong={(text, s): "完全聽不懂在說啥" for s in ALL_SEEDS})
+
+    with caplog.at_level("WARNING"):
+        [chunk] = pipeline.run(text).chunks
+
+    assert chunk.status == "skipped"
+    assert text in caplog.text

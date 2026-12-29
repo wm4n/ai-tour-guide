@@ -738,3 +738,56 @@ def test_a_sentence_that_is_mostly_wrong_is_still_dropped_and_logged(caplog):
 
     assert chunk.status == "skipped"
     assert text in caplog.text
+
+
+# ---- 開頭的短語（對了，）有唸、但 Whisper 聽整句時漏掉：只重聽開頭再決定（#75）----
+
+OPENER = "對了，聽說這裡拜月老很有名。"
+
+
+class DropsTheOpener:
+    """聽整句時漏掉開頭的短語；只聽開頭那一小段時回傳 `lead`。"""
+
+    def __init__(self, lead: str, whole: str = "聽說這裡拜月老很有名"):
+        self.lead, self.whole = lead, whole
+
+    def transcribe_words(self, audio, sample_rate):
+        heard = self.whole if len(audio) >= 2000 else self.lead
+        return heard, [WordTiming(heard[:1], 0.0, 0.2)] if heard else []
+
+
+def test_an_opener_the_recogniser_dropped_is_confirmed_by_listening_to_the_start_again():
+    synth = FixedSynth()
+    pipeline = SpeechPipeline(synth, DropsTheOpener("對了 聽說這"))
+
+    [chunk] = pipeline.run(OPENER).chunks
+
+    assert chunk.status == "ok"
+    assert [a.seed for a in chunk.attempts] == [1234]
+    assert chunk.attempts[0].rejected is None
+
+
+@pytest.mark.parametrize("lead", ["聽說這裡", "最了 聽說這", ""])
+def test_an_opener_that_is_not_heard_at_the_start_either_is_rejected(lead):
+    pipeline = SpeechPipeline(FixedSynth(), DropsTheOpener(lead))
+
+    attempt, _ = pipeline.attempt(OPENER, 1234)
+
+    assert attempt.rejected
+
+
+def test_a_confirmed_opener_does_not_excuse_errors_in_the_rest():
+    pipeline = SpeechPipeline(FixedSynth(), DropsTheOpener("對了", whole="聽說這裡賣芒果很便宜"))
+
+    attempt, _ = pipeline.attempt(OPENER, 1234)
+
+    assert attempt.cer > 0.3
+
+
+def test_an_opener_heard_as_other_words_in_the_whole_sentence_is_not_a_dropped_one():
+    whole = "最了聽說這裡拜月老很有名"  # 唸錯了，不是漏聽：不靠重聽開頭放行
+    pipeline = SpeechPipeline(FixedSynth(), DropsTheOpener("對了", whole=whole))
+
+    attempt, _ = pipeline.attempt(OPENER, 1234)
+
+    assert attempt.rejected

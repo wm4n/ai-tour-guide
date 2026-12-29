@@ -17,7 +17,7 @@ import numpy as np
 
 from buddy_host.files import replacing
 from buddy_host.speech.cer import cer as compute_cer
-from buddy_host.speech.cer import normalize
+from buddy_host.speech.cer import normalize, sounds_same
 from buddy_host.speech.onset import trim_lead
 from buddy_host.speech.pauses import cap_pauses as shorten_pauses
 from buddy_host.speech.preroll import WordTiming, analyze_preroll
@@ -31,6 +31,9 @@ from buddy_host.speech.voice import ReferenceVoice
 logger = logging.getLogger(__name__)
 
 _PIECE_RE = re.compile(r"[^，、；：]+[，、；：]?")
+# Whisper 聽整句時常漏掉開頭的短語（對了，）；重聽開頭這麼長，夠把短語唸完
+_OPENER_SECONDS = 1.5
+_OPENER_MAX_CHARS = 4
 
 
 class Synthesizer(Protocol):
@@ -296,7 +299,9 @@ class SpeechPipeline:
         trimmed = 0.0
         if words is not None:
             verdict = analyze_preroll(text, words)
-            if not verdict.ok:
+            if not verdict.ok and (opener := self._dropped_opener(text, hypothesis, audio)):
+                hypothesis = opener + hypothesis
+            elif not verdict.ok:
                 rejected = verdict.reason
             elif verdict.trim_to:
                 trimmed_audio = audio[int(round(verdict.trim_to * rate)) :]
@@ -321,6 +326,20 @@ class SpeechPipeline:
         )
         return attempt, audio
 
+    def _dropped_opener(self, text: str, hypothesis: str, audio: np.ndarray) -> str | None:
+        """開頭的短語其實有唸、只是聽整句時被漏掉：只聽開頭確認，聽到了就回傳那個短語。
+
+        少了這一步，四個 seed 都會因為同一個漏聽被退，最後把句子拆成好幾段重做。
+        """
+        clauses = _PIECE_RE.findall(text)
+        opener = normalize(clauses[0]) if len(clauses) > 1 else ""
+        if not 0 < len(opener) <= _OPENER_MAX_CHARS:
+            return None
+        if not _starts_like(normalize(hypothesis), normalize(text)[len(opener) :][:2]):
+            return None  # 不是從短語後面開始的：是唸成別的字，不是漏聽
+        start = audio[: int(self._synth.sample_rate * _OPENER_SECONDS)]
+        return opener if _starts_like(normalize(self._transcribe(start)[0]), opener) else None
+
     def _transcribe(self, audio: np.ndarray) -> tuple[str, list[WordTiming] | None]:
         rate = self._synth.sample_rate
         with_words = getattr(self._asr, "transcribe_words", None)
@@ -328,6 +347,11 @@ class SpeechPipeline:
             return self._asr.transcribe(audio, rate), None
         text, words = with_words(audio, rate)
         return text, words
+
+
+def _starts_like(heard: str, expected: str) -> bool:
+    """`heard` 的開頭聽起來就是 `expected`（兩者都已正規化）。"""
+    return len(heard) >= len(expected) and all(map(sounds_same, expected, heard))
 
 
 def _split_once(text: str) -> tuple[Literal["sentence", "clause"], list[str]] | None:

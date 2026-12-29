@@ -64,7 +64,8 @@ class PipelineConfig:
     # 偶爾字音不準可以接受，漏掉整句內容不行（試聽回饋）：所有 seed 都差一點點時，
     # 與其拆開（失去語氣）或丟掉，不如收下 CER 最低的那一版；拆到不能再拆時放寬一些
     approx_cer: float = 0.10
-    leaf_approx_cer: float = 0.25
+    # （短句的罕見地名錯兩個字就 0.2 以上；實測真的唸壞的版本都在 0.4 以上）
+    leaf_approx_cer: float = 0.35
     # 回答問題時把過長的停頓縮短，聽起來像聊天（聲音的 voice.toml 決定；None＝不壓）。
     # 主動介紹不壓：保留段落換氣，像在說故事
     answer_max_pause_seconds: float | None = None
@@ -239,10 +240,11 @@ class SpeechPipeline:
         good = [r.audio for r in results if r.audio is not None]
         complete = len(good) == len(results)
         # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，改用整句唸得最好的一版。
-        # 分句的句首唸錯時也先看整句（可能唸對了，語氣也連貫），整句不能用才接分句
+        # 分句的句首唸錯時也先看整句有沒有句首唸對的（語氣也連貫），沒有才接分句
         misread_piece = any(r.kept and r.kept.rejected for r in results)
         if not good or (kind == "clause" and (misread_piece or not complete)):
-            whole = self._keep_best_or_skip(text, attempts, results, best, misread)
+            candidates = (best,) if complete else (best, misread)
+            whole = self._keep_best_or_skip(text, attempts, results, *candidates)
             if whole.audio is not None or not complete:
                 return whole
         audio = self._join(good) if kind == "sentence" else np.concatenate(good)

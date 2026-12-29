@@ -887,7 +887,7 @@ def test_the_log_of_a_kept_sentence_shows_what_was_heard_in_the_kept_version(cap
 
 # ---- 句首的地名唸錯：退回重做，但真的沒有更好的版本時不可以整句消失（#77）----
 
-STARTS_WITH_NAME = "茄苳老街真的很熱鬧喔。"
+STARTS_WITH_NAME = "蚵寮老街真的很熱鬧喔。"
 
 
 class MisreadsTheStart:
@@ -908,7 +908,7 @@ def misreading(default, heard=None):
 
 
 def test_a_sentence_whose_first_word_is_always_misread_is_kept_as_a_last_resort(caplog):
-    pipeline = misreading("切苳老街真的很熱鬧喔")
+    pipeline = misreading("瓜寮老街真的很熱鬧喔")
 
     with caplog.at_level("INFO"):
         [chunk] = pipeline.run(STARTS_WITH_NAME).chunks
@@ -916,12 +916,12 @@ def test_a_sentence_whose_first_word_is_always_misread_is_kept_as_a_last_resort(
     assert chunk.status == "approx"
     assert len(chunk.audio) == 2000
     assert all(a.rejected for a in chunk.attempts)
-    assert "切苳老街" in caplog.text
+    assert "瓜寮老街" in caplog.text
 
 
 def test_a_version_with_the_right_start_wins_over_a_misread_start_with_fewer_errors():
     pipeline = misreading(
-        "切苳老街真的很熱鬧喔", {42: "茄苳老街真的很難看喔"}
+        "瓜寮老街真的很熱鬧喔", {42: "蚵寮老街真的很難看喔"}
     )  # 錯兩個字，但句首對
 
     result = pipeline.run(STARTS_WITH_NAME)
@@ -936,7 +936,7 @@ def test_a_misread_start_with_many_other_errors_is_still_dropped():
     assert pipeline.run(STARTS_WITH_NAME).chunks[0].status == "skipped"
 
 
-CLAUSES_WITH_NAME = "茄苳老街，真的很熱鬧又好玩。"
+CLAUSES_WITH_NAME = "蚵寮老街，真的很熱鬧又好玩。"
 
 
 class MisreadsByText(MisreadsTheStart):
@@ -955,9 +955,9 @@ def misreading_by_text(heard):
 
 
 def test_a_whole_sentence_with_the_right_start_wins_over_pieces_with_a_misread_start():
-    heard = {(CLAUSES_WITH_NAME, s): "切苳老街真的很惹腦又好玩" for s in ALL_SEEDS}
-    heard[(CLAUSES_WITH_NAME, 42)] = "茄苳老街真的很惹腦又好玩"
-    heard |= {("茄苳老街，", s): "切苳老街" for s in ALL_SEEDS}
+    heard = {(CLAUSES_WITH_NAME, s): "瓜寮老街真的很惹腦又好玩" for s in ALL_SEEDS}
+    heard[(CLAUSES_WITH_NAME, 42)] = "蚵寮老街真的很惹腦又好玩"
+    heard |= {("蚵寮老街，", s): "瓜寮老街" for s in ALL_SEEDS}
 
     result = misreading_by_text(heard).run(CLAUSES_WITH_NAME)
 
@@ -968,7 +968,7 @@ def test_a_whole_sentence_with_the_right_start_wins_over_pieces_with_a_misread_s
 
 def test_pieces_with_a_misread_start_are_used_when_the_whole_sentence_is_unusable():
     heard = {(CLAUSES_WITH_NAME, s): "完全聽不懂在說些什麼東西呢" for s in ALL_SEEDS}
-    heard |= {("茄苳老街，", s): "切苳老街" for s in ALL_SEEDS}
+    heard |= {("蚵寮老街，", s): "瓜寮老街" for s in ALL_SEEDS}
 
     result = misreading_by_text(heard).run(CLAUSES_WITH_NAME)
 
@@ -977,8 +977,8 @@ def test_pieces_with_a_misread_start_are_used_when_the_whole_sentence_is_unusabl
 
 
 def test_a_misread_whole_sentence_is_kept_when_a_piece_cannot_be_used():
-    heard = {(CLAUSES_WITH_NAME, s): "切苳老街真的很熱鬧又好玩" for s in ALL_SEEDS}
-    heard[(CLAUSES_WITH_NAME, 2026)] = "切苳老街真的很惹腦又好玩"  # 最後一版比較差
+    heard = {(CLAUSES_WITH_NAME, s): "瓜寮老街真的很熱鬧又好玩" for s in ALL_SEEDS}
+    heard[(CLAUSES_WITH_NAME, 2026)] = "瓜寮老街真的很惹腦又好玩"  # 最後一版比較差
     heard |= {("真的很熱鬧又好玩。", s): "亂" for s in ALL_SEEDS}
 
     result = misreading_by_text(heard).run(CLAUSES_WITH_NAME)
@@ -1008,6 +1008,38 @@ def test_a_text_without_any_word_never_keeps_what_the_engine_made_up():
 
 
 def test_the_log_says_which_attempt_was_kept():
-    log = misreading("切苳老街真的很熱鬧喔").run(STARTS_WITH_NAME).to_log()
+    log = misreading("瓜寮老街真的很熱鬧喔").run(STARTS_WITH_NAME).to_log()
 
     assert log["chunks"][0]["kept_seed"] == 1234
+
+
+def test_a_short_sentence_with_a_misread_name_and_an_unheard_particle_is_kept():
+    # M6 實測：地名兩個字唸錯，句尾的「喔」又常被 Whisper 漏掉，10 個字就錯了 3 個
+    pipeline = misreading("且求老街真的很熱鬧")
+
+    assert pipeline.run("蚵寮老街真的很熱鬧喔。").chunks[0].status == "approx"
+
+
+def test_a_version_the_engine_really_garbled_is_still_dropped():
+    pipeline = misreading("就是N品龍3、4")  # M6 實測「就是艋舺龍山寺」唸壞的版本
+
+    assert pipeline.run("就是東邊龍山寺。").chunks[0].status == "skipped"
+
+
+def test_pieces_win_over_a_whole_sentence_that_also_misreads_the_start():
+    # 整句錯三個字、分句只錯句首：地名都不對時，選其他字唸對的
+    heard = {(CLAUSES_WITH_NAME, s): "瓜寮老街真的很惹腦又好玩" for s in ALL_SEEDS}
+    heard |= {("蚵寮老街，", s): "瓜寮老街" for s in ALL_SEEDS}
+
+    assert misreading_by_text(heard).run(CLAUSES_WITH_NAME).chunks[0].status == "split"
+
+
+def test_only_the_misread_sentence_of_a_chunk_uses_its_last_resort_version():
+    one, two = "蚵寮老街到了。", "大家下車走走。"
+    heard = {(one + two, s): "完全聽不懂在說些什麼東西呢" for s in ALL_SEEDS}
+    heard |= {(one, s): "瓜寮老街到了" for s in ALL_SEEDS}
+
+    [chunk] = misreading_by_text(heard).run(one + two).chunks
+
+    assert chunk.status == "split"
+    assert [p.status for p in chunk.pieces] == ["approx", "ok"]

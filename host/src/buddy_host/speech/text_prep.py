@@ -13,7 +13,7 @@ _COMMA_ENDINGS = "，、；：,;:"
 
 # 引擎唸不出的字（M6 實測 OmniVoice：艋舺→「夢品」、赤崁→「吃開」、猴硐→「豪桶」），合成前換成
 # 同音的常用字。只影響唸法，稿子與 App 顯示的不變；遇到新的唸錯再加
-_RESPELLED_NAMES = {"茄萣": "加定"}  # 「茄」在地名裡才讀「加」
+_RESPELLED_NAMES = {"茄萣": "加定", "茄苳": "加冬"}  # 「茄」在地名裡才讀「加」
 _RESPELLED_CHARS = str.maketrans(
     {
         "艋": "猛",

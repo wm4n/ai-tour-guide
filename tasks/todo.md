@@ -748,4 +748,7 @@ M3 上的驗證（2026-12-12；暫存家目錄、label `com.wm4n.buddy-host.test
 - 之後在 M6 建置與上傳，它的 Flutter 是 3.50.1，所以 CI 從 3.41.6 升到同一版；最低系統隨之從 iOS 13 變成 iOS 15。別台電腦要建置也得先升到 3.50 以上。
 - `flutter/material.dart` 在新版被標成淘汰，8 個檔案先用行內 ignore，改用 `material_ui` 另開 #72。
 - PR #73 獨立審查抓到：`image_picker` 引用照片圖庫 API，`Info.plist` 缺用途說明，上傳會被退回；已補並加測試。Swift Package Manager 的關閉改寫在 `pubspec.yaml`，不靠這台的全域設定。
-- 驗證：App 605 項、analyze 乾淨、三支腳本測試通過、不簽章的 release 建置成功。還沒做：簽章、上傳、手機安裝。
+- 驗證：App 605 項、analyze 乾淨、三支腳本測試通過、不簽章的 release 建置成功。
+- 1.0.0（263630306）已簽章並上傳，Apple 處理完成（VALID），內部測試群組已建立。簽章沿用這台既有的發佈憑證與 App Store Connect API 金鑰，不需要登入 Xcode。
+- 出口合規：使用者決定在 `Info.plist` 聲明 `ITSAppUsesNonExemptEncryption = false`，從下一版生效（取代 #15 當初「不加」的決定）；263630306 這一版沒有帶聲明，仍要手動回答一次。
+- 還沒做：手機安裝與測試、把 `scripts/testflight.sh` 改成這次的簽章與上傳方式。

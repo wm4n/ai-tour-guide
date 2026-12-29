@@ -842,3 +842,39 @@ def test_a_dropped_sentence_is_logged_once(caplog):
         pipeline.run(text)
 
     assert [r.getMessage().count(text) for r in caplog.records] == [1]
+
+
+def test_the_lost_sentence_of_a_split_chunk_is_logged_by_itself(caplog):
+    good, bad = "甲甲甲甲。", "乙乙乙乙。"
+    wrong = {(t, s): "亂" for t in (good + bad, bad) for s in ALL_SEEDS}
+    pipeline, _ = make(wrong=wrong)
+
+    with caplog.at_level("WARNING"):
+        pipeline.run(good + bad)
+
+    [record] = caplog.records
+    assert bad in record.getMessage() and good not in record.getMessage()
+
+
+def test_the_log_of_a_kept_sentence_shows_what_was_heard_in_the_kept_version(caplog):
+    text = "等一下經過的時候可以瞄一眼門口。"
+    pipeline, _, _ = make_words(lead=0.0)
+    pipeline._asr = type(
+        "Heard",
+        (),
+        {
+            "calls": 0,
+            "transcribe_words": lambda self, audio, rate: (
+                # 第一次句首不對（退回），之後每次都錯一個字
+                ("謝" + text[1:], [WordTiming("謝", 0.0, 0.2)])
+                if pipeline._synth.calls[-1][1] == 1234
+                else (_wrong_by_one(text), [WordTiming(text[0], 0.0, 0.2)])
+            ),
+        },
+    )()
+
+    with caplog.at_level("INFO"):
+        [chunk] = pipeline.run(text).chunks
+
+    assert chunk.status == "approx"
+    assert _wrong_by_one(text) in caplog.text

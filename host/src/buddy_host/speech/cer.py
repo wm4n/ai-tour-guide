@@ -12,7 +12,8 @@ from pypinyin import Style, lazy_pinyin, pinyin
 
 from buddy_host.speech.text_prep import numbers_to_chinese, respell
 
-_T2S = OpenCC("t2s")
+_T2S = OpenCC("tw2s")  # 台灣用字：「看著」的「著」要變成「着」，讀音才判得對
+_PARTICLES = frozenset("的地得")  # 當助詞都讀輕聲 de，Whisper 常混用
 _KEEP_RE = re.compile(r"[一-鿿a-z0-9]")
 
 
@@ -42,7 +43,7 @@ def sounds_same(expected: tuple[str, str], heard: str) -> bool:
     聽寫那邊接受任何讀音（猛甲→蒙甲，「蒙」也讀三聲）：Whisper 寫哪個字是它的選擇，不代表怎麼唸。
     """
     char, sound = expected
-    return heard == char or sound in _readings(heard)
+    return heard == char or sound in _readings(heard) or {char, heard} <= _PARTICLES
 
 
 def _edit_distance(expected: list[tuple[str, str]], heard: str) -> int:

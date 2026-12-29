@@ -332,8 +332,8 @@ def test_wrong_first_word_rejects_the_attempt_even_with_perfect_cer():
 
     result = pipeline.run("我恢復了，我們繼續。")
 
-    assert result.chunks[0].status == "skipped"
-    assert len(synth.calls) >= 4
+    assert result.chunks[0].status != "ok"
+    assert len(synth.calls) >= 4  # 每個 seed 都試過，才考慮收下句首唸錯的版本
     assert all(a.rejected for a in result.chunks[0].attempts)
 
 
@@ -342,7 +342,12 @@ def test_short_text_needs_an_almost_exact_transcript():
     wrong = {(short, s): "眾度用完了，我先安靜陪你走。" for s in (1234, 7, 42, 2026)}
     # 兩個 approx 都是 0：關掉「差一點就收下」，只看短句門檻（固定短句挑選走這條嚴格路徑）
     pipeline, _, _ = make_words(
-        lead=0.0, text_for=wrong, first_word="額", approx_cer=0.0, leaf_approx_cer=0.0
+        lead=0.0,
+        text_for=wrong,
+        first_word="額",
+        approx_cer=0.0,
+        leaf_approx_cer=0.0,
+        split_on_failure=False,
     )
 
     result = pipeline.run(short)
@@ -878,3 +883,54 @@ def test_the_log_of_a_kept_sentence_shows_what_was_heard_in_the_kept_version(cap
 
     assert chunk.status == "approx"
     assert _wrong_by_one(text) in caplog.text
+
+
+# ---- 句首的地名唸錯：退回重做，但真的沒有更好的版本時不可以整句消失（#77）----
+
+STARTS_WITH_NAME = "茄苳老街真的很熱鬧喔。"
+
+
+class MisreadsTheStart:
+    """辨識結果照 `heard`（seed → 文字；沒寫的用 `default`），逐字時間從頭開始。"""
+
+    def __init__(self, synth, default, heard=None):
+        self.synth, self.default, self.heard = synth, default, heard or {}
+
+    def transcribe_words(self, audio, sample_rate):
+        text = self.heard.get(self.synth.calls[-1][1], self.default)
+        return text, [WordTiming(text[0], 0.0, 0.2)]
+
+
+def misreading(default, heard=None):
+    synth = FixedSynth()
+    config = PipelineConfig(opening_extra_seeds=())
+    return SpeechPipeline(synth, MisreadsTheStart(synth, default, heard), config)
+
+
+def test_a_sentence_whose_first_word_is_always_misread_is_kept_as_a_last_resort(caplog):
+    pipeline = misreading("切苳老街真的很熱鬧喔")
+
+    with caplog.at_level("INFO"):
+        [chunk] = pipeline.run(STARTS_WITH_NAME).chunks
+
+    assert chunk.status == "approx"
+    assert len(chunk.audio) == 2000
+    assert all(a.rejected for a in chunk.attempts)
+    assert "切苳老街" in caplog.text
+
+
+def test_a_version_with_the_right_start_wins_over_a_misread_start_with_fewer_errors():
+    pipeline = misreading(
+        "切苳老街真的很熱鬧喔", {42: "茄苳老街真的很難看喔"}
+    )  # 錯兩個字，但句首對
+
+    result = pipeline.run(STARTS_WITH_NAME)
+
+    assert result.chunks[0].status == "approx"
+    assert float(result.audio[0]) == pytest.approx(42 / 10000)
+
+
+def test_a_misread_start_with_many_other_errors_is_still_dropped():
+    pipeline = misreading("切掉老鼠真的很難看喔")
+
+    assert pipeline.run(STARTS_WITH_NAME).chunks[0].status == "skipped"

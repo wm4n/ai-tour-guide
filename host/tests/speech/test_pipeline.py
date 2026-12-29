@@ -1036,10 +1036,34 @@ def test_pieces_win_over_a_whole_sentence_that_also_misreads_the_start():
 
 def test_only_the_misread_sentence_of_a_chunk_uses_its_last_resort_version():
     one, two = "蚵寮老街到了。", "大家下車走走。"
-    heard = {(one + two, s): "完全聽不懂在說些什麼東西呢" for s in ALL_SEEDS}
+    # 整段句首唸對、只錯兩個字：拆成句子時仍用各句自己的版本，不會退回整段
+    heard = {(one + two, s): "蚵寮老街到了大家喝茶走走" for s in ALL_SEEDS}
     heard |= {(one, s): "瓜寮老街到了" for s in ALL_SEEDS}
 
     [chunk] = misreading_by_text(heard).run(one + two).chunks
 
     assert chunk.status == "split"
     assert [p.status for p in chunk.pieces] == ["approx", "ok"]
+
+
+def test_a_whole_sentence_wins_over_pieces_with_the_same_misread_name_inside():
+    # 分句不會比較準（地名一樣唸錯），整句的語氣至少是連貫的
+    text = "我們眼前這座，就是蚵寮龍山寺。"
+    heard = {(text, s): "我們眼前這座就是且求龍山寺" for s in ALL_SEEDS}
+    heard |= {("就是蚵寮龍山寺。", s): "就是且求龍山寺" for s in ALL_SEEDS}
+
+    [chunk] = misreading_by_text(heard).run(text).chunks
+
+    assert chunk.status == "approx"
+    assert len(chunk.audio) == 2000
+
+
+def test_complete_pieces_win_over_a_whole_sentence_that_lost_a_clause():
+    text = "蚵寮漁港，海風很大喔，晚上來的人比較少。"
+    heard = {(text, s): "蚵寮漁港晚上來的人比較少" for s in ALL_SEEDS}
+    heard |= {("蚵寮漁港，", s): "瓜寮漁港" for s in ALL_SEEDS}
+
+    [chunk] = misreading_by_text(heard).run(text).chunks
+
+    assert chunk.status == "split"
+    assert all(p.audio is not None for p in chunk.pieces)

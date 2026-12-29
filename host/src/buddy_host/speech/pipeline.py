@@ -64,7 +64,8 @@ class PipelineConfig:
     # 偶爾字音不準可以接受，漏掉整句內容不行（試聽回饋）：所有 seed 都差一點點時，
     # 與其拆開（失去語氣）或丟掉，不如收下 CER 最低的那一版；拆到不能再拆時放寬一些
     approx_cer: float = 0.10
-    # （短句的罕見地名錯兩個字就 0.2 以上；實測真的唸壞的版本都在 0.4 以上）
+    # （短句的罕見地名錯兩個字就 0.2 以上；實測整句亂掉的版本在 0.4 以上）。
+    # 分不出「只有地名唸壞」的版本，那種會收下，靠日誌找出來加進 text_prep 的對照表
     leaf_approx_cer: float = 0.35
     # 回答問題時把過長的停頓縮短，聽起來像聊天（聲音的 voice.toml 決定；None＝不壓）。
     # 主動介紹不壓：保留段落換氣，像在說故事
@@ -240,10 +241,11 @@ class SpeechPipeline:
         good = [r.audio for r in results if r.audio is not None]
         complete = len(good) == len(results)
         # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，改用整句唸得最好的一版。
-        # 分句的句首唸錯時也先看整句有沒有句首唸對的（語氣也連貫），沒有才接分句
-        misread_piece = any(r.kept and r.kept.rejected for r in results)
-        if not good or (kind == "clause" and (misread_piece or not complete)):
-            candidates = (best,) if complete else (best, misread)
+        # 分句齊全但有的不準時，也先看整句（語氣連貫）；整句要夠準才用，否則可能漏了一個分句
+        inexact_piece = any(r.status == "approx" for r in results)
+        if not good or (kind == "clause" and (inexact_piece or not complete)):
+            usable = best if best and best[0].cer <= self._config.cer_threshold else None
+            candidates = (usable,) if complete else (best, misread)
             whole = self._keep_best_or_skip(text, attempts, results, *candidates)
             if whole.audio is not None or not complete:
                 return whole

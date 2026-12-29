@@ -328,12 +328,12 @@ def test_clean_start_is_not_trimmed_and_not_rechecked():
 
 
 def test_wrong_first_word_rejects_the_attempt_even_with_perfect_cer():
-    pipeline, synth, _ = make_words(lead=0.0, first_word="謝")
+    pipeline, synth, _ = make_words(lead=0.0, first_word="謝", split_on_failure=False)
 
     result = pipeline.run("我恢復了，我們繼續。")
 
-    assert result.chunks[0].status == "skipped"
-    assert len(synth.calls) >= 4
+    assert result.chunks[0].status == "approx"
+    assert len(synth.calls) >= 4  # 每個 seed 都試過，才考慮收下句首唸錯的版本
     assert all(a.rejected for a in result.chunks[0].attempts)
 
 
@@ -342,7 +342,12 @@ def test_short_text_needs_an_almost_exact_transcript():
     wrong = {(short, s): "眾度用完了，我先安靜陪你走。" for s in (1234, 7, 42, 2026)}
     # 兩個 approx 都是 0：關掉「差一點就收下」，只看短句門檻（固定短句挑選走這條嚴格路徑）
     pipeline, _, _ = make_words(
-        lead=0.0, text_for=wrong, first_word="額", approx_cer=0.0, leaf_approx_cer=0.0
+        lead=0.0,
+        text_for=wrong,
+        first_word="額",
+        approx_cer=0.0,
+        leaf_approx_cer=0.0,
+        split_on_failure=False,
     )
 
     result = pipeline.run(short)
@@ -878,3 +883,187 @@ def test_the_log_of_a_kept_sentence_shows_what_was_heard_in_the_kept_version(cap
 
     assert chunk.status == "approx"
     assert _wrong_by_one(text) in caplog.text
+
+
+# ---- 句首的地名唸錯：退回重做，但真的沒有更好的版本時不可以整句消失（#77）----
+
+STARTS_WITH_NAME = "蚵寮老街真的很熱鬧喔。"
+
+
+class MisreadsTheStart:
+    """辨識結果照 `heard`（seed → 文字；沒寫的用 `default`），逐字時間從頭開始。"""
+
+    def __init__(self, synth, default, heard=None):
+        self.synth, self.default, self.heard = synth, default, heard or {}
+
+    def transcribe_words(self, audio, sample_rate):
+        text = self.heard.get(self.synth.calls[-1][1], self.default)
+        return text, [WordTiming(text[0], 0.0, 0.2)]
+
+
+def misreading(default, heard=None):
+    synth = FixedSynth()
+    config = PipelineConfig(opening_extra_seeds=())
+    return SpeechPipeline(synth, MisreadsTheStart(synth, default, heard), config)
+
+
+def test_a_sentence_whose_first_word_is_always_misread_is_kept_as_a_last_resort(caplog):
+    pipeline = misreading("瓜寮老街真的很熱鬧喔")
+
+    with caplog.at_level("INFO"):
+        [chunk] = pipeline.run(STARTS_WITH_NAME).chunks
+
+    assert chunk.status == "approx"
+    assert len(chunk.audio) == 2000
+    assert all(a.rejected for a in chunk.attempts)
+    assert "瓜寮老街" in caplog.text
+
+
+def test_a_version_with_the_right_start_wins_over_a_misread_start_with_fewer_errors():
+    pipeline = misreading(
+        "瓜寮老街真的很熱鬧喔", {42: "蚵寮老街真的很難看喔"}
+    )  # 錯兩個字，但句首對
+
+    result = pipeline.run(STARTS_WITH_NAME)
+
+    assert result.chunks[0].status == "approx"
+    assert float(result.audio[0]) == pytest.approx(42 / 10000)
+
+
+def test_a_misread_start_with_many_other_errors_is_still_dropped():
+    pipeline = misreading("切掉老鼠真的很難看喔")
+
+    assert pipeline.run(STARTS_WITH_NAME).chunks[0].status == "skipped"
+
+
+CLAUSES_WITH_NAME = "蚵寮老街，真的很熱鬧又好玩。"
+
+
+class MisreadsByText(MisreadsTheStart):
+    """照（文字, seed）決定聽到什麼；沒寫的就是完全正確。"""
+
+    def transcribe_words(self, audio, sample_rate):
+        text, seed = self.synth.calls[-1]
+        heard = self.heard.get((text, seed), text)
+        return heard, [WordTiming(heard[0], 0.0, 0.2)]
+
+
+def misreading_by_text(heard):
+    synth = FixedSynth()
+    config = PipelineConfig(opening_extra_seeds=())
+    return SpeechPipeline(synth, MisreadsByText(synth, "", heard), config)
+
+
+def test_a_whole_sentence_with_the_right_start_wins_over_pieces_with_a_misread_start():
+    heard = {(CLAUSES_WITH_NAME, s): "瓜寮老街真的很惹腦又好玩" for s in ALL_SEEDS}
+    heard[(CLAUSES_WITH_NAME, 42)] = "蚵寮老街真的很惹腦又好玩"
+    heard |= {("蚵寮老街，", s): "瓜寮老街" for s in ALL_SEEDS}
+
+    result = misreading_by_text(heard).run(CLAUSES_WITH_NAME)
+
+    assert result.chunks[0].status == "approx"
+    assert float(result.audio[0]) == pytest.approx(42 / 10000)
+    assert len(result.audio) == 2000  # 整句一版，不是兩段接起來
+
+
+def test_pieces_with_a_misread_start_are_used_when_the_whole_sentence_is_unusable():
+    heard = {(CLAUSES_WITH_NAME, s): "完全聽不懂在說些什麼東西呢" for s in ALL_SEEDS}
+    heard |= {("蚵寮老街，", s): "瓜寮老街" for s in ALL_SEEDS}
+
+    result = misreading_by_text(heard).run(CLAUSES_WITH_NAME)
+
+    assert result.chunks[0].status == "split"
+    assert len(result.audio) == 2 * 2000
+
+
+def test_a_misread_whole_sentence_is_kept_when_a_piece_cannot_be_used():
+    heard = {(CLAUSES_WITH_NAME, s): "瓜寮老街真的很熱鬧又好玩" for s in ALL_SEEDS}
+    heard[(CLAUSES_WITH_NAME, 2026)] = "瓜寮老街真的很惹腦又好玩"  # 最後一版比較差
+    heard |= {("真的很熱鬧又好玩。", s): "亂" for s in ALL_SEEDS}
+
+    result = misreading_by_text(heard).run(CLAUSES_WITH_NAME)
+
+    assert result.chunks[0].status == "approx"
+    assert float(result.audio[0]) == pytest.approx(1234 / 10000)
+
+
+def test_a_version_still_noisy_after_trimming_is_kept_without_the_trimmed_part():
+    class AlwaysLate:
+        def transcribe_words(self, audio, sample_rate):
+            start = 0.9 if len(audio) >= 2000 else 0.5  # 裁過之後，前面還是有雜音
+            return "我們到老街了", [WordTiming("我", start, start + 0.2)]
+
+    config = PipelineConfig(opening_extra_seeds=())
+    result = SpeechPipeline(FixedSynth(), AlwaysLate(), config).run("我們到老街了。")
+
+    assert result.chunks[0].status == "approx"
+    assert len(result.audio) == 2000 - 750
+    assert result.chunks[0].kept.trimmed_seconds == pytest.approx(0.75)
+
+
+def test_a_text_without_any_word_never_keeps_what_the_engine_made_up():
+    pipeline = misreading("謝謝觀看")
+
+    assert pipeline.run("……。").chunks[0].status == "skipped"
+
+
+def test_the_log_says_which_attempt_was_kept():
+    log = misreading("瓜寮老街真的很熱鬧喔").run(STARTS_WITH_NAME).to_log()
+
+    assert log["chunks"][0]["kept_seed"] == 1234
+
+
+def test_a_short_sentence_with_a_misread_name_and_an_unheard_particle_is_kept():
+    # M6 實測：地名兩個字唸錯，句尾的「喔」又常被 Whisper 漏掉，10 個字就錯了 3 個
+    pipeline = misreading("且求老街真的很熱鬧")
+
+    assert pipeline.run("蚵寮老街真的很熱鬧喔。").chunks[0].status == "approx"
+
+
+def test_a_version_the_engine_really_garbled_is_still_dropped():
+    pipeline = misreading("就是N品龍3、4")  # M6 實測「就是艋舺龍山寺」唸壞的版本
+
+    assert pipeline.run("就是東邊龍山寺。").chunks[0].status == "skipped"
+
+
+def test_pieces_win_over_a_whole_sentence_that_also_misreads_the_start():
+    # 整句錯三個字、分句只錯句首：地名都不對時，選其他字唸對的
+    heard = {(CLAUSES_WITH_NAME, s): "瓜寮老街真的很惹腦又好玩" for s in ALL_SEEDS}
+    heard |= {("蚵寮老街，", s): "瓜寮老街" for s in ALL_SEEDS}
+
+    assert misreading_by_text(heard).run(CLAUSES_WITH_NAME).chunks[0].status == "split"
+
+
+def test_only_the_misread_sentence_of_a_chunk_uses_its_last_resort_version():
+    one, two = "蚵寮老街到了。", "大家下車走走。"
+    # 整段句首唸對、只錯兩個字：拆成句子時仍用各句自己的版本，不會退回整段
+    heard = {(one + two, s): "蚵寮老街到了大家喝茶走走" for s in ALL_SEEDS}
+    heard |= {(one, s): "瓜寮老街到了" for s in ALL_SEEDS}
+
+    [chunk] = misreading_by_text(heard).run(one + two).chunks
+
+    assert chunk.status == "split"
+    assert [p.status for p in chunk.pieces] == ["approx", "ok"]
+
+
+def test_a_whole_sentence_wins_over_pieces_with_the_same_misread_name_inside():
+    # 分句不會比較準（地名一樣唸錯），整句的語氣至少是連貫的
+    text = "我們眼前這座，就是蚵寮龍山寺。"
+    heard = {(text, s): "我們眼前這座就是且求龍山寺" for s in ALL_SEEDS}
+    heard |= {("就是蚵寮龍山寺。", s): "就是且求龍山寺" for s in ALL_SEEDS}
+
+    [chunk] = misreading_by_text(heard).run(text).chunks
+
+    assert chunk.status == "approx"
+    assert len(chunk.audio) == 2000
+
+
+def test_complete_pieces_win_over_a_whole_sentence_that_lost_a_clause():
+    text = "蚵寮漁港，海風很大喔，晚上來的人比較少。"
+    heard = {(text, s): "蚵寮漁港晚上來的人比較少" for s in ALL_SEEDS}
+    heard |= {("蚵寮漁港，", s): "瓜寮漁港" for s in ALL_SEEDS}
+
+    [chunk] = misreading_by_text(heard).run(text).chunks
+
+    assert chunk.status == "split"
+    assert all(p.audio is not None for p in chunk.pieces)

@@ -64,7 +64,9 @@ class PipelineConfig:
     # 偶爾字音不準可以接受，漏掉整句內容不行（試聽回饋）：所有 seed 都差一點點時，
     # 與其拆開（失去語氣）或丟掉，不如收下 CER 最低的那一版；拆到不能再拆時放寬一些
     approx_cer: float = 0.10
-    leaf_approx_cer: float = 0.25
+    # （短句的罕見地名錯兩個字就 0.2 以上；實測整句亂掉的版本在 0.4 以上）。
+    # 分不出「只有地名唸壞」的版本，那種會收下，靠日誌找出來加進 text_prep 的對照表
+    leaf_approx_cer: float = 0.35
     # 回答問題時把過長的停頓縮短，聽起來像聊天（聲音的 voice.toml 決定；None＝不壓）。
     # 主動介紹不壓：保留段落換氣，像在說故事
     answer_max_pause_seconds: float | None = None
@@ -92,6 +94,7 @@ class ChunkResult:
     attempts: list[Attempt] = field(default_factory=list)
     pieces: list["ChunkResult"] = field(default_factory=list)
     audio: np.ndarray | None = field(default=None, repr=False)
+    kept: Attempt | None = None  # approx 時收下的是哪一次
 
 
 @dataclass
@@ -110,6 +113,7 @@ class SpeechResult:
             return {
                 "text": s.text,
                 "status": s.status,
+                "kept_seed": s.kept.seed if s.kept else None,  # approx 時收下的是哪一次
                 "attempts": [
                     {
                         "seed": a.seed,
@@ -213,27 +217,38 @@ class SpeechPipeline:
         """換 seed 重試 → 全失敗就往下拆（段→句→分句）→ 還是不行就跳過。"""
         attempts: list[Attempt] = []
         seeds = self._config.seeds + (self._config.opening_extra_seeds if opening else ())
-        best: tuple[float, np.ndarray] | None = None  # 句首沒問題、CER 最低的一版
+        best: tuple[Attempt, np.ndarray] | None = None  # 句首沒問題、CER 最低的一版
+        misread: tuple[Attempt, np.ndarray] | None = None  # 句首被退回的裡面，CER 最低的一版
         for seed in dict.fromkeys(seeds):
             attempt, audio = self.attempt(text, seed)
             attempts.append(attempt)
             if attempt.rejected is None and attempt.cer <= self.threshold_for(text):
                 return ChunkResult(text, "ok", attempts, audio=audio)
-            if attempt.rejected is None and (best is None or attempt.cer < best[0]):
-                best = (attempt.cer, audio)
+            if attempt.rejected is None:
+                if best is None or attempt.cer < best[0].cer:
+                    best = (attempt, audio)
+            elif misread is None or attempt.cer < misread[0].cer:
+                misread = (attempt, audio)
 
-        if best and best[0] <= self._config.approx_cer:
-            return ChunkResult(text, "approx", attempts, audio=best[1])
+        if best and best[0].cer <= self._config.approx_cer:
+            return ChunkResult(text, "approx", attempts, audio=best[1], kept=best[0])
         split = _split_once(text) if self._config.split_on_failure else None
         if split is None:
-            return self._keep_best_or_skip(text, attempts, [], best)
+            return self._keep_best_or_skip(text, attempts, [], best, misread)
 
         kind, pieces = split
         results = [self._speak(piece, opening and i == 0) for i, piece in enumerate(pieces)]
         good = [r.audio for r in results if r.audio is not None]
-        # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，改用整句唸得最好的一版
-        if not good or (kind == "clause" and len(good) < len(results)):
-            return self._keep_best_or_skip(text, attempts, results, best)
+        complete = len(good) == len(results)
+        # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，改用整句唸得最好的一版。
+        # 分句齊全但有的不準時，也先看整句（語氣連貫）；整句要夠準才用，否則可能漏了一個分句
+        inexact_piece = any(r.status == "approx" for r in results)
+        if not good or (kind == "clause" and (inexact_piece or not complete)):
+            usable = best if best and best[0].cer <= self._config.cer_threshold else None
+            candidates = (usable,) if complete else (best, misread)
+            whole = self._keep_best_or_skip(text, attempts, results, *candidates)
+            if whole.audio is not None or not complete:
+                return whole
         audio = self._join(good) if kind == "sentence" else np.concatenate(good)
         return ChunkResult(text, "split", attempts, results, audio)
 
@@ -242,11 +257,16 @@ class SpeechPipeline:
         text: str,
         attempts: list[Attempt],
         pieces: list[ChunkResult],
-        best: tuple[float, np.ndarray] | None,
+        *candidates: tuple[Attempt, np.ndarray] | None,
     ) -> ChunkResult:
-        """不能再拆了：大致唸對的就收下，錯得太多才丟掉（少一句內容比字音不準更糟）。"""
-        if best and best[0] <= self._config.leaf_approx_cer:
-            return ChunkResult(text, "approx", attempts, pieces, best[1])
+        """不能再拆了：大致唸對的就收下，錯得太多才丟掉（少一句內容比字音不準更糟）。
+
+        `candidates` 依偏好排列：句首唸對的優先，都不行才用句首唸錯的（罕見地名常在句首）。
+        """
+        for candidate in candidates if normalize(text) else ():  # 沒有字的稿子，CER 固定是 0
+            if candidate and candidate[0].cer <= self._config.leaf_approx_cer:
+                attempt, audio = candidate
+                return ChunkResult(text, "approx", attempts, pieces, audio, attempt)
         return ChunkResult(text, "skipped", attempts, pieces)
 
     def threshold_for(self, text: str) -> float:
@@ -307,9 +327,9 @@ class SpeechPipeline:
                 trimmed_audio = audio[int(round(verdict.trim_to * rate)) :]
                 hypothesis, words = self._transcribe(trimmed_audio)
                 again = analyze_preroll(text, words or [])
-                if again.ok and not again.trim_to:
-                    audio, trimmed = trimmed_audio, verdict.trim_to
-                else:
+                # 裁完仍不合格也用裁過的：音檔要和拿來算 CER 的辨識結果是同一版
+                audio, trimmed = trimmed_audio, verdict.trim_to
+                if not again.ok or again.trim_to:
                     rejected = f"{verdict.reason}; still bad after trim: {again.reason}"
         # Whisper 的時間戳記抓不到的前導（低音量的雜音＋近乎靜音）改用能量判斷再裁一次
         audio, energy_trim = trim_lead(audio, rate)
@@ -365,8 +385,8 @@ def _log_imperfect(chunk: ChunkResult) -> None:
     if chunk.status == "skipped":
         logger.warning("合成一直不過，丟掉這一句：%s", chunk.text)
     elif chunk.status == "approx":
-        best = min((a for a in chunk.attempts if a.rejected is None), key=lambda a: a.cer)
-        logger.info("唸得不準但收下：%s（聽起來像：%s）", chunk.text, best.hypothesis)
+        heard = chunk.kept.hypothesis if chunk.kept else ""
+        logger.info("唸得不準但收下：%s（聽起來像：%s）", chunk.text, heard)
     elif chunk.status == "split":
         for piece in chunk.pieces:
             _log_imperfect(piece)

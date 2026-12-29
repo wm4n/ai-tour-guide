@@ -41,6 +41,14 @@ void main() {
     expect(plist, contains('<key>NSPhotoLibraryUsageDescription</key>'));
   });
 
+  test('declares that no non-exempt encryption is used', () {
+    // 沒有這項聲明，每次上傳 TestFlight 都要再回答一次出口合規問題，答完才能安裝
+    expect(
+      plist,
+      matches(RegExp(r'<key>ITSAppUsesNonExemptEncryption</key>\s*<false/>')),
+    );
+  });
+
   test('compiles the location permission code that upgrades to always', () {
     // permission_handler 預設不編入任何權限；少了這個巨集，請求「永遠」會靜靜地什麼都不做
     final podfile = File('ios/Podfile').readAsStringSync();

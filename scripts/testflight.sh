@@ -170,8 +170,8 @@ do_upload() {
 
 do_testers() {
   cat <<'EOF'
-  1. App Store Connect → 你的 App → TestFlight：建置處理完（約 10～30 分鐘）後，
-     回答出口合規問題（這個 App 只用系統提供的 HTTPS，沒有自己實作加密）
+  1. App Store Connect → 你的 App → TestFlight：等建置處理完（約 10～30 分鐘）。
+     出口合規已在 Info.plist 聲明，不必再回答
   2. 「內部測試」建立群組，把自己加進去
   3. iPhone 安裝 TestFlight App，用同一個 Apple ID 登入後安裝
 EOF

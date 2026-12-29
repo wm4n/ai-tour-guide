@@ -73,7 +73,8 @@
 		<true/>
 	</dict>
 	<!-- 出口合規（使用者於 2026-12-29 決定這樣聲明）：App 沒有自己實作加密，連主機走 http，加密由另外安裝的
-	     Tailscale 負責；Flutter 引擎內附的是標準 TLS。之後若加入自己的加密功能，要重新判斷 -->
+	     Tailscale 負責；Flutter 引擎內附的是標準 TLS。之後若加入自己的加密功能、加入含加密的第三方套件，
+	     或要在法國的 App Store 上架，要重新判斷 -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIBackgroundModes</key>

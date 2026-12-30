@@ -93,6 +93,21 @@ def test_a_story_that_ends_with_someone_asking_stays(ending):
     assert without_question_end(script, min_chars=50) == script
 
 
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "後來大家就在那棵樹下蓋了廟，你說巧不巧？",
+        "阿公只回了一句「你說呢？」就轉身進了廟，你猜他去做什麼？",
+        "後來廟蓋好了!香火一直到現在.你說巧不巧?",
+    ],
+)
+def test_the_outcome_is_kept_when_the_question_is_in_the_same_sentence(ending, caplog):
+    script = f"{STORY}{ending}"
+
+    assert without_question_end(script, min_chars=50) == script
+    assert "問句" in caplog.text
+
+
 def test_a_question_stays_when_the_story_would_become_too_short(caplog):
     script = f"{STORY}你猜他後來去了哪裡？"
     assert len(STORY) < 0.8 * 150

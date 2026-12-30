@@ -83,6 +83,8 @@ def test_the_story_has_to_reach_its_outcome_before_it_stops():
     assert "結局" in prompt and "講完了" in prompt
     assert "懸念" in prompt and "問句" in prompt
     assert "停在故事" not in prompt
+    assert "不要編" in prompt  # 資料沒寫結局時，不能逼它編一個
+    assert "感想" in prompt and "叮嚀" in prompt
 
 
 def test_the_expected_length_is_the_one_in_the_prompt():

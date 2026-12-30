@@ -514,8 +514,12 @@ class AreaPreparer:
         issues = [Finding(i["term"], i["suggestion"]) for i in meta.get("wording_issues", [])]
         return meta["script"], issues, meta.get("only_on")
 
-    async def _ask(self, request: LlmRequest) -> str:
-        return without_nagging_end((await self._llm.run(request)).text)
+    async def _ask(self, request: LlmRequest, min_chars: int) -> str:
+        """寫一份稿子，去掉不該念出來的結尾。`min_chars`：這份稿子的字數下限。"""
+        script = without_nagging_end((await self._llm.run(request)).text)
+        if is_skip(script):
+            return script
+        return without_nagging_end(without_question_end(script, min_chars=min_chars))
 
     async def _write_script(
         self,
@@ -558,20 +562,18 @@ class AreaPreparer:
             recent_lines=self._teller.recent(trip),
             brief=brief,
         )
-        script = await self._ask(request())
+        min_chars, _ = script_chars(context, brief)
+        script = await self._ask(request(), min_chars)
         issues = find_issues(script, self._terms)
         for _ in range(self._max_rewrites):
             if not script or not issues:
                 break
-            script = await self._ask(request(revise=(script, issues)))
+            script = await self._ask(request(revise=(script, issues)), min_chars)
             issues = find_issues(script, self._terms)
         if is_skip(script):
             logger.info("沒有故事可講，略過：%s", candidate.name)
             self._teller.no_story(candidate.id, trip)
             return "", [], None
-        script = without_nagging_end(
-            without_question_end(script, min_chars=script_chars(context, brief)[0])
-        )
         if script:
             self._teller.wrote(script, trip)
         if issues:

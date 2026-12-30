@@ -48,11 +48,15 @@ def without_nagging_end(script: str) -> str:
 
 
 def without_question_end(script: str, *, min_chars: int) -> str:
-    """最後一句是問句，聽起來像話沒講完：刪掉那一句。只是保險，講出結局要靠寫稿的提示，所以最多刪
-    一句；刪完不到長度下限 `min_chars` 的八成就保留。引號結尾的是故事裡的人在問，不算。"""
+    """最後一句是問句，聽起來像話沒講完：刪掉那一句。只是保險，講出結局要靠寫稿的提示，所以沒把握
+    就保留：最多刪一句；問句和別的內容連在同一句（可能就是結局）、或刪完不到長度下限 `min_chars` 的
+    八成，都不刪。引號結尾的是故事裡的人在問，不算。"""
     kept = script.strip()
     last = first_and_last(kept)[1]
     if not last.endswith(("？", "?")):
+        return kept
+    if re.search(r"[，,」』!.]", last):
+        logger.warning("稿子最後一句是問句，但和別的內容連在一起，保留")
         return kept
     shorter = kept[: kept.rfind(last)].rstrip()
     if len(shorter) < 0.8 * min_chars:

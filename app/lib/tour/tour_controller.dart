@@ -99,6 +99,7 @@ class TourState {
     this.headphonesLost = false,
     this.audioInterrupted = false,
     this.nowPlaying,
+    this.placeAngle,
     this.stoppedReason,
     this.error,
     this.summary,
@@ -119,6 +120,9 @@ class TourState {
   /// 被系統中斷（來電、Siri 或別的 App）：等結束，或使用者按繼續。
   final bool audioInterrupted;
   final String? nowPlaying;
+
+  /// 正在介紹的景點在行進方向的哪一邊（度，右邊是正的）；還不知道行進方向時是 null。
+  final double? placeAngle;
 
   /// 主機停止準備的原因（`quota` 等）；畫面提示用，不念出來。
   final String? stoppedReason;
@@ -145,6 +149,7 @@ class TourState {
     bool? headphonesLost,
     bool? audioInterrupted,
     Object? nowPlaying = _keep,
+    Object? placeAngle = _keep,
     Object? stoppedReason = _keep,
     Object? error = _keep,
     Object? summary = _keep,
@@ -160,6 +165,9 @@ class TourState {
     nowPlaying: identical(nowPlaying, _keep)
         ? this.nowPlaying
         : nowPlaying as String?,
+    placeAngle: identical(placeAngle, _keep)
+        ? this.placeAngle
+        : placeAngle as double?,
     stoppedReason: identical(stoppedReason, _keep)
         ? this.stoppedReason
         : stoppedReason as String?,
@@ -845,7 +853,14 @@ class TourController extends Notifier<TourState> {
     if (state.locationPoor != _filter.poor) {
       state = state.copyWith(locationPoor: _filter.poor);
     }
+    if (_filter.poor && state.placeAngle != null) {
+      state = state.copyWith(placeAngle: null);
+    }
     if (fix == null) return;
+    final playing = _playing;
+    if (playing != null) {
+      state = state.copyWith(placeAngle: _angleTo(playing.item.info));
+    }
     _sortByDistance(fix);
     final lastReport = _lastReportAt;
     if (_host.reachable &&
@@ -915,6 +930,16 @@ class TourController extends Notifier<TourState> {
       _setAside.remove(item);
       _seen.remove(item.info.id);
     }
+  }
+
+  /// 景點在行進方向的哪一邊。取整到 5 度：定位的小抖動不必讓畫面跟著重畫。
+  double? _angleTo(NarrationInfo info) {
+    final here = _position;
+    final heading = here?.heading;
+    // 定位不準時人可能已經走過頭，寧可不說左右
+    if (_filter.poor || here == null || heading == null) return null;
+    final bearing = bearingDeg(here.lat, here.lon, info.lat, info.lon);
+    return (relativeAngleDeg(bearing, heading) / 5).round() * 5.0;
   }
 
   /// 定位夠可信才採用；不採用的只進診斷紀錄，回傳 null。
@@ -1018,6 +1043,7 @@ class TourController extends Notifier<TourState> {
   ) async {
     state = state.copyWith(
       nowPlaying: item.info.name,
+      placeAngle: _angleTo(item.info),
       // 新聲音的介紹開始了：不必再提示「下一段準備中」
       voiceChanging: state.voiceChanging && !_inCurrentVoice(item.info),
       resumed: false,
@@ -1069,7 +1095,7 @@ class TourController extends Notifier<TourState> {
     if (identical(_playing, playing)) _playing = null;
     _lastFinishedAt = _now;
     _busy = false;
-    state = state.copyWith(nowPlaying: null);
+    state = state.copyWith(nowPlaying: null, placeAngle: null);
     _syncRemote();
   }
 

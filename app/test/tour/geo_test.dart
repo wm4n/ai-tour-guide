@@ -58,4 +58,22 @@ void main() {
       expect(tracker.update(25.00012, 121.5), closeTo(0, 0.5));
     });
   });
+
+  group('which side a place is on', () {
+    test('is measured from where the user is heading', () {
+      expect(relativeAngleDeg(90, 0), 90); // 往北走，東邊的在右手邊
+      expect(relativeAngleDeg(270, 0), -90);
+      expect(relativeAngleDeg(10, 350), 20); // 跨過正北
+      expect(relativeAngleDeg(350, 10), -20);
+    });
+
+    test('has a short name', () {
+      expect(sideName(0), '前面');
+      expect(sideName(-29), '前面');
+      expect(sideName(31), '右邊');
+      expect(sideName(-90), '左邊');
+      expect(sideName(170), '後面');
+      expect(sideName(-151), '後面');
+    });
+  });
 }

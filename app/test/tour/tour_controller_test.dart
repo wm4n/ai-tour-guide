@@ -60,6 +60,10 @@ class Harness {
 
   Future<void> settle() => pumpEventQueue();
 
+  Future<void> travelBy(TravelMode mode) => container
+      .read(travelerProvider.notifier)
+      .save(container.read(travelerProvider).copyWith(mode: mode));
+
   /// 走到某處並讓控制器處理（定位與輪詢）。
   Future<void> moveTo(RawFix fix) async {
     location.controller.add(fix);
@@ -76,7 +80,7 @@ class Harness {
 Future<Harness> makeHarness({
   FakeTourApi? api,
   bool configured = true,
-  PlaybackPolicy policy = const PlaybackPolicy(),
+  PlaybackPolicy? policy, // 沒給就照目前走路／開車選
   Duration reportInterval = Duration.zero,
   Map<String, Object> stored = const {},
 }) async {
@@ -98,7 +102,7 @@ Future<Harness> makeHarness({
       audioInterruptionsProvider.overrideWithValue(h.interruptions),
       stopReminderProvider.overrideWithValue(h.reminder),
       clockProvider.overrideWithValue(() => h.now),
-      playbackPolicyProvider.overrideWithValue(policy),
+      if (policy != null) playbackPolicyProvider.overrideWithValue(policy),
       tourTickIntervalProvider.overrideWithValue(const Duration(hours: 1)),
       locationReportIntervalProvider.overrideWithValue(reportInterval),
     ],
@@ -1475,6 +1479,87 @@ void main() {
       await h.tick();
 
       expect(h.api.downloads, ['A']);
+    });
+  });
+
+  group('walking or driving, chosen along the way', () {
+    /// 往北開向景點、停在 [meters] 公尺前，手上有一段介紹。
+    Future<Harness> approaching(double meters) async {
+      final h = await makeHarness();
+      h.location.first = farFix(meters + 100);
+      await h.tour.start();
+      await h.moveTo(farFix(meters));
+      h.api.queue([info('A')]);
+      await h.tick();
+      expect(h.api.downloads, ['A']);
+      expect(h.player.played, isEmpty);
+      return h;
+    }
+
+    test('switching to driving plays what is 450 m ahead, '
+        'without a new fix', () async {
+      final h = await approaching(450);
+      await h.travelBy(TravelMode.driving);
+      await h.tick();
+
+      expect(h.player.played, ['A']);
+    });
+
+    test('switching back to walking waits until 150 m again', () async {
+      final h = await approaching(550);
+      await h.travelBy(TravelMode.driving);
+      await h.travelBy(TravelMode.walking);
+      await h.moveTo(farFix(450));
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      await h.moveTo(nearFix());
+      expect(h.player.played, ['A']);
+    });
+
+    test('driving keeps it at 900 m; walking puts it away', () async {
+      final h = await approaching(900);
+      await h.travelBy(TravelMode.driving);
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      expect(h.log.of('narration_dropped'), isEmpty);
+
+      await h.travelBy(TravelMode.walking);
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      expect(h.log.of('narration_dropped').single['reason'], 'too_far');
+    });
+
+    test('switching to driving takes back what walking put away, '
+        'without a new fix', () async {
+      final h = await approaching(900);
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(900));
+      }
+      expect(h.log.of('narration_dropped'), hasLength(1));
+
+      await h.travelBy(TravelMode.driving);
+      await h.tick();
+      expect(h.log.of('narration_back').single, {'id': 'A'});
+      expect(h.api.downloads, ['A', 'A']);
+    });
+
+    test('the gap follows the mode too', () async {
+      final h = await makeHarness();
+      h.location.first = nearFix();
+      await h.tour.start();
+      h.api.queue([info('A'), info('B', seq: 2)]);
+      await h.tick();
+      h.player.finish();
+      await h.settle();
+      await h.tick(after: const Duration(minutes: 1));
+      expect(h.player.played, ['A']);
+
+      await h.travelBy(TravelMode.driving);
+      await h.tick();
+      expect(h.player.played, ['A', 'B']);
     });
   });
 

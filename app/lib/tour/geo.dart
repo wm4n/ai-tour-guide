@@ -26,6 +26,9 @@ double bearingDeg(double lat1, double lon1, double lat2, double lon2) {
   return (math.atan2(y, x) * 180 / math.pi + 360) % 360;
 }
 
+/// 兩個方位角差幾度（0–180），不分左右、跨過正北也算得對。
+double angleBetweenDeg(double a, double b) => ((a - b + 180) % 360 - 180).abs();
+
 /// 用前後兩個定位點自己算行進方向：模擬器與靜止時，系統給的 course 常常不可信。
 /// 移動不到 [minMoveM] 就沿用上一次的方向，避免 GPS 抖動讓方向亂跳。
 class HeadingTracker {

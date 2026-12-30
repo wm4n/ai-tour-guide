@@ -146,6 +146,15 @@ void main() {
       ));
     });
 
+    test('a voice without a character forgets the one before it', () async {
+      final h = await makeHarness();
+      await h.voices.refresh();
+      expect(h.prefs.getString('voice.current.character'), 'curls');
+      await h.voices.select(h.api.catalog.voices.last);
+      expect(h.state.current?.character, isNull);
+      expect(h.prefs.getString('voice.current.character'), isNull);
+    });
+
     test('never having reached the host there is no current voice', () async {
       final h = await makeHarness();
       h.api.listError = TourApiException('unreachable');

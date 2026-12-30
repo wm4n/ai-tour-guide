@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 // ignore: deprecated_member_use, 之後改用 material_ui（#72）
 import 'package:flutter/material.dart';
@@ -104,47 +105,59 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             return Column(
               children: [
                 Expanded(
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: CompanionView(
-                          character: character,
-                          mood: companionMood(status, tour, qa),
-                          place: tour.nowPlaying,
-                          angle: tour.placeAngle,
-                          sky: sky,
-                          clearTop: top + text,
-                        ),
-                      ),
-                      Positioned(
-                        top: top,
-                        left: 20,
-                        right: 8,
-                        height: text,
-                        child: _Headline(
-                          status: status,
-                          color: SceneColors.at(sky).text,
-                        ),
-                      ),
-                      // 旅程中的提醒蓋在人物的衣服上：出現、消失時人物不會跳
-                      if (tour.active)
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxHeight: screen.maxHeight * 0.2,
-                            ),
-                            child: ColoredBox(
-                              color: PanelColors.background,
-                              child: SingleChildScrollView(
-                                child: _Notes(status: status),
-                              ),
+                  child: LayoutBuilder(
+                    builder: (context, stage) {
+                      final chin = CompanionLayout.fit(
+                        stage.biggest,
+                        clearTop: top + text,
+                        onLeft: false,
+                      ).head.bottom;
+                      return Stack(
+                        children: [
+                          Positioned.fill(
+                            child: CompanionView(
+                              character: character,
+                              mood: companionMood(status, tour, qa),
+                              place: tour.nowPlaying,
+                              angle: tour.placeAngle,
+                              sky: sky,
+                              clearTop: top + text,
                             ),
                           ),
-                        ),
-                    ],
+                          Positioned(
+                            top: top,
+                            left: 20,
+                            right: 8,
+                            height: text,
+                            child: _Headline(
+                              status: status,
+                              color: SceneColors.at(sky).text,
+                            ),
+                          ),
+                          // 旅程中的提醒蓋在人物的衣服上：出現、消失時人物不會跳
+                          if (tour.active)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxHeight: math.min(
+                                    screen.maxHeight * 0.2,
+                                    stage.maxHeight - chin - 6, // 不蓋到臉
+                                  ),
+                                ),
+                                child: ColoredBox(
+                                  color: PanelColors.background,
+                                  child: SingleChildScrollView(
+                                    child: _Notes(status: status),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 ),
                 _Panel(status: status, height: screen.maxHeight),
@@ -285,11 +298,12 @@ class _Headline extends ConsumerWidget {
     QaState qa,
   ) {
     if (!tour.active) {
-      final connected = status == ConnectionStatus.connected;
-      return (
-        connected ? '今天去哪走走？' : '先連上主機',
-        connected ? HomeScreen.statusLabel(status) : null, // 沒連上的原因寫在提醒裡
-      );
+      final label = HomeScreen.statusLabel(status);
+      return switch (status) {
+        ConnectionStatus.connected => ('今天去哪走走？', label),
+        ConnectionStatus.checking => (label, null),
+        _ => ('先連上主機', null), // 原因寫在提醒裡
+      };
     }
     if (qa.phase == QaPhase.listening) return ('放開就送出', null);
     // 答案也會跟著停，要先說為什麼沒聲音
@@ -398,6 +412,7 @@ class _Notes extends ConsumerWidget {
     final tour = ref.watch(tourProvider);
     final qa = ref.watch(qaProvider);
     final asking = qa.phase != QaPhase.idle;
+    final checking = status == ConnectionStatus.checking;
     const error = PanelColors.warning;
     Widget note(String text, {String? id, Color? color}) => Padding(
       padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
@@ -410,7 +425,14 @@ class _Notes extends ConsumerWidget {
     );
     return Column(
       children: [
-        if (status != ConnectionStatus.connected)
+        // 剛發生的排最前面：位置有限，後面的要捲動才看得到
+        if (tour.active && qa.quotaExhausted)
+          note('Claude 額度用完了，這題先不回答', id: 'qa-quota', color: error),
+        if (tour.active && qa.error != null)
+          note(qa.error!, id: 'qa-error', color: error),
+        if (tour.error != null)
+          note(tour.error!, id: 'tour-error', color: error),
+        if (status != ConnectionStatus.connected && !(checking && !tour.active))
           note(HomeScreen.statusLabel(status)),
         if (tour.active && !tour.locationAccess.keepsWorkingWhenLocked)
           note(
@@ -439,12 +461,7 @@ class _Notes extends ConsumerWidget {
           if (asking && qa.mode != null) note(_modeLabel(qa.mode!)),
           if (qa.phase == QaPhase.asking && qa.searchingWeb)
             note('正在上網查…', id: 'qa-searching'),
-          if (qa.quotaExhausted)
-            note('Claude 額度用完了，這題先不回答', id: 'qa-quota', color: error),
-          if (qa.error != null) note(qa.error!, id: 'qa-error', color: error),
         ],
-        if (tour.error != null)
-          note(tour.error!, id: 'tour-error', color: error),
       ],
     );
   }

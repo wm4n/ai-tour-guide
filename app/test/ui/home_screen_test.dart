@@ -20,6 +20,7 @@ import 'package:buddy_tour/host/host_client.dart';
 import 'package:buddy_tour/host/host_connection.dart';
 import 'package:buddy_tour/host/host_settings.dart';
 import 'package:buddy_tour/ui/companion/character.dart';
+import 'package:buddy_tour/ui/companion/companion_mood.dart';
 import 'package:buddy_tour/ui/companion/companion_view.dart';
 import 'package:buddy_tour/ui/home_screen.dart';
 import 'package:buddy_tour/voice/phrase_store.dart';
@@ -697,6 +698,10 @@ void main() {
     location.controller.add(const RawFix(placeLat + 0.0008, placeLon - 0.0008));
     await tester.pumpAndSettle();
     expect(find.text('在你右邊'), findsOneWidget);
+    final view = tester.widget<CompanionView>(find.byType(CompanionView));
+    expect(view.mood, CompanionMood.telling);
+    expect(view.place, '龍山寺');
+    expect(view.angle, inInclusiveRange(31, 149));
   });
 
   testWidgets('the person on the screen follows the voice', (tester) async {
@@ -721,6 +726,58 @@ void main() {
       stored: {'voice.current.name': 'F2', 'voice.current.character': 'curls'},
     );
     expect(shown(), CompanionCharacter.curls);
+  });
+
+  testWidgets('a question that failed is told before the standing reminders', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    tester.view.devicePixelRatio = 1;
+    for (final (size, scale) in const [
+      (Size(375, 667), 1.0),
+      (Size(375, 667), 2.0),
+      (Size(320, 568), 1.0),
+      (Size(393, 852), 2.0),
+    ]) {
+      tester.view.physicalSize = size;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      await tester.pumpWidget(const SizedBox());
+      await pumpHome(tester, ConnectionStatus.connected);
+      location.access = LocationAccess.whileInUse;
+      recognizer.heard = ''; // 沒聽到話
+      await tester.tap(find.byKey(const Key('tour-toggle')));
+      await tester.pumpAndSettle();
+      final finger = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('ask-button'))),
+      );
+      await tester.pumpAndSettle();
+      await finger.up();
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('location-hint')), findsOneWidget);
+      final error = tester.getRect(find.byKey(const Key('qa-error')));
+      final button = tester.getRect(find.byKey(const Key('ask-button')));
+      expect(error.bottom, lessThan(button.top), reason: '$size $scale');
+      // 提醒再多也不蓋到臉
+      final view = tester.getSize(find.byType(CompanionView));
+      final face = CompanionLayout.fit(
+        view,
+        clearTop: tester
+            .widget<CompanionView>(find.byType(CompanionView))
+            .clearTop,
+        onLeft: false,
+      ).head;
+      expect(error.top, greaterThan(face.bottom), reason: '$size $scale');
+    }
+  });
+
+  testWidgets('does not say to connect while it is still checking', (
+    tester,
+  ) async {
+    await pumpHome(tester, ConnectionStatus.checking);
+    expect(find.text('檢查主機中…'), findsOneWidget);
+    expect(find.text('先連上主機'), findsNothing);
   });
 
   testWidgets('the person does not jump when a note appears', (tester) async {
@@ -784,6 +841,11 @@ void main() {
         expect(at('ask-button').height, greaterThanOrEqualTo(84));
         expect(at('ask-button').bottom, lessThan(size.height - bottom));
         expect(at('ask-button').overlaps(at('tour-status')), isFalse);
+        // 人物從文字下面開始
+        expect(
+          tester.widget<CompanionView>(find.byType(CompanionView)).clearTop,
+          greaterThanOrEqualTo(at('tour-status').bottom),
+        );
         // 結束不必先捲動就按得到
         expect(
           at('tour-toggle').bottom,

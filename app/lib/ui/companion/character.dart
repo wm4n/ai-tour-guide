@@ -188,8 +188,24 @@ void paintHead(Canvas canvas, CompanionCharacter who, CompanionPose pose) {
       ..line(_nose.at(t), 3.6)
       ..line(_nostril.at(t), 3)
       ..oval(mix(0, 24, t), mix(35, 32, t), 2.6, 4, _Skin.light);
-    _paintEye(canvas, mix(-31, -24, t), mix(20.5, 22, t), 1, left, gaze);
-    _paintEye(canvas, mix(31, 44, t), mix(20.5, 16.5, t), -1, right, gaze);
+    _paintEye(
+      canvas,
+      mix(-31, -24, t),
+      mix(20.5, 22, t),
+      1,
+      left,
+      gaze,
+      mirrored,
+    );
+    _paintEye(
+      canvas,
+      mix(31, 44, t),
+      mix(20.5, 16.5, t),
+      -1,
+      right,
+      gaze,
+      mirrored,
+    );
     for (final (i, brow) in _brows.indexed) {
       final x = i == 0 ? -31.0 : mix(31, 34, t);
       canvas.placed(
@@ -203,7 +219,7 @@ void paintHead(Canvas canvas, CompanionCharacter who, CompanionPose pose) {
     switch (who) {
       case CompanionCharacter.shades:
         _paintSlickHair(canvas, t, hair);
-        _paintSunglasses(canvas, t, pose.glassesUp);
+        _paintSunglasses(canvas, t, pose.glassesUp, mirrored);
       case CompanionCharacter.curls:
         _paintCurls(canvas, t, hair);
         _paintRoundGlasses(canvas, t);
@@ -219,6 +235,7 @@ void _paintEye(
   double side,
   double open,
   Offset gaze,
+  bool mirrored,
 ) {
   final s = halfWidth / 22;
   double px(double v) => x + side * v * s;
@@ -245,7 +262,13 @@ void _paintEye(
       canvas
         ..oval(cx, cy, 11 * iris, 13, const Color(0xFF5A331F))
         ..oval(cx, cy, 6 * iris, 7.5, const Color(0xFF0D0807))
-        ..oval(cx + 3.2, cy - 5, 3.4, 3.4, const Color(0xFFFFFFFF));
+        ..oval(
+          cx + (mirrored ? -3.2 : 3.2),
+          cy - 5,
+          3.4,
+          3.4,
+          const Color(0xFFFFFFFF),
+        );
     })
     ..shape(
       Path()
@@ -400,16 +423,18 @@ final _curls = Morph(
 );
 
 /// 一撮捲髮的亮處：正面的位置、轉向一側的位置、大小、角度。
+///
+/// 正面左右對稱：頭轉過正中間時會換成鏡射的畫法，不對稱就會閃一下。
 const _ringlets = [
-  (Offset(-68, -74), Offset(-58, -78), 15.0, 0.0),
-  (Offset(-44, -98), Offset(-34, -98), 16.0, 40.0),
-  (Offset(-16, -116), Offset(-4, -112), 16.0, 80.0),
-  (Offset(16, -116), Offset(28, -116), 15.0, 120.0),
-  (Offset(44, -98), Offset(56, -98), 14.0, 160.0),
-  (Offset(-30, -72), Offset(-22, -70), 13.0, 20.0),
-  (Offset(0, -84), Offset(8, -80), 14.0, 60.0),
-  (Offset(30, -72), Offset(38, -80), 13.0, 110.0),
-  (Offset(68, -74), Offset(68, -72), 12.0, 140.0),
+  (Offset(-68, -74), Offset(-58, -78), 13.5, -50.0),
+  (Offset(-44, -98), Offset(-34, -98), 15.0, -20.0),
+  (Offset(-16, -116), Offset(-4, -112), 15.0, -65.0),
+  (Offset(16, -116), Offset(28, -116), 15.0, 65.0),
+  (Offset(44, -98), Offset(56, -98), 15.0, 20.0),
+  (Offset(-30, -72), Offset(-22, -70), 13.0, -40.0),
+  (Offset(0, -84), Offset(8, -80), 14.0, 0.0),
+  (Offset(30, -72), Offset(38, -80), 13.0, 40.0),
+  (Offset(68, -74), Offset(68, -72), 13.5, 50.0),
 ];
 
 void _paintCurls(Canvas canvas, double t, Color hair) {
@@ -419,9 +444,9 @@ void _paintCurls(Canvas canvas, double t, Color hair) {
     canvas.placed(at.dx, at.dy, degrees: degrees, () {
       canvas.fill(
         Path()
-          ..moveTo(-r, 4)
-          ..cubicTo(-r, -r, r, -r, r, 2)
-          ..cubicTo(r * 0.6, -r * 0.45, -r * 0.5, -r * 0.4, -r, 4)
+          ..moveTo(-r, 3)
+          ..cubicTo(-r, -r, r, -r, r, 3)
+          ..cubicTo(r * 0.55, -r * 0.43, -r * 0.55, -r * 0.43, -r, 3)
           ..close(),
         const Color(0xFF7A5038),
       );
@@ -463,7 +488,7 @@ final _lensPaint = Paint()
     stops: [0, 0.55, 1],
   ).createShader(const Rect.fromLTRB(-64, -20, 74, 37));
 
-void _paintSunglasses(Canvas canvas, double t, double up) {
+void _paintSunglasses(Canvas canvas, double t, double up, bool mirrored) {
   canvas.placed(0, -88 * up, scaleY: 1 - 0.18 * up, () {
     canvas.line(_sunglassArms.at(t), 5, _gold);
     for (final lens in _lenses) {
@@ -474,13 +499,13 @@ void _paintSunglasses(Canvas canvas, double t, double up) {
     }
     canvas.line(_sunglassBridge.at(t), 4, _gold);
     for (final (x, narrow) in [
-      (mix(-32, -24, t), 1.0),
-      (mix(36, 50, t), mix(1, 0.85, t)),
+      (mix(-34, -24, t), 1.0),
+      (mix(34, 50, t), mix(1, 0.85, t)),
     ]) {
       canvas.placed(
         x,
         0,
-        scaleX: narrow,
+        scaleX: mirrored ? -narrow : narrow, // 反光永遠同一個方向，轉頭時不會跳
         () => canvas.fill(_glare, const Color(0x73FFFFFF)),
       );
     }

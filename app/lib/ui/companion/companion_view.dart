@@ -101,6 +101,7 @@ class CompanionViewState extends State<CompanionView>
   static const _lively = {
     CompanionMood.waiting,
     CompanionMood.telling,
+    CompanionMood.listening,
     CompanionMood.thinking,
     CompanionMood.answering,
   };
@@ -124,6 +125,9 @@ class CompanionViewState extends State<CompanionView>
 
   @visibleForTesting
   CompanionPose get pose => _pose.value;
+
+  @visibleForTesting
+  bool get moving => _timer != null;
 
   /// 景點在畫面左邊：整個構圖左右對調。
   @visibleForTesting

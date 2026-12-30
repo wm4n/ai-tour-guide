@@ -1,6 +1,10 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:buddy_tour/ui/companion/character.dart';
 import 'package:buddy_tour/ui/companion/companion_mood.dart';
 import 'package:buddy_tour/ui/companion/companion_view.dart';
+import 'package:buddy_tour/ui/companion/scene.dart';
 // ignore: deprecated_member_use, 之後改用 material_ui（#72）
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -92,6 +96,95 @@ void main() {
     }
   });
 
+  /// 畫出來的樣子（像素）。
+  Future<Uint8List> pixels(
+    WidgetTester tester,
+    void Function(Canvas canvas) draw,
+  ) async => (await tester.runAsync(() async {
+    final recorder = ui.PictureRecorder();
+    draw(Canvas(recorder)..translate(130, 170));
+    final image = await recorder.endRecording().toImage(260, 340);
+    return (await image.toByteData())!.buffer.asUint8List();
+  }))!;
+
+  int changed(Uint8List a, Uint8List b) {
+    var count = 0;
+    for (var i = 0; i < a.length; i += 4) {
+      if ([0, 1, 2].any((c) => (a[i + c] - b[i + c]).abs() > 40)) count++;
+    }
+    return count;
+  }
+
+  testWidgets('nothing flips over when the head passes the middle', (
+    tester,
+  ) async {
+    for (final character in CompanionCharacter.values) {
+      for (final up in [0.0, 1.0]) {
+        final [left, right] = [
+          for (final turn in [-0.001, 0.001])
+            await pixels(
+              tester,
+              (canvas) => paintHead(
+                canvas,
+                character,
+                CompanionPose(turn: turn, glassesUp: up),
+              ),
+            ),
+        ];
+        expect(changed(left, right), lessThan(400), reason: '$character $up');
+      }
+    }
+  });
+
+  testWidgets('the street follows the side, the place and the story', (
+    tester,
+  ) async {
+    ScenePainter scene() => tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((paint) => paint.painter)
+        .whereType<ScenePainter>()
+        .single;
+    await pumpView(tester, CompanionMood.telling, angle: -90, still: true);
+    expect((scene().onLeft, scene().lit), (true, true));
+    expect(scene().kind, PlaceKind.temple);
+    await pumpView(tester, CompanionMood.answering, angle: 90, still: true);
+    expect((scene().onLeft, scene().lit), (false, false));
+  });
+
+  testWidgets('another character or side redraws the head and the body', (
+    tester,
+  ) async {
+    List<CustomPainter> painters() => [
+      for (final paint in tester.widgetList<CustomPaint>(
+        find.byType(CustomPaint),
+      )) ...[?paint.painter, ?paint.foregroundPainter],
+    ];
+    await pumpView(tester, CompanionMood.ready, still: true);
+    final before = painters();
+    await pumpView(tester, CompanionMood.ready, still: true);
+    for (final (i, painter) in painters().indexed) {
+      expect(painter.shouldRepaint(before[i]), isFalse, reason: '$painter');
+    }
+    await pumpView(tester, CompanionMood.ready, angle: -90, still: true);
+    for (final (i, painter) in painters().indexed) {
+      expect(painter.shouldRepaint(before[i]), isTrue, reason: '$painter');
+    }
+    final leftSide = painters();
+    await pumpView(
+      tester,
+      CompanionMood.ready,
+      character: CompanionCharacter.curls,
+      still: true,
+    );
+    expect(
+      [
+        for (final (i, painter) in painters().indexed)
+          painter.shouldRepaint(leftSide[i]),
+      ],
+      [false, true, true], // 街景不變，身體與頭要換
+    );
+  });
+
   testWidgets('draws every character in every mood, turned either way', (
     tester,
   ) async {
@@ -119,6 +212,18 @@ void main() {
     await tester.pump(const Duration(seconds: 3)); // 不說話就停下來，不一直耗電
     expect(pose(tester).mouth, 0);
     expect(await framesInASecond(tester), 0);
+    expect(view(tester).moving, isFalse); // 計時器也停了，不是空轉
+  });
+
+  testWidgets('keeps nodding for as long as you talk', (tester) async {
+    await pumpView(tester, CompanionMood.listening);
+    await tester.pump(const Duration(seconds: 6));
+    expect(
+      await framesInASecond(tester) +
+          await framesInASecond(tester) +
+          await framesInASecond(tester),
+      greaterThan(3),
+    );
   });
 
   testWidgets('keeps still when the user asked for less motion', (

@@ -31,6 +31,7 @@ def record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("FAKE_CLAUDE_RECORD", str(path))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-leak")
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "auth-must-not-leak")
+    monkeypatch.setenv("CLAUDE_CODE_EFFORT_LEVEL", "max")  # 會蓋過 --effort
     return path
 
 
@@ -75,6 +76,7 @@ async def test_uses_oauth_token_and_strips_api_key_credentials(home, record):
     assert env["CLAUDE_CODE_OAUTH_TOKEN"] == TOKEN
     assert "ANTHROPIC_API_KEY" not in env
     assert "ANTHROPIC_AUTH_TOKEN" not in env
+    assert "CLAUDE_CODE_EFFORT_LEVEL" not in env
 
 
 async def test_arguments_are_headless_fresh_and_never_bare(home, record):

@@ -30,7 +30,7 @@ from buddy_host.llm.usage_log import UsageLog
 logger = logging.getLogger(__name__)
 
 TOKEN_FILENAME = "claude-token"
-_STRIPPED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_USE_")
+_STRIPPED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_EFFORT_LEVEL")
 _STDOUT_LIMIT = 16 * 1024 * 1024
 
 

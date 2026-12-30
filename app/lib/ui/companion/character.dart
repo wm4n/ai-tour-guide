@@ -4,23 +4,44 @@ import 'package:flutter/widgets.dart';
 
 import 'pen.dart';
 
+part 'women.dart';
+
 /// 主畫面上陪你走的人，跟著聲音換（主機 `voice.toml` 的 `character`）。
 ///
 /// 座標以臉的中心為原點：頭髮頂端約 -150、下巴 116、身體往下畫到 520，肩膀寬 ±254。
 enum CompanionCharacter {
   shades, // 往後梳的短髮、墨鏡、紅花襯衫
-  curls; // 捲髮、圓框眼鏡、掛著耳機
+  curls, // 捲髮、圓框眼鏡、掛著耳機
+  chic, // 中分長捲髮、米白西裝外套、垂墜耳環
+  sweet; // 空氣瀏海、及肩外翹髮、粉色針織外套
+
+  bool get isWoman => this == chic || this == sweet;
 
   /// 沒設定、舊主機、或這版 App 不認得的都用第一位。
   static CompanionCharacter named(String? name) =>
       values.asNameMap()[name] ?? shades;
 }
 
-abstract final class _Skin {
-  static const base = Color(0xFFEDB48C);
-  static const shade = Color(0xFFC98463);
-  static const deep = Color(0xFF9A5A42);
-  static const light = Color(0xFFFBD5B0);
+/// 膚色：底色、陰影、深色線、亮處。
+class _Skin {
+  const _Skin(this.base, this.shade, this.deep, this.light);
+
+  final Color base, shade, deep, light;
+
+  static const _tan = _Skin(
+    Color(0xFFEDB48C),
+    Color(0xFFC98463),
+    Color(0xFF9A5A42),
+    Color(0xFFFBD5B0),
+  );
+  static const _fair = _Skin(
+    Color(0xFFFBD9C0),
+    Color(0xFFEBB193),
+    Color(0xFFC4826B),
+    Color(0xFFFFF0E2),
+  );
+
+  static _Skin of(CompanionCharacter who) => who.isWoman ? _fair : _tan;
 }
 
 /// 某一刻的姿勢與表情。
@@ -167,27 +188,59 @@ void paintHead(Canvas canvas, CompanionCharacter who, CompanionPose pose) {
   final hair = switch (who) {
     CompanionCharacter.shades => const Color(0xFF1B1516),
     CompanionCharacter.curls => const Color(0xFF33201A),
+    CompanionCharacter.chic => const Color(0xFF38211C),
+    CompanionCharacter.sweet => const Color(0xFF6E4030),
   };
+  final woman = who.isWoman;
+  final skin = _Skin.of(who);
   canvas.placed(pose.turn * 5, pose.nod, scaleX: mirrored ? -1 : 1, () {
     for (final ear in _ears) {
-      canvas.shape(ear.at(t), _Skin.shade, 5);
+      canvas.shape(ear.at(t), skin.shade, 5);
     }
-    final face = _face.at(t);
+    if (woman) _paintHairBehind(canvas, who, t, hair);
+    final face = switch (who) {
+      CompanionCharacter.chic => _womanFace,
+      CompanionCharacter.sweet => _roundFace,
+      _ => _face,
+    }.at(t);
     canvas
-      ..fill(face, _Skin.base)
+      ..fill(face, skin.base)
       ..clipped(face, () {
         for (final shade in _shades) {
-          canvas.fill(shade.at(t), _Skin.shade);
+          canvas.fill(shade.at(t), skin.shade);
         }
         canvas
-          ..fill(_underHair.at(t), _Skin.shade.withValues(alpha: 0.75))
-          ..fill(_cheekLight, _Skin.light.withValues(alpha: 0.8 * t));
+          ..fill(
+            _underHair.at(t),
+            skin.shade.withValues(alpha: woman ? 0.55 : 0.75),
+          )
+          ..fill(_cheekLight, skin.light.withValues(alpha: 0.8 * t));
       })
       ..line(face, 6)
-      ..fill(_noseShade, _Skin.shade.withValues(alpha: t))
-      ..line(_nose.at(t), 3.6)
-      ..line(_nostril.at(t), 3)
-      ..oval(mix(0, 24, t), mix(35, 32, t), 2.6, 4, _Skin.light);
+      ..placed(
+        woman ? mix(0, 5, t) : 0,
+        woman ? 8 : 0,
+        scaleX: woman ? 0.7 : 1,
+        scaleY: woman ? 0.82 : 1,
+        () {
+          canvas
+            ..fill(
+              _noseShade,
+              skin.shade.withValues(alpha: woman ? t * 0.6 : t),
+            )
+            ..line(_nose.at(t), 3.6)
+            ..line(_nostril.at(t), 3);
+        },
+      )
+      ..oval(mix(0, 24, t), mix(35, 32, t), 2.6, 4, skin.light);
+    if (woman) {
+      final blush = Color(
+        who == CompanionCharacter.sweet ? 0x73F0705F : 0x38E8604F,
+      );
+      canvas
+        ..oval(mix(-45, -38, t), 43, 14, 8, blush)
+        ..oval(mix(45, 54, t), 43, mix(14, 9, t), 8, blush);
+    }
     _paintEye(
       canvas,
       mix(-31, -24, t),
@@ -195,27 +248,29 @@ void paintHead(Canvas canvas, CompanionCharacter who, CompanionPose pose) {
       1,
       left,
       gaze,
-      mirrored,
+      mirrored: mirrored,
+      lashes: woman,
     );
     _paintEye(
       canvas,
-      mix(31, 44, t),
+      mix(31, woman ? 42 : 44, t),
       mix(20.5, 16.5, t),
       -1,
       right,
       gaze,
-      mirrored,
+      mirrored: mirrored,
+      lashes: woman,
     );
-    for (final (i, brow) in _brows.indexed) {
+    for (final (i, brow) in (woman ? _womanBrows : _brows).indexed) {
       final x = i == 0 ? -31.0 : mix(31, 34, t);
       canvas.placed(
         x,
-        -26 - pose.brow,
+        (woman ? -30 : -26) - pose.brow,
         degrees: (i == 0 ? -9 : 9) * pose.worry,
         () => canvas.fill(brow.at(t).shift(Offset(-x, 26)), hair),
       );
     }
-    _paintMouth(canvas, t, pose.mouth, pose.smile);
+    (woman ? _paintLips : _paintMouth)(canvas, t, pose.mouth, pose.smile);
     switch (who) {
       case CompanionCharacter.shades:
         _paintSlickHair(canvas, t, hair);
@@ -223,6 +278,8 @@ void paintHead(Canvas canvas, CompanionCharacter who, CompanionPose pose) {
       case CompanionCharacter.curls:
         _paintCurls(canvas, t, hair);
         _paintRoundGlasses(canvas, t);
+      case CompanionCharacter.chic || CompanionCharacter.sweet:
+        _paintHairFront(canvas, who, t, hair);
     }
   });
 }
@@ -234,12 +291,26 @@ void _paintEye(
   double halfWidth,
   double side,
   double open,
-  Offset gaze,
-  bool mirrored,
-) {
-  final s = halfWidth / 22;
+  Offset gaze, {
+  required bool mirrored,
+  required bool lashes,
+}) {
+  final light = mirrored ? -1.0 : 1.0; // 反光永遠在同一側
+  final s = halfWidth / 22 * (lashes ? 1.12 : 1);
   double px(double v) => x + side * v * s;
-  double py(double v) => 6 + (v - 6) * open;
+  final tall = lashes ? 1.28 : 1.0;
+  double py(double v) => 6 + (v - 6) * open * tall;
+  if (lashes) {
+    final y = open < 0.16 ? 5.0 : py(1); // 眼尾往外翹的睫毛
+    canvas.fill(
+      Path()
+        ..moveTo(px(-15), y - (open < 0.16 ? 0 : 7 * open))
+        ..cubicTo(px(-22), y - 3, px(-27), y - 6, px(-34), y - 9)
+        ..cubicTo(px(-31), y - 1, px(-26), y + 5, px(-19), y + 6)
+        ..close(),
+      ink,
+    );
+  }
   if (open < 0.16) {
     canvas.line(
       Path()
@@ -254,21 +325,24 @@ void _paintEye(
     ..cubicTo(px(-14), py(-12), px(10), py(-15), px(21), py(2))
     ..cubicTo(px(13), py(14), px(-11), py(15), px(-22), py(5))
     ..close();
-  final iris = math.min(1.0, s + 0.1);
+  final iris = math.min(1.0, s + 0.1) * (lashes ? 1.16 : 1);
   final cx = x + gaze.dx, cy = 1 + gaze.dy;
   canvas
     ..fill(white, const Color(0xFFFFFAF0))
     ..clipped(white, () {
       canvas
-        ..oval(cx, cy, 11 * iris, 13, const Color(0xFF5A331F))
-        ..oval(cx, cy, 6 * iris, 7.5, const Color(0xFF0D0807))
+        ..oval(cx, cy, 11 * iris, 13 * tall, const Color(0xFF5A331F))
+        ..oval(cx, cy, 6 * iris, 7.5 * tall, const Color(0xFF0D0807))
         ..oval(
-          cx + (mirrored ? -3.2 : 3.2),
+          cx + 3.2 * light,
           cy - 5,
-          3.4,
-          3.4,
+          3.4 * tall,
+          3.4 * tall,
           const Color(0xFFFFFFFF),
         );
+      if (lashes) {
+        canvas.oval(cx - 4 * light, cy + 6, 2, 2, const Color(0xCCFFFFFF));
+      }
     })
     ..shape(
       Path()
@@ -282,6 +356,7 @@ void _paintEye(
 }
 
 void _paintMouth(Canvas canvas, double t, double open, double smile) {
+  const skin = _Skin._tan;
   final centre = mix(0, 15, t);
   final width =
       mix(0.62, 1, ((smile + 1) / 2).clamp(0.0, 1.0).toDouble()) *
@@ -301,7 +376,7 @@ void _paintMouth(Canvas canvas, double t, double open, double smile) {
         chin,
       ),
     2.6,
-    _Skin.deep,
+    skin.deep,
   );
   if (open < 0.09) {
     final bend = 74 + 9 * smile;
@@ -596,6 +671,21 @@ final _collars = [
     'C 72 176 82 146 82 118 Z',
   ),
 ];
+final _lapels = [
+  svgPath(
+    'M -72 120 C -100 126 -120 138 -126 156 L -100 222 L -120 236 L '
+    '-34 380 C -46 280 -66 200 -72 120 Z',
+  ),
+  svgPath(
+    'M 72 120 C 100 126 120 138 126 156 L 100 222 L 120 236 L 34 '
+    '380 C 46 280 66 200 72 120 Z',
+  ),
+];
+final _vNeck = svgPath('M -74 132 L 4 262 L 80 132 C 46 150 -44 150 -74 132 Z');
+final _vNeckEdge = svgPath('M -74 132 L 4 262 L 80 132');
+final _collarbones = svgPath(
+  'M -46 176 C -34 172 -22 174 -12 182 M 52 176 C 40 172 28 174 18 182',
+);
 final _necklace = svgPath('M -40 168 C -20 214 30 214 48 168');
 final _headphoneBand = svgPath(
   'M -96 150 C -86 224 -30 236 6 236 C 46 236 92 222 100 150 L 82 144 '
@@ -615,6 +705,7 @@ const _flowers = [
 ];
 
 void paintBody(Canvas canvas, CompanionCharacter who) {
+  final skin = _Skin.of(who);
   final (shirt, shade, light, tee, teeShade) = switch (who) {
     CompanionCharacter.shades => const (
       Color(0xFFC8372D),
@@ -630,24 +721,49 @@ void paintBody(Canvas canvas, CompanionCharacter who) {
       Color(0xFFFBF6EA),
       Color(0xFFD8CDBB),
     ),
+    CompanionCharacter.chic => const (
+      Color(0xFFEDE0CB),
+      Color(0xFFC4B092),
+      Color(0xFFFFF8EA),
+      Color(0xFF24202A),
+      Color(0xFF121016),
+    ),
+    CompanionCharacter.sweet => const (
+      Color(0xFFF39AA6),
+      Color(0xFFC96A7C),
+      Color(0xFFFFC2C4),
+      Color(0xFFFFFBF2),
+      Color(0xFFE2D6C6),
+    ),
   };
+  if (who.isWoman) canvas.scale(0.86, 1); // 肩膀窄一點
   canvas
-    ..shape(_neck, _Skin.base, 5.5)
-    ..fill(_neckShade, _Skin.shade)
-    ..shape(_tee, tee, 5)
-    ..shape(_collarBand, teeShade, 3)
+    ..shape(_neck, skin.base, 5.5)
+    ..fill(_neckShade, skin.shade)
+    ..shape(_tee, tee, 5);
+  if (who != CompanionCharacter.chic) canvas.shape(_collarBand, teeShade, 3);
+  canvas
     ..fill(_teeShade, teeShade)
     ..line(_teeFolds, 5, teeShade);
+  if (who == CompanionCharacter.chic) {
+    // V 領與鎖骨
+    canvas
+      ..fill(_vNeck, skin.base)
+      ..line(_vNeckEdge, 5)
+      ..fill(_neckShade, skin.shade)
+      ..line(_collarbones, 3, skin.shade);
+  }
   for (final half in _shirt) {
     canvas.shape(half, shirt, 6);
   }
   for (final fold in _shirtShade) {
     canvas.fill(fold, shade);
   }
+  final collars = who == CompanionCharacter.chic ? _lapels : _collars;
   canvas
     ..fill(_shoulderLight, light)
-    ..shape(_collars[0], shirt, 5.5)
-    ..shape(_collars[1], light, 5.5);
+    ..shape(collars[0], shirt, 5.5)
+    ..shape(collars[1], light, 5.5);
   switch (who) {
     case CompanionCharacter.shades:
       canvas
@@ -670,6 +786,18 @@ void paintBody(Canvas canvas, CompanionCharacter who) {
           }
           canvas.oval(0, 0, 5, 5, shade);
         });
+      }
+    case CompanionCharacter.chic:
+      canvas
+        ..line(_necklace, 3, _gold)
+        ..oval(4, 203, 5, 5, _gold);
+    case CompanionCharacter.sweet:
+      for (final y in const [300.0, 370.0, 440.0]) {
+        canvas.shape(
+          Path()..addOval(Rect.fromCircle(center: Offset(98, y), radius: 8)),
+          const Color(0xFFFFFBF2),
+          3.5,
+        );
       }
     case CompanionCharacter.curls:
       canvas.shape(_headphoneBand, const Color(0xFF2A2A33), 5);

@@ -88,7 +88,7 @@ speed = 1.0                      # 語速倍率（0.5～2.0），主動介紹與
 answer_max_pause_seconds = 0.45  # 只有回答問題時，超過這個長度的停頓縮到這個長度
 display_name = "示範女聲"              # App 上顯示的名稱（預設為資料夾名）
 description = "女聲・溫暖"          # App 上的簡短描述
-character = "curls"              # App 主畫面的人物：shades（墨鏡）或 curls（捲髮眼鏡）；沒寫用 shades
+character = "curls"              # App 主畫面的人物：shades（墨鏡）、curls（捲髮眼鏡）、chic（長髮西裝）、sweet（瀏海及肩髮）；沒寫用 shades
 ```
 
 - **App 的聲音清單**：只列出有 `voice.toml` 的資料夾（篩選時留下的候選不列）。

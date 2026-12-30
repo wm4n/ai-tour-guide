@@ -81,10 +81,10 @@ uv run python -m buddy_host.speech --text-file 稿子.txt --name demo --voice M1
 
 ### 聲音設定（`voice/<名稱>/voice.toml`，選填）
 
-有些參考聲音合成出來偏慢（約 4.4 字／秒），聽起來像在慢慢唸稿。每個聲音可以自己調：
+每個聲音可以自己調。語速用 1.0（2026-12-30 使用者比較 1.0、1.1、1.2 後選的；OmniVoice 的 M1 約 4.6 字／秒）：
 
 ```toml
-speed = 1.2                      # 語速倍率（0.5～2.0），主動介紹與回答問題都套用
+speed = 1.0                      # 語速倍率（0.5～2.0），主動介紹與回答問題都套用
 answer_max_pause_seconds = 0.45  # 只有回答問題時，超過這個長度的停頓縮到這個長度
 display_name = "示範女聲"              # App 上顯示的名稱（預設為資料夾名）
 description = "女聲・溫暖"          # App 上的簡短描述
@@ -97,6 +97,8 @@ description = "女聲・溫暖"          # App 上的簡短描述
   `GET /v1/voices/{name}/phrases/{number}` 下載某聲音目前語速的某句短句（不存在回 404）。
   `current` 是 App 最後選的聲音（見下方「換聲音」）。都需要 `X-Buddy-Token`。
 
+- **換語速**：稿子的字數照語速換算（`narration/prompt.py` 的 `script_chars`），要一起改；固定短句依語速分開放，
+  要用新語速重做。
 - **語速**：OmniVoice 直接用它的 `speed` 參數。KittenTTS 2 是在聲碼器之前把 mel 的時間軸線性插值壓短，再交給聲碼器重新生成聲音，音高與音色不變
   （上游 CosyVoice 的做法）。對成品音檔做時間伸縮（相位聲碼器）試過，聲音怪，不採用。
   Whisper 驗收檢查的是加速後的聲音。實作換掉了 kittenml 的 `S3Codec.decode`，

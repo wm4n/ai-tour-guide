@@ -1,6 +1,8 @@
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from buddy_host.llm.models import Purpose
 from buddy_host.narration.prompt import (
     WEB_TOOLS,
@@ -71,7 +73,7 @@ def test_direction_and_distance_are_left_out_because_he_will_have_moved_on():
 def test_enough_material_asks_for_one_complete_story():
     request = build_script_request("p", ctx())
 
-    assert "330" in request.prompt and "480" in request.prompt
+    assert "280" in request.prompt and "410" in request.prompt
     assert "一個故事" in request.prompt
     assert "略過" not in request.prompt
     assert "只輸出" in request.prompt
@@ -95,16 +97,24 @@ def test_the_expected_length_is_the_one_in_the_prompt():
         assert f"（{low} 到 {high} 字）" in prompt
 
 
+def test_the_length_fits_the_seconds_at_the_measured_speed():
+    # 1.0 倍實測每秒 4.6 字（含標點與停頓）；換語速時要重量、一起改
+    for brief, seconds in ((False, (60, 90)), (True, (30, 45))):
+        low, high = script_chars(ctx(), brief)
+
+        assert (low / 4.6, high / 4.6) == pytest.approx(seconds, abs=1)
+
+
 def test_a_brief_version_can_be_asked_for():
     request = build_script_request("p", ctx(), brief=True)
 
-    assert "480" not in request.prompt and "230" in request.prompt
+    assert "410" not in request.prompt and "205" in request.prompt
 
 
 def test_little_material_is_looked_up_and_may_be_skipped():
     request = build_script_request("p", ctx(wiki_extract="一間小廟。"))
 
-    assert "480" not in request.prompt and "230" in request.prompt
+    assert "410" not in request.prompt and "205" in request.prompt
     assert "上網" in request.prompt
     assert "略過" in request.prompt
 
@@ -228,4 +238,4 @@ def test_the_district_does_not_count_as_material_about_the_place():
     request = build_script_request("p", ctx(wiki_extract="一間小廟。", district=WANHUA))
 
     assert request.allowed_tools == WEB_TOOLS
-    assert "230" in request.prompt
+    assert "205" in request.prompt

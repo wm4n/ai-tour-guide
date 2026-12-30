@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from buddy_host.speech.loudness import TARGET_LUFS, integrated_loudness
 from buddy_host.speech.pipeline import (
     PipelineConfig,
     SpeechPipeline,
@@ -1157,3 +1158,30 @@ def test_a_narration_still_retries_a_nearly_right_sentence():
     [chunk] = pipeline.run("有喔，右手邊就有個公園。").chunks
 
     assert len(chunk.attempts) == len(PipelineConfig().seeds)
+
+
+# ---- 音量（#81）----
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_the_finished_audio_is_brought_to_the_target_loudness(answer):
+    rate = 24_000
+
+    class Quiet:
+        sample_rate = rate
+
+        def synthesize(self, text, seed):
+            t = np.arange(rate * 2) / rate
+            return (0.05 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+
+    class Hears:
+        peaks = []
+
+        def transcribe(self, audio, sample_rate):
+            self.peaks.append(float(np.abs(audio).max()))
+            return "甲乙丙丁"
+
+    result = SpeechPipeline(Quiet(), Hears()).run("甲乙丙丁。", answer=answer)
+
+    assert integrated_loudness(result.audio, rate) == pytest.approx(TARGET_LUFS, abs=0.5)
+    assert max(Hears.peaks) < 0.06  # 驗收聽的是原本的聲音

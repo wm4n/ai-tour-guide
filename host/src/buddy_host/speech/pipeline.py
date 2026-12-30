@@ -142,6 +142,14 @@ class SpeechResult:
         }
 
 
+_KEY_CHARS_RE = re.compile(r"[零一二三四五六七八九十百千万不没左右东西南北]")
+
+
+def _key_chars(text: str) -> list[str]:
+    """聽錯了意思就不對的字；正規化之後是簡體、中文數字。"""
+    return _KEY_CHARS_RE.findall(normalize(text))
+
+
 class SpeechPipeline:
     def __init__(
         self,
@@ -220,7 +228,10 @@ class SpeechPipeline:
         return np.concatenate(out)
 
     def _speak(self, text: str, opening: bool = False, answer: bool = False) -> ChunkResult:
-        """換 seed 重試 → 全失敗就往下拆（段→句→分句）→ 還是不行就跳過。回答問題時不拆。"""
+        """換 seed 重試 → 全失敗就往下拆（段→句→分句）→ 還是不行就跳過。
+
+        回答問題時他正在等：大致唸對就收，整段都不能用才拆，而且只拆到句子。
+        """
         attempts: list[Attempt] = []
         seeds = self._config.seeds + (self._config.opening_extra_seeds if opening else ())
         if answer:
@@ -235,19 +246,23 @@ class SpeechPipeline:
             if attempt.rejected is None:
                 if best is None or attempt.cer < best[0].cer:
                     best = (attempt, audio)
-                if answer and normalize(text) and attempt.cer <= self._config.answer_cer:
+                if answer and self._good_enough_to_answer(text, attempt):
                     return ChunkResult(text, "approx", attempts, audio=audio, kept=attempt)
             elif misread is None or attempt.cer < misread[0].cer:
                 misread = (attempt, audio)
 
         if best and best[0].cer <= self._config.approx_cer:
             return ChunkResult(text, "approx", attempts, audio=best[1], kept=best[0])
-        split = _split_once(text) if self._config.split_on_failure and not answer else None
+        split = _split_once(text) if self._config.split_on_failure else None
+        if answer:
+            whole = self._keep_best_or_skip(text, attempts, [], best, misread)
+            if whole.audio is not None or split is None or split[0] == "clause":
+                return whole
         if split is None:
             return self._keep_best_or_skip(text, attempts, [], best, misread)
 
         kind, pieces = split
-        results = [self._speak(piece, opening and i == 0) for i, piece in enumerate(pieces)]
+        results = [self._speak(piece, opening and i == 0, answer) for i, piece in enumerate(pieces)]
         good = [r.audio for r in results if r.audio is not None]
         complete = len(good) == len(results)
         # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，改用整句唸得最好的一版。
@@ -278,6 +293,14 @@ class SpeechPipeline:
                 attempt, audio = candidate
                 return ChunkResult(text, "approx", attempts, pieces, audio, attempt)
         return ChunkResult(text, "skipped", attempts, pieces)
+
+    def _good_enough_to_answer(self, text: str, attempt: Attempt) -> bool:
+        """錯一兩個字可以，但數字、方位、「不」對不上會變成錯的答案，再試一次。"""
+        return (
+            bool(normalize(text))
+            and attempt.cer <= self._config.answer_cer
+            and _key_chars(text) == _key_chars(attempt.hypothesis)
+        )
 
     def threshold_for(self, text: str) -> float:
         if len(normalize(text)) <= self._config.short_text_chars:

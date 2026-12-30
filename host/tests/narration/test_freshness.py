@@ -94,6 +94,9 @@ BEFORE_LANTERNS = date(2027, 2, 18)  # 2 月 20 日元宵
         "週末的人潮",
         "他等到今天才開門，今天又下雨",
         "每年的今天，廟門會打開",
+        "明天這條街的人家都會搓湯圓",
+        "昨天廟口才剛拆掉戲台",
+        "再過 3 天就要封街",
     ],
 )
 def test_words_that_are_only_true_today(words):
@@ -135,6 +138,11 @@ def test_words_that_stay_true_after_today(words):
         ("每年元宵都很熱鬧，元宵當晚還會封街", BEFORE_LANTERNS),
         ("過年的春聯還沒撕", date(2027, 2, 8)),
         ("每個人都在準備元宵", BEFORE_LANTERNS),
+        # 「年」不一定是別的年份
+        ("這座兩百年的老廟元宵就要點燈了", BEFORE_LANTERNS),
+        ("這間百年老店冬至會排到巷口", BEFORE_SOLSTICE),
+        ("從過年到元宵，廟口天天有戲", BEFORE_LANTERNS),
+        ("今年的過年一直熱鬧到元宵", BEFORE_LANTERNS),
     ],
 )
 def test_a_festival_that_is_near_is_only_true_today(words, day):
@@ -150,6 +158,8 @@ def test_a_festival_that_is_near_is_only_true_today(words, day):
         ("每年元宵，這裡會放天燈", BEFORE_LANTERNS),
         ("每逢元宵就封街", BEFORE_LANTERNS),
         ("當年元宵，他把燈籠掛在樹上", BEFORE_LANTERNS),
+        ("民國六十二年的元宵，戲台垮了", BEFORE_LANTERNS),
+        ("1935 年的冬至，他搬進這間屋子", BEFORE_SOLSTICE),
         ("元宵的燈籠", date(2026, 12, 20)),  # 不在前後七天
     ],
 )

@@ -1,5 +1,7 @@
 """一趟旅程的主機端狀態：App 回報位置，這裡決定何時為哪裡準備介紹，並把做好的通知出去。
 
+開車時一次只做一段，找前方的（多遠看上一段做了多久），手上有兩段還播得到就先停。
+
 準備很慢（寫稿＋合成＋驗收，一段可能數分鐘）而且只有一顆 GPU，所以：
 - 同一時間只跑一次準備；
 - 準備期間進來的位置只保留最新一筆，跑完再看要不要接著準備。
@@ -41,10 +43,9 @@ from buddy_host.narration.preparer import (
     ScriptsFailedError,
     VoicesFailedError,
 )
-from buddy_host.narration.traveler import TravelerContext
-from buddy_host.places.geo import haversine_m
+from buddy_host.narration.traveler import TravelerContext, TravelMode
+from buddy_host.places.geo import angle_diff, bearing_deg, haversine_m, moved
 from buddy_host.places.models import Location
-from buddy_host.places.ranking import DEFAULT_RADIUS_M
 from buddy_host.speech.units import unit_starts
 from buddy_host.tour.journey import JourneyMemory, Trip
 
@@ -54,12 +55,22 @@ DEFAULT_REPREPARE_DISTANCE_M = 250.0
 DEFAULT_RETRY_AFTER_FAILURE_S = 60.0
 FAILURES_TO_TELL = 3  # 連續幾次準備失敗才告訴使用者：偶爾一次不打擾
 MAX_RETRY_DOUBLINGS = 3  # 重試間隔 60、60、120、240 秒，之後都是 480 秒
+REWRITE_WITHIN_M = 300.0  # 只重寫眼前的；再遠的走回來時照一般規則準備
 REWRITES_AT_ONCE = 2  # 和一般準備一次的段數相同
 # 久坐或一直寫不成時，不把這一趟的呼叫次數耗在重寫上。失敗的也算，所以要夠撐過短暫的故障：
 # 兩段一起重試約可撐 20 分鐘
 REWRITES_PER_TRIP = 12
 EXPIRY_GRACE_S = 60.0  # 過期後多留一下才撤下：App 先發現，正在播的也播得完
 DEFAULT_QUOTA_RETRY_AFTER_S = 900.0  # 不知道額度何時恢復時，隔這麼久再試一次（沒傳入共用閘門時）
+
+# 開車：做好一段時人已經開遠了，所以找前方的、一次一段，做完再看最新的位置
+DRIVE_AHEAD_M = 600.0  # 至少這麼遠；上一段準備期間開得更遠，就照那個距離
+DRIVE_AHEAD_MAX_M = 2500.0
+DRIVE_NEXT_AFTER_M = 100.0  # 停著（停車、過夜）不會一直做
+DRIVE_NEXT_AFTER_MAX_M = 1000.0  # 連續沒有東西可講時，間隔加倍到這麼遠，免得把呼叫次數耗光
+DRIVE_WAITING = 2  # 手上有這麼多段還播得到，就先不做
+# App 開車時：前方超過 1500 公尺收起來，後方 300 公尺內還會播（`PlaybackPolicy.driving()`）
+DRIVE_REACH_AHEAD_M, DRIVE_REACH_BEHIND_M = 1500.0, 300.0
 
 
 class TourNotActiveError(RuntimeError):
@@ -91,6 +102,7 @@ class PreparerLike(Protocol):
         on_unvoiced: Callable[[PreparedNarration], None] | None = None,
         trip: float | None = None,
         only_ids: Collection[str] | None = None,
+        limit: int | None = None,
     ) -> list[PreparedNarration]: ...
 
     async def revoice(
@@ -125,6 +137,11 @@ class TourRecap:
     ended_at: float
     narrations: int
     stopped_reason: str | None
+
+
+def _company(traveler: TravelerContext) -> str:
+    """怎麼移動、跟誰一起；不管幾點。"""
+    return dataclasses.replace(traveler, local_time=None).key()
 
 
 def _recap_of(trip: Trip) -> TourRecap:
@@ -196,6 +213,8 @@ class TourSession:
         self._withdrawn: set[str] = set()
         self._expires: dict[str, float] = {}  # 會過期的稿子 → 什麼時候
         self._expired: set[str] = set()  # 過期撤下、還沒有新稿的
+        self._drive_ahead_m = DRIVE_AHEAD_M
+        self._drive_next_after_m = DRIVE_NEXT_AFTER_M
         self._rewrites = 0  # 這一趟重寫過幾段（失敗的也算）
         self._latest_at = 0.0  # 收到 _latest 的時間
         self.active = False
@@ -372,6 +391,8 @@ class TourSession:
         self._withdrawn = set()
         self._expires = {}
         self._expired = set()
+        self._drive_ahead_m = DRIVE_AHEAD_M
+        self._drive_next_after_m = DRIVE_NEXT_AFTER_M
         self._rewrites = 0
         self.active = False
         self._stopped_reason = None
@@ -383,6 +404,8 @@ class TourSession:
                 return None
         if self._area_is_new(fix):
             return _Job()
+        if fix.traveler.mode is TravelMode.DRIVING:
+            return None
         allowed = min(REWRITES_AT_ONCE, REWRITES_PER_TRIP - self._rewrites)
         if not self._expired or self.preparing or allowed <= 0:
             return None
@@ -392,20 +415,37 @@ class TourSession:
             (haversine_m(here.lat, here.lon, place.lat, place.lon), place.candidate_id)
             for place in places
         )
-        ids = [id for distance, id in by_distance if distance <= DEFAULT_RADIUS_M]
+        ids = [id for distance, id in by_distance if distance <= REWRITE_WITHIN_M]
         return _Job(frozenset(ids[:allowed])) if ids else None
 
     def _area_is_new(self, fix: TourFix) -> bool:
         anchor = self._anchor
         if anchor is None:
             return True
-        # 沒有新的回報就不比：光是坐到傍晚，不必為同一帶再挑別的景點
-        if fix is not self._anchor_report and fix.traveler.key() != anchor.traveler.key():
+        # 時段變了不算：晚上了還在同一帶，不必再挑別的景點
+        if _company(fix.traveler) != _company(anchor.traveler):
             return True
-        moved = haversine_m(
-            anchor.location.lat, anchor.location.lon, fix.location.lat, fix.location.lon
-        )
-        return moved >= self._reprepare_distance_m
+        here = fix.location
+        moved_m = haversine_m(anchor.location.lat, anchor.location.lon, here.lat, here.lon)
+        if fix.traveler.mode is TravelMode.DRIVING:
+            return (
+                moved_m >= self._drive_next_after_m
+                and not self.preparing  # 做完再看還缺不缺
+                and self._waiting_on_the_road(here) < DRIVE_WAITING
+            )
+        return moved_m >= self._reprepare_distance_m
+
+    def _waiting_on_the_road(self, here: Location) -> int:
+        def within_reach(item: PreparedNarration) -> bool:
+            away = haversine_m(here.lat, here.lon, item.lat, item.lon)
+            if here.heading_deg is None:
+                return away <= DRIVE_REACH_BEHIND_M
+            to_item = bearing_deg(here.lat, here.lon, item.lat, item.lon)
+            ahead = angle_diff(to_item, here.heading_deg) <= 90
+            return away <= (DRIVE_REACH_AHEAD_M if ahead else DRIVE_REACH_BEHIND_M)
+
+        waiting = [self._published[id] for id in self._audio if id not in self._played]
+        return sum(within_reach(item) for item in waiting)
 
     def claude_answered(self) -> None:
         """Claude 確實回應了（寫成一段稿，或答了一題）。"""
@@ -518,10 +558,14 @@ class TourSession:
                 note(item)  # 之後補做的是同一份稿子
                 kept.append(item)
 
+            driving = fix.traveler.mode is TravelMode.DRIVING
+            around = fix.location
+            if driving and around.heading_deg is not None:
+                around = moved(around, around.heading_deg, self._drive_ahead_m)
             self._failed_at = None  # 這次就是重試：進行中的回報照一般規則，不會再排一次
             try:
                 prepared = await self._preparer.prepare(
-                    fix.location,
+                    around,
                     exclude_ids=set(self._audio) | self._withdrawn | self._journey.stop_ids(),
                     traveler=fix.traveler,
                     recent_topics=tuple(stop.name for stop in just_told),
@@ -533,6 +577,7 @@ class TourSession:
                     on_unvoiced=not_voiced,
                     trip=self._started_at,
                     only_ids=job.only_ids,
+                    limit=1 if driving else None,
                 )
             # 停止準備（清掉 _pending）之後仍回到迴圈：準備途中換了聲音的重做不呼叫 Claude，照樣做
             except LlmBudgetExhaustedError:
@@ -564,6 +609,15 @@ class TourSession:
             self._recovered(_Broken.LOOKUP)
             for item in prepared:
                 ready(item)
+            self._drive_next_after_m = (
+                DRIVE_NEXT_AFTER_M
+                if prepared
+                else min(2 * self._drive_next_after_m, DRIVE_NEXT_AFTER_MAX_M)
+            )
+            if driving and prepared:
+                now_at, began_at = self._fix_now().location, fix.location
+                drove = haversine_m(began_at.lat, began_at.lon, now_at.lat, now_at.lon)
+                self._drive_ahead_m = min(max(drove, DRIVE_AHEAD_M), DRIVE_AHEAD_MAX_M)
             # 指定要重寫、卻已經找不到或沒東西可寫的：不再單獨要，之後照一般規則
             self._expired -= job.only_ids or set()
             logger.info("準備完成：花了 %.0f 秒，做好 %d 段", self._elapsed(started), len(prepared))

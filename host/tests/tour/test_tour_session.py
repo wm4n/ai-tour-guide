@@ -79,6 +79,7 @@ class FakePreparer:
         recent_topics=(),
         told_before=None,
         only_ids=None,
+        limit=None,
         **_,
     ):
         self.calls.append(
@@ -90,6 +91,7 @@ class FakePreparer:
                 "told_before": dict(told_before or {}),
                 "trip": trip,
                 "only_ids": set(only_ids) if only_ids is not None else None,
+                "limit": limit,
             }
         )
         self.running += 1
@@ -1756,17 +1758,17 @@ def only(preparer) -> list:
 async def test_expired_scripts_are_rewritten_two_at_a_time_nearest_first(tmp_path):
     later = [
         [near(f"B{m}", tmp_path, "兩百年的廟", m) for m in pair]
-        for pair in ([130, 200], [300, 400], [500])
+        for pair in ([130, 200], [300, 400], [410])
     ]
     clock, mono, preparer, session = await several_expired(
-        tmp_path, [500, 300, 130, 400, 200], later
+        tmp_path, [410, 300, 130, 400, 200], later
     )
 
     for _ in range(10):
         session.prepare_if_needed()
         await session.wait_idle()
 
-    assert only(preparer) == [{"wiki:B130", "wiki:B200"}, {"wiki:B300", "wiki:B400"}, {"wiki:B500"}]
+    assert only(preparer) == [{"wiki:B130", "wiki:B200"}, {"wiki:B300", "wiki:B400"}, {"wiki:B410"}]
 
 
 async def test_a_new_area_goes_before_the_expired_ones(tmp_path):

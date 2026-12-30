@@ -206,3 +206,13 @@ def test_a_little_more_text_does_not_beat_a_much_closer_place():
     near, far = with_text(at("近", 50, wiki=True), 800), with_text(at("遠", 400, wiki=True), 1000)
 
     assert names(rank([far, near], HERE, limit=2)) == ["近", "遠"]
+
+
+def test_a_place_already_told_is_not_offered_again_under_another_id():
+    told = at("老廟", 100, id="osm:node:1")
+    again = at("老廟", 115, id="osm:way:2")
+    other_branch = at("老廟", -390, id="osm:node:3")  # 將近 500 公尺外的同名小廟
+
+    ranked = rank([told, again, other_branch], HERE, limit=9, exclude_ids={"osm:node:1"})
+
+    assert [r.candidate.id for r in ranked] == ["osm:node:3"]

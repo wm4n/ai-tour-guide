@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import json
 import shutil
 import threading
@@ -1326,6 +1327,30 @@ async def test_the_place_with_a_story_is_chosen_over_nearer_ones_with_none(tmp_p
     assert "發生過一件怪事" in parts["llm"].requests[0].prompt
 
 
+async def test_one_place_can_be_asked_for(tmp_path):
+    preparer, _ = make(tmp_path, [osm("A", 100), osm("B", 150)])
+
+    assert len(await preparer.prepare(HERE, limit=1)) == 1
+
+
+async def test_after_a_slow_synthesis_the_next_script_is_brief(tmp_path):
+    class Slow(FakeSpeech):
+        def run(self, text):
+            took = 7.0 if not self.texts else 3.0  # 做出 3 秒的聲音
+            return dataclasses.replace(super().run(text), wall_seconds=took)
+
+    facts = {name: "很久以前，這裡發生過一件怪事。" * 30 for name in "ABC"}
+    cands = [osm(name, 100 + i, wiki_title=name) for i, name in enumerate("ABC")]
+    preparer, parts = make(tmp_path, cands, FakeWiki(summaries=facts), speech=Slow(), limit=1)
+
+    done = set()
+    for _ in range(3):
+        [made] = await preparer.prepare(HERE, exclude_ids=done)
+        done.add(made.candidate_id)
+
+    assert ["480" in r.prompt for r in parts["llm"].requests] == [True, False, True]
+
+
 class DownWiki(FakeWiki):
     async def article(self, title):
         raise RuntimeError("太多請求")
@@ -1399,3 +1424,16 @@ async def test_one_skipped_and_one_failed_is_a_failure(tmp_path):
 
     with pytest.raises(ScriptsFailedError):
         await preparer.prepare(HERE)
+
+
+async def test_an_article_told_on_this_trip_is_not_told_again_at_another_place(tmp_path):
+    wiki = FakeWiki(summaries={"城隍廟": "很久以前。" * 100}, search={"小城隍廟": "城隍廟"})
+    cands = [osm("城隍廟", 100, wiki_title="城隍廟"), osm("小城隍廟", 150)]
+    preparer, _ = make(tmp_path, cands, wiki, limit=1)
+
+    [first] = await preparer.prepare(HERE, trip=1.0)
+    assert await preparer.prepare(HERE, trip=1.0, exclude_ids={first.candidate_id}) == []
+    [again] = await preparer.prepare(HERE, trip=1.0)  # 同一個地方重做（過期重寫）不受影響
+    assert again.candidate_id == first.candidate_id
+
+    assert len(await preparer.prepare(HERE, trip=2.0, exclude_ids={first.candidate_id})) == 1

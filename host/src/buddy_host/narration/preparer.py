@@ -121,6 +121,7 @@ def _read_meta(path: Path) -> dict | None:
     return meta if isinstance(meta, dict) else None
 
 
+SLOW_VOICE = 2.0  # 合成時間超過聲音長度的幾倍算慢（平常約 1 倍，偶爾近 3 倍）
 STORY_POOL = 6  # 先看這麼多個候選有沒有故事（只查維基，不花 Claude），再決定講哪幾個
 SNAP_DECIMALS = 3  # 約 110 公尺；相近的位置共用同一份 Overpass／Wikipedia 查詢與快取
 SNAP_MARGIN_M = 150.0  # 吸附造成的位移上限（約 80 公尺）再留餘裕
@@ -176,6 +177,7 @@ class AreaPreparer:
         self._terms = load_terms(terms_path)
         self._unvoiced: dict[str, _Unvoiced] = {}
         self._teller = Storyteller()
+        self._voice_is_slow = False  # 上一段合成得很慢：下一份寫短版，免得到了還沒做好
 
     @property
     def voice_key(self) -> str:
@@ -203,6 +205,7 @@ class AreaPreparer:
         on_unvoiced: Callable[[PreparedNarration], None] | None = None,
         trip: float | None = None,
         only_ids: Collection[str] | None = None,
+        limit: int | None = None,
     ) -> list[PreparedNarration]:
         """on_ready：每做好一段就呼叫（合成很慢，呼叫端不必等整批）。
 
@@ -210,6 +213,7 @@ class AreaPreparer:
         on_voiced：真的合成並存好一段就呼叫（用快取的不算），同理。
         on_unvoiced：有稿子、但合成或存檔失敗的那一段（沒有音檔）；之後交給 `revoice` 就能補做。
         trip：哪一趟；沒做成聲音的稿子只留給同一趟用。
+        limit：這次最多幾段；不給就用建立時的設定。
         only_ids：只準備這幾個地方（稿子過期要重寫的），不順便挑別的。
 
         每一段都用做好當下的聲音：中途換了聲音，還沒做好的直接用新聲音合成，已寫好或寫到一半的
@@ -220,18 +224,20 @@ class AreaPreparer:
         `on_ready` 交出去了），有稿子卻一段聲音都沒做成時丟 `VoicesFailedError`。寫好但沒做成聲音的
         稿子會留著，重試時不必再找 Claude。
         """
+        limit = limit or self._limit
         chosen_by = dict(
             exclude_ids=set(exclude_ids) | self._teller.without_story(trip),
             recent_themes=recent_themes,
         )
-        pool = await self._ranked(
-            location, max(self._limit, STORY_POOL), only_ids=only_ids, **chosen_by
-        )
+        pool = await self._ranked(location, max(limit, STORY_POOL), only_ids=only_ids, **chosen_by)
         pool, failed = await with_articles(self._wiki, pool)
         told_more = [item.candidate for item in pool if item.candidate.id not in failed]
         if failed and (not told_more or only_ids is not None):
             raise next(iter(failed.values()))  # 呼叫端會重試；現在寫只會花 Claude 寫出沒故事的
-        ranked = rank(told_more, location, limit=self._limit, radius_m=self._radius_m, **chosen_by)
+        told_more = [
+            c for c in told_more if not self._teller.is_told_elsewhere(c.wiki_title, c.id, trip)
+        ]
+        ranked = rank(told_more, location, limit=limit, radius_m=self._radius_m, **chosen_by)
 
         told = told_before or {}
         persona = load_persona(self._persona_path)
@@ -304,6 +310,8 @@ class AreaPreparer:
                     on_written()
                 if not script:
                     continue
+                if item.candidate.wiki_title:
+                    self._teller.told_article(item.candidate.wiki_title, item.candidate.id, trip)
                 candidate = item.candidate
                 self._unvoiced[candidate.id] = _Unvoiced(
                     fits[candidate.id], script, issues, tuple(recent_topics)
@@ -500,6 +508,7 @@ class AreaPreparer:
             context,
             opening=self._teller.next_opening(trip),
             recent_lines=self._teller.recent(trip),
+            brief=self._voice_is_slow,
         )
         script = await self._ask(request())
         issues = find_issues(script, self._terms)
@@ -556,6 +565,7 @@ class AreaPreparer:
                 break
         if speech.audio_seconds <= 0:
             return None
+        self._voice_is_slow = speech.wall_seconds > SLOW_VOICE * speech.audio_seconds
         wav = self._wav_path(base.candidate_id, voice_key)
         write_speech(speech, wav.parent, wav.stem)  # 音檔與合成紀錄依聲音分開
         return dataclasses.replace(

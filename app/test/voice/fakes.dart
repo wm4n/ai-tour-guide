@@ -13,19 +13,26 @@ VoiceInfo voice(
   String? displayName,
   String description = '',
   bool phrasesReady = true,
+  String? character,
 }) => VoiceInfo(
   name: name,
   displayName: displayName ?? name,
   description: description,
   key: '$name@1.2',
   phrasesReady: phrasesReady,
+  character: character,
 );
 
 class FakeVoiceApi implements VoiceApi {
   VoiceCatalog catalog = VoiceCatalog(
     current: 'F2',
     voices: [
-      voice('F2', displayName: '示範女聲', description: '女聲・溫暖'),
+      voice(
+        'F2',
+        displayName: '示範女聲',
+        description: '女聲・溫暖',
+        character: 'curls',
+      ),
       voice('M1', displayName: '示範男聲', description: '男聲・沉穩'),
     ],
   );

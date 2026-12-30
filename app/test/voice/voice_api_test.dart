@@ -32,8 +32,21 @@ void main() {
     expect(first.description, '女聲・溫暖');
     expect(first.key, 'F2@1.2');
     expect(first.phrasesReady, isTrue);
+    expect(first.character, 'curls');
+    expect(catalog.voices.last.character, isNull);
     expect(catalog.voices.last.phrasesReady, isFalse);
     expect(catalog.currentVoice?.name, 'F2');
+  });
+
+  test('an older host does not say who the voice looks like', () {
+    final info = VoiceInfo.fromJson(const {
+      'name': 'F2',
+      'display_name': '示範女聲',
+      'description': '',
+      'key': 'F2@1.2',
+      'phrases_ready': true,
+    });
+    expect(info.character, isNull);
   });
 
   test('a current voice missing from the list has no details', () {

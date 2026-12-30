@@ -102,7 +102,12 @@ void main() {
 
       expect(h.state.catalog?.voices.map((v) => v.name), ['F2', 'M1']);
       expect(h.state.loading, isFalse);
-      expect(h.state.current, (name: 'F2', displayName: '示範女聲', key: 'F2@1.2'));
+      expect(h.state.current, (
+        name: 'F2',
+        displayName: '示範女聲',
+        key: 'F2@1.2',
+        character: 'curls',
+      ));
     });
 
     test('offline it still knows the voice it last saw', () async {
@@ -113,7 +118,12 @@ void main() {
       await h.voices.refresh();
 
       expect(h.state.catalog, isNull);
-      expect(h.state.current, (name: 'F2', displayName: '示範女聲', key: 'F2@1.2'));
+      expect(h.state.current, (
+        name: 'F2',
+        displayName: '示範女聲',
+        key: 'F2@1.2',
+        character: 'curls',
+      ));
     });
 
     test('the remembered voice survives a restart of the app', () async {
@@ -128,7 +138,12 @@ void main() {
       h.api.listError = TourApiException('unreachable');
       await h.voices.refresh();
 
-      expect(h.state.current, (name: 'F2', displayName: '示範女聲', key: 'F2@1.2'));
+      expect(h.state.current, (
+        name: 'F2',
+        displayName: '示範女聲',
+        key: 'F2@1.2',
+        character: 'curls',
+      ));
     });
 
     test('never having reached the host there is no current voice', () async {
@@ -149,7 +164,12 @@ void main() {
 
         await h.voices.refresh();
 
-        expect(h.state.current, (name: 'X9', displayName: 'X9', key: null));
+        expect(h.state.current, (
+          name: 'X9',
+          displayName: 'X9',
+          key: null,
+          character: null,
+        ));
       },
     );
   });
@@ -366,6 +386,7 @@ void main() {
           name: 'M1',
           displayName: '示範男聲',
           key: 'M1@1.2',
+          character: null,
         ));
         expect(h.state.catalog!.current, 'M1');
         expect(h.state.switching, isNull);
@@ -505,6 +526,7 @@ void main() {
           name: 'M1',
           displayName: '示範男聲',
           key: 'M1@1.2',
+          character: null,
         ));
         expect(await h.store.has('M1@1.2'), isTrue);
         expect(h.api.chosen, isEmpty); // 只是跟上主機，不是切換

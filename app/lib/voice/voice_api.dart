@@ -16,6 +16,7 @@ class VoiceInfo {
     required this.description,
     required this.key,
     required this.phrasesReady,
+    this.character,
   });
 
   /// 資料夾名稱，切換與下載短句用。
@@ -29,12 +30,16 @@ class VoiceInfo {
   /// 目前語速的固定短句是否都已在主機上產生。
   final bool phrasesReady;
 
+  /// 主畫面上的人物（主機的 `voice.toml`）；沒設定或舊主機是 null。
+  final String? character;
+
   factory VoiceInfo.fromJson(Map<String, dynamic> json) => VoiceInfo(
     name: json['name'] as String,
     displayName: json['display_name'] as String,
     description: json['description'] as String,
     key: json['key'] as String,
     phrasesReady: json['phrases_ready'] as bool,
+    character: json['character'] as String?,
   );
 }
 

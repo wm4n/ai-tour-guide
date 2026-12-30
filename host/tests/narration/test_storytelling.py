@@ -1,0 +1,127 @@
+"""講稿不要制式：指定不同的開頭、看得到前幾段的首尾、收尾不叮嚀（2026-12-30 使用者回饋）。"""
+
+import pytest
+
+from buddy_host.narration.storytelling import (
+    OPENINGS,
+    Storyteller,
+    first_and_last,
+    is_skip,
+    without_nagging_end,
+)
+
+STORY = (
+    "很久以前，有個賣藤的人把香火袋掛在樹上。\n\n"
+    "後來天黑了，袋子竟然發光。大家圍過來看，決定在這裡蓋一間廟。\n\n"
+    "現在每天早上，還是有人站在同一個地方抬頭。"
+)
+
+
+@pytest.mark.parametrize(
+    "nag",
+    [
+        "路過時瞄一眼就好。",
+        "等一下經過，你專心開車，看它一眼就好。",
+        "早上車多，你慢慢開，我陪你。",
+        "方便的話瞄一眼就好，眼睛還是留給前面的路啦。",
+        "今天也慢慢開。",
+        "路過瞄個一眼就好。",
+        "瞄一下就行了。",
+        "看一眼就夠了。",
+        "小心開車。",
+        "開車小心。",
+        "慢慢開就好。",
+        "注意安全。",
+        "祝你一路順風。",
+    ],
+)
+def test_a_nagging_last_sentence_is_removed(nag):
+    assert without_nagging_end(f"{STORY}{nag}") == STORY
+    assert without_nagging_end(f"{STORY}\n\n{nag}") == STORY
+
+
+def test_two_nagging_sentences_at_the_end_are_both_removed():
+    assert without_nagging_end(f"{STORY}\n\n你慢慢開。路過時瞄一眼就好。") == STORY
+
+
+def test_the_same_words_inside_the_story_stay():
+    inside = "老闆娘瞄一眼就知道你要什麼。\n\n這招她練了四十年。"
+
+    assert without_nagging_end(inside) == inside
+    assert without_nagging_end(STORY) == STORY
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "她每天開門前，都會先看一眼那張老照片。",
+        "討海人出門前都會來拜一下，求媽祖保佑一路平安。",
+        "阿嬤每次都站在門口，對他說：「路上小心。」",
+        "他只看一眼就好像認出了什麼，轉身把門關上。",
+        "我們今天慢慢走過的這條路，就是當年的河道。",
+    ],
+)
+def test_a_story_that_ends_with_similar_words_stays(ending):
+    assert without_nagging_end(f"{STORY}{ending}") == f"{STORY}{ending}"
+
+
+def test_a_script_that_is_only_a_nag_is_left_alone():
+    assert without_nagging_end("路過時瞄一眼就好。") == "路過時瞄一眼就好。"
+
+
+def test_first_and_last_sentences():
+    assert first_and_last(STORY) == (
+        "很久以前，有個賣藤的人把香火袋掛在樹上。",
+        "現在每天早上，還是有人站在同一個地方抬頭。",
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "略過",
+        "略過。",
+        "「略過」",
+        " 略過\n",
+        "**略過**",
+        "略過（查不到故事）",
+        "略過。這裡沒有故事。",
+    ],
+)
+def test_skip_answers(text):
+    assert is_skip(text)
+
+
+def test_a_story_that_mentions_skipping_is_not_a_skip():
+    assert not is_skip("大家都略過這間小廟，其實它有個故事。")
+    assert not is_skip("略過這裡的人，都不知道門後有一口井。")
+
+
+def test_every_opening_is_used_before_one_repeats():
+    teller = Storyteller()
+
+    used = [teller.next_opening(trip=1.0) for _ in range(len(OPENINGS) * 2)]
+
+    assert set(used[: len(OPENINGS)]) == set(OPENINGS)
+    assert used[: len(OPENINGS)] == used[len(OPENINGS) :]
+
+
+def test_trips_do_not_all_begin_the_same_way():
+    assert len({Storyteller().next_opening(trip=float(t)) for t in range(20)}) > 1
+
+
+def test_the_last_three_scripts_of_this_trip_are_remembered():
+    teller = Storyteller()
+    for i in range(4):
+        teller.wrote(f"開頭{i}。中間。結尾{i}。", trip=1.0)
+
+    assert teller.recent(trip=1.0) == tuple((f"開頭{i}。", f"結尾{i}。") for i in (1, 2, 3))
+    assert teller.recent(trip=2.0) == ()
+
+
+def test_places_without_a_story_are_skipped_for_the_rest_of_the_trip():
+    teller = Storyteller()
+    teller.no_story("osm:node:1", trip=1.0)
+
+    assert teller.without_story(trip=1.0) == {"osm:node:1"}
+    assert teller.without_story(trip=2.0) == set()

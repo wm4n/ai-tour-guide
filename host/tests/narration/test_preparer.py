@@ -1,6 +1,7 @@
 import asyncio
 import json
 import shutil
+import threading
 import wave
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -126,8 +127,8 @@ async def test_cache_hit_keeps_the_place_coordinates(tmp_path):
     assert (second[0].lat, second[0].lon) == (first[0].lat, first[0].lon)
 
 
-async def test_prompt_gets_persona_wikipedia_facts_and_relative_direction(tmp_path):
-    wiki = FakeWiki(summaries={"霞海城隍廟": "霞海城隍廟是大稻埕的廟宇。" * 10})
+async def test_prompt_gets_persona_and_wikipedia_facts(tmp_path):
+    wiki = FakeWiki(summaries={"霞海城隍廟": "霞海城隍廟是大稻埕的廟宇。" * 30})
     preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100, wiki_title="霞海城隍廟")], wiki)
 
     await preparer.prepare(HERE)
@@ -135,7 +136,6 @@ async def test_prompt_gets_persona_wikipedia_facts_and_relative_direction(tmp_pa
     [request] = parts["llm"].requests
     assert request.system_prompt == "你是小花。"
     assert "大稻埕的廟宇" in request.prompt
-    assert "前方" in request.prompt
     assert request.allowed_tools == ()
 
 
@@ -213,27 +213,65 @@ async def test_meta_file_records_the_script_and_the_ranking(tmp_path):
     assert meta["distance_m"] > 0
 
 
-async def test_scripts_are_written_concurrently_while_speech_is_synthesised_in_order(tmp_path):
-    events: list[str] = []
+async def test_the_second_script_is_written_while_the_first_is_synthesised(tmp_path):
+    second_asked = threading.Event()
 
     class LoggingLlm(FakeLlm):
         async def run(self, request, on_text=None):
-            events.append("llm")
+            if len(self.requests) == 1:
+                second_asked.set()
             return await super().run(request, on_text)
 
-    class LoggingSpeech(FakeSpeech):
+    class WaitingSpeech(FakeSpeech):
         def run(self, text):
-            events.append("speech")
+            assert second_asked.wait(5)  # 等不到就是第二段要等第一段合成完才開始寫
             return super().run(text)
 
     preparer, _ = make(
-        tmp_path, [osm("A", 100), osm("B", 150)], llm=LoggingLlm(), speech=LoggingSpeech()
+        tmp_path, [osm("A", 100), osm("B", 150)], llm=LoggingLlm(), speech=WaitingSpeech()
     )
 
-    prepared = await preparer.prepare(HERE)
+    assert [p.name for p in await preparer.prepare(HERE)] == ["A", "B"]
 
-    assert events == ["llm", "llm", "speech", "speech"]
-    assert [p.name for p in prepared] == ["A", "B"]
+
+async def test_each_script_sees_how_the_previous_one_began_and_ended(tmp_path):
+    class Numbered(FakeLlm):
+        async def run(self, request, on_text=None):
+            self.text = f"開頭{len(self.requests)}。中間。結尾{len(self.requests)}。"
+            result = await super().run(request, on_text)
+            await asyncio.sleep(0.01)  # 寫稿要時間：第二份要等第一份寫完，不是開始寫就好
+            return result
+
+    preparer, parts = make(tmp_path, [osm("A", 100), osm("B", 150)], llm=Numbered())
+
+    await preparer.prepare(HERE, trip=1.0)
+
+    first, second = (r.prompt for r in parts["llm"].requests)
+    assert "開頭0。" not in first
+    assert "開頭0。" in second and "結尾0。" in second
+
+
+async def test_a_place_without_a_story_is_neither_spoken_nor_asked_about_again(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)], llm=FakeLlm("略過"))
+
+    assert await preparer.prepare(HERE, trip=1.0) == []
+    assert await preparer.prepare(HERE, trip=1.0) == []
+
+    assert parts["speech"].texts == []
+    assert len(parts["llm"].requests) == 1
+
+    await preparer.prepare(HERE, trip=2.0)
+    assert len(parts["llm"].requests) == 2
+
+
+async def test_a_nagging_end_is_cut_before_it_is_spoken(tmp_path):
+    llm = FakeLlm("從前有座橋。\n\n橋還在。路過時瞄一眼就好。")
+    preparer, parts = make(tmp_path, [osm("A", 100)], llm=llm)
+
+    [prepared] = await preparer.prepare(HERE)
+
+    assert prepared.script == "從前有座橋。\n\n橋還在。"
+    assert len(parts["llm"].requests) == 1  # 不花 Claude 重寫
 
 
 async def test_one_failing_script_does_not_lose_the_others(tmp_path):
@@ -1323,3 +1361,41 @@ async def test_the_same_article_is_not_told_twice(tmp_path):
     preparer, _ = make(tmp_path, cands, wiki)
 
     assert len(await preparer.prepare(HERE)) == 1
+
+
+class Answers(FakeLlm):
+    """依序回答；例外就丟出來。"""
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+
+    async def run(self, request, on_text=None):
+        self.text = self.answers.pop(0)
+        if isinstance(self.text, Exception):
+            raise self.text
+        return await super().run(request, on_text)
+
+
+async def test_skip_as_the_answer_to_a_rewrite_is_not_spoken(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)], llm=Answers("這支視頻很有名。", "略過"))
+
+    assert await preparer.prepare(HERE) == []
+    assert parts["speech"].texts == []
+
+
+async def test_a_skip_shows_that_claude_works(tmp_path):
+    preparer, _ = make(tmp_path, [osm("A", 100)], llm=FakeLlm("略過"))
+    answered = []
+
+    await preparer.prepare(HERE, on_written=lambda: answered.append(1))
+
+    assert answered == [1]
+
+
+async def test_one_skipped_and_one_failed_is_a_failure(tmp_path):
+    llm = Answers("略過", RuntimeError("登入過期"))
+    preparer, _ = make(tmp_path, [osm("A", 100), osm("B", 150)], llm=llm)
+
+    with pytest.raises(ScriptsFailedError):
+        await preparer.prepare(HERE)

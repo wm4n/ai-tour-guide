@@ -10,6 +10,7 @@ import wave
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -18,6 +19,7 @@ from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
 from buddy_host.narration.freshness import says_just_now
 from buddy_host.narration.prompt import ScriptContext, build_script_request, load_persona
+from buddy_host.narration.storytelling import Storyteller, is_skip, without_nagging_end
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.narration.wording import DEFAULT_TERMS_FILE, Finding, find_issues, load_terms
 from buddy_host.places.gather import gather_candidates
@@ -173,6 +175,7 @@ class AreaPreparer:
         self._max_rewrites = max_rewrites  # 每次重寫都是一次額外的 Claude 呼叫
         self._terms = load_terms(terms_path)
         self._unvoiced: dict[str, _Unvoiced] = {}
+        self._teller = Storyteller()
 
     @property
     def voice_key(self) -> str:
@@ -217,7 +220,10 @@ class AreaPreparer:
         `on_ready` 交出去了），有稿子卻一段聲音都沒做成時丟 `VoicesFailedError`。寫好但沒做成聲音的
         稿子會留著，重試時不必再找 Claude。
         """
-        chosen_by = dict(exclude_ids=exclude_ids, recent_themes=recent_themes)
+        chosen_by = dict(
+            exclude_ids=set(exclude_ids) | self._teller.without_story(trip),
+            recent_themes=recent_themes,
+        )
         pool = await self._ranked(
             location, max(self._limit, STORY_POOL), only_ids=only_ids, **chosen_by
         )
@@ -249,24 +255,27 @@ class AreaPreparer:
             and unvoiced.still_true(fits[item.candidate.id], tuple(recent_topics))
         }
         # 稿子還能用的不必再寫（有這個聲音的音檔就直接用，沒有就拿舊稿重新合成）；其餘的稿子
-        # 同時開寫，合成（只有一個模型）再依序進行
-        scripts = {
-            item.candidate.id: asyncio.create_task(
+        # 一份接一份寫，後面的才看得到前面怎麼開頭收尾；寫下一份時，前一份已經在合成
+        scripts: dict[str, asyncio.Task[tuple[str, list[Finding]]]] = {}
+        previous: asyncio.Task | None = None
+        for item in ranked:
+            id = item.candidate.id
+            if id in kept or self._cached_script(item.candidate, prints[id]) is not None:
+                continue
+            previous = scripts[id] = asyncio.create_task(
                 self._write_script(
                     item,
                     location,
                     persona,
                     recent_topics,
-                    told.get(item.candidate.id, ()),
+                    told.get(id, ()),
                     traveler,
+                    trip,
+                    after=previous,
                 )
             )
-            for item in ranked
-            if item.candidate.id not in kept
-            and self._cached_script(item.candidate, prints[item.candidate.id]) is None
-        }
         prepared: list[PreparedNarration] = []
-        unwritten = unspoken = 0
+        unwritten = unspoken = skipped = 0
         try:
             for item in ranked:
                 fingerprint = prints[item.candidate.id]
@@ -289,10 +298,12 @@ class AreaPreparer:
                     logger.exception("寫稿失敗：%s", item.candidate.name)
                     unwritten += 1
                     continue
+                no_story = item.candidate.id in self._teller.without_story(trip)
+                skipped += no_story
+                if on_written and item.candidate.id in scripts and (script or no_story):
+                    on_written()
                 if not script:
                     continue
-                if on_written and item.candidate.id in scripts:
-                    on_written()
                 candidate = item.candidate
                 self._unvoiced[candidate.id] = _Unvoiced(
                     fits[candidate.id], script, issues, tuple(recent_topics)
@@ -328,7 +339,7 @@ class AreaPreparer:
         finally:
             for task in scripts.values():
                 task.cancel()
-        if unwritten and (unwritten == len(ranked) or only_ids is not None):
+        if unwritten and (unwritten == len(ranked) - skipped or only_ids is not None):
             raise ScriptsFailedError(f"{len(ranked)} 段中有 {unwritten} 段寫稿失敗")
         if unspoken and not prepared:
             raise VoicesFailedError(f"{unspoken} 段有稿子，但沒有一段做成聲音")
@@ -456,6 +467,9 @@ class AreaPreparer:
         issues = [Finding(i["term"], i["suggestion"]) for i in meta.get("wording_issues", [])]
         return meta["script"], issues
 
+    async def _ask(self, request: LlmRequest) -> str:
+        return without_nagging_end((await self._llm.run(request)).text)
+
     async def _write_script(
         self,
         item: Ranked,
@@ -464,7 +478,12 @@ class AreaPreparer:
         recent_topics: tuple[str, ...],
         told_before: tuple[str, ...],
         traveler: TravelerContext | None,
+        trip: float | None,
+        after: asyncio.Task | None = None,
     ) -> tuple[str, list[Finding]]:
+        """`after`：同一批的前一份，等它寫完（或失敗）才開始。沒有故事可講時回空字串。"""
+        if after is not None:
+            await asyncio.wait([after])
         candidate = item.candidate
         context = ScriptContext(
             candidate=candidate,
@@ -475,14 +494,26 @@ class AreaPreparer:
             recent_topics=recent_topics,
             traveler=traveler,
         )
-        script = (await self._llm.run(build_script_request(persona, context))).text.strip()
+        request = partial(
+            build_script_request,
+            persona,
+            context,
+            opening=self._teller.next_opening(trip),
+            recent_lines=self._teller.recent(trip),
+        )
+        script = await self._ask(request())
         issues = find_issues(script, self._terms)
         for _ in range(self._max_rewrites):
             if not script or not issues:
                 break
-            revised = build_script_request(persona, context, revise=(script, issues))
-            script = (await self._llm.run(revised)).text.strip()
+            script = await self._ask(request(revise=(script, issues)))
             issues = find_issues(script, self._terms)
+        if is_skip(script):
+            logger.info("沒有故事可講，略過：%s", candidate.name)
+            self._teller.no_story(candidate.id, trip)
+            return "", []
+        if script:
+            self._teller.wrote(script, trip)
         if issues:
             logger.warning("%s 的稿子仍有非台灣用語：%s", candidate.name, issues)
         return script, issues

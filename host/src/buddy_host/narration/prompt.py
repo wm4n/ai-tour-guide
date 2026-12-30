@@ -9,7 +9,7 @@ from buddy_host.narration.wording import Finding
 from buddy_host.places.models import Candidate
 
 WEB_TOOLS = ("WebSearch", "WebFetch")
-THIN_FACTS_CHARS = 80
+THIN_FACTS_CHARS = 300  # 不到這麼多字就講不成一個完整的故事，開放上網查
 _INTERESTING_TAGS = (
     "tourism", "historic", "amenity", "shop", "craft", "heritage", "start_date",
     "description", "operator", "cuisine",
@@ -65,16 +65,30 @@ def build_script_request(
     persona: str,
     ctx: ScriptContext,
     *,
-    seconds: tuple[int, int] = (30, 45),
+    opening: str | None = None,
+    recent_lines: tuple[tuple[str, str], ...] = (),
+    brief: bool = False,
     model: str | None = None,
     revise: tuple[str, list[Finding]] | None = None,
 ) -> LlmRequest:
+    """`opening`：這一段要怎麼開頭；`recent_lines`：這趟最近幾段的第一句與最後一句，避免又寫成一樣；
+    `brief`：來不及做長的，寫短版。"""
     thin = not ctx.wiki_extract or len(ctx.wiki_extract) < THIN_FACTS_CHARS
+    length = "30 到 45 秒（150 到 230 字）" if thin or brief else "60 到 90 秒（330 到 480 字）"
     parts = [
-        f"我們正走到「{ctx.candidate.name}」，它在{describe_direction(ctx.bearing_relative_deg)}"
-        f"約 {ctx.distance_m:.0f} 公尺。請為它寫一段 {seconds[0]} 到 {seconds[1]} 秒的口說介紹。",
+        f"我們在「{ctx.candidate.name}」附近。請為它寫一段 {length} 的口說介紹。\n"
+        "只挑一個故事，把來龍去脈講完整：誰、碰到什麼事、後來怎麼了。停在故事最有味道的地方，"
+        "最後一句還是故事的一部分。\n"
+        "播出來的時候他已經移動了，所以不要說前後左右，也不要說離多遠。",
         facts_text(ctx),
     ]
+    if opening:
+        parts.append(f"這一段的開頭：{opening}")
+    if recent_lines:
+        parts.append(
+            "這趟最近幾段是這樣開頭和收尾的，這次的句型和收法都要不一樣：\n"
+            + "\n".join(f"- 開頭：{first}　收尾：{last}" for first, last in recent_lines)
+        )
     if ctx.told_before:
         parts.append(
             "這個地方我們以前講過了：\n"
@@ -91,7 +105,10 @@ def build_script_request(
             + "\n請依這個狀態調整說法與內容。"
         )
     if thin:
-        parts.append("上面的資料不多，你可以上網查證補充，但查不到的事不要編。")
+        parts.append(
+            "上面的資料不多，先上網查這裡有什麼故事，查不到的事不要編。"
+            "查過還是沒有值得講的故事，就只輸出「略過」兩個字，我們安靜走過去就好。"
+        )
     if revise:
         previous, findings = revise
         replacements = "、".join(f"「{f.term}」請改成「{f.suggestion}」" for f in findings)

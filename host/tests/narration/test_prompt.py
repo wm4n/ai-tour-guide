@@ -10,7 +10,7 @@ from buddy_host.narration.prompt import (
 )
 from buddy_host.places.models import Candidate
 
-LONG = "迪化街是台北市大稻埕的一條老街，清末起就是南北貨與中藥材的集散地。" * 4
+LONG = "迪化街是台北市大稻埕的一條老街，清末起就是南北貨與中藥材的集散地。" * 12
 
 
 def ctx(**kw) -> ScriptContext:
@@ -49,21 +49,62 @@ def test_request_uses_persona_as_system_prompt_and_the_write_purpose():
     assert request.purpose is Purpose.WRITE
 
 
-def test_prompt_contains_name_facts_and_position():
+def test_prompt_contains_name_and_facts():
     request = build_script_request("p", ctx())
 
     assert "霞海城隍廟" in request.prompt
     assert "迪化街是台北市" in request.prompt
     assert "start_date" in request.prompt or "1859" in request.prompt
-    assert "前方" in request.prompt
-    assert "120" in request.prompt
 
 
-def test_prompt_asks_for_plain_speech_text_of_the_configured_length():
-    request = build_script_request("p", ctx(), seconds=(30, 45))
+def test_direction_and_distance_are_left_out_because_he_will_have_moved_on():
+    request = build_script_request("p", ctx())
 
-    assert "30" in request.prompt and "45" in request.prompt
+    assert "正前方" not in request.prompt and "120" not in request.prompt
+    assert "不要說" in request.prompt and "左右" in request.prompt
+
+
+def test_enough_material_asks_for_one_complete_story():
+    request = build_script_request("p", ctx())
+
+    assert "330" in request.prompt and "480" in request.prompt
+    assert "一個故事" in request.prompt
+    assert "略過" not in request.prompt
     assert "只輸出" in request.prompt
+
+
+def test_a_brief_version_can_be_asked_for():
+    request = build_script_request("p", ctx(), brief=True)
+
+    assert "480" not in request.prompt and "230" in request.prompt
+
+
+def test_little_material_is_looked_up_and_may_be_skipped():
+    request = build_script_request("p", ctx(wiki_extract="一間小廟。"))
+
+    assert "480" not in request.prompt and "230" in request.prompt
+    assert "上網" in request.prompt
+    assert "略過" in request.prompt
+
+
+def test_the_opening_is_assigned_and_recent_ones_are_shown():
+    request = build_script_request(
+        "p", ctx(), opening="從一個畫面開始。", recent_lines=(("從前有座橋。", "橋還在。"),)
+    )
+
+    assert "從一個畫面開始。" in request.prompt
+    assert "從前有座橋。" in request.prompt and "橋還在。" in request.prompt
+
+
+def test_phrases_he_is_tired_of_are_never_quoted_to_claude():
+    from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
+
+    persona = load_persona(Path(__file__).resolve().parents[2] / "config" / "buddy.md")
+    for mode in TravelMode:
+        traveler = TravelerContext(mode=mode, companions=Companions.SOLO)
+        request = build_script_request(persona, ctx(traveler=traveler))
+        for phrase in ("瞄一眼", "看一眼", "你有沒有想過", "悄悄話", "偷偷"):
+            assert phrase not in request.prompt + request.system_prompt
 
 
 def test_previously_told_places_ask_for_a_new_angle():

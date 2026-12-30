@@ -48,6 +48,13 @@ def test_traditional_text_is_not_mistaken_for_simplified(terms):
     assert find_issues("我們先走到這裡，再看看那棟老房子。這座廟已經一百多年了。", terms) == []
 
 
+def test_everyday_taiwan_characters_in_a_long_script_are_not_simplified(terms):
+    # 真實稿子（2026-12-30）：「台」兩次加「群」一次被當成簡體字，白花一次 Claude 重寫
+    script = "他打算離開台北。外面是一群不肯散去的街坊。他答應留在台北。台灣的廟口，總有一群人。"
+
+    assert find_issues(script, terms) == []
+
+
 def test_terms_file_is_well_formed_and_unambiguous():
     entries = json.loads(TERMS_FILE.read_text(encoding="utf-8"))
 

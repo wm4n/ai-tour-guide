@@ -32,6 +32,13 @@ def test_words_that_only_look_like_just_now(words):
 
 
 @pytest.mark.parametrize(
+    "words", ["那天晚上，袋子發光了", "每天早上都有人來", "有一天清晨，他走了", "那年某個晚上"]
+)
+def test_a_time_of_day_inside_the_story_does_not_go_stale(words):
+    assert expires_at(words, now=NOW, told_at=None, local_time=AFTERNOON) is None
+
+
+@pytest.mark.parametrize(
     "words",
     [
         "這個下午很適合",

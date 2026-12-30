@@ -73,14 +73,13 @@ def test_persona_asks_for_short_paragraphs_so_the_voice_can_breathe():
     text = PERSONA.read_text(encoding="utf-8")
 
     assert "空一行" in text
-    assert "看一下" in text
 
 
 def test_persona_talks_like_a_friend_not_an_encyclopedia():
-    # 試聽回饋：像在念稿。要的是暖場、傳聞八卦、轉述來源，而且只用資料裡真有的（不編造）
+    # 試聽回饋：像在念稿。要的是傳聞八卦、轉述來源，而且只用資料裡真有的（不編造）
     text = PERSONA.read_text(encoding="utf-8")
 
-    for phrase in ("暖場", "傳聞", "八卦", "我讀過", "不要編"):
+    for phrase in ("傳聞", "八卦", "我讀過", "不要編"):
         assert phrase in text
 
 
@@ -95,3 +94,18 @@ def test_persona_explains_how_to_use_the_traveler_state():
     text = PERSONA.read_text(encoding="utf-8")
 
     assert "他現在的狀態" in text
+
+
+def test_persona_wants_one_whole_story_and_an_ending_that_is_still_the_story():
+    # 2026-12-30 帶出門：剛要進入故事就結束，最後只聽到一句自我感言
+    text = PERSONA.read_text(encoding="utf-8")
+
+    assert "一個故事" in text
+    assert "感想" in text and "收尾" in text
+
+
+def test_the_example_is_as_long_as_a_real_story():
+    text = PERSONA.read_text(encoding="utf-8")
+    example = text[text.index("## 範本") :]
+
+    assert len(example) > 330

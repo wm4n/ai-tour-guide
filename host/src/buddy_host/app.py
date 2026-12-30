@@ -30,7 +30,13 @@ from buddy_host.speech.voice import (
     save_current_voice,
 )
 from buddy_host.tour.journey import JourneyMemory
-from buddy_host.tour.session import PreparerLike, TourFix, TourNotActiveError, TourSession
+from buddy_host.tour.session import (
+    InterruptedStory,
+    PreparerLike,
+    TourFix,
+    TourNotActiveError,
+    TourSession,
+)
 from buddy_host.tour.usage_report import finish_tour
 
 
@@ -73,14 +79,21 @@ class FixBody(BaseModel):
         )
 
 
-class AskBody(FixBody):
+class QuestionBody(FixBody):
+    """發問時正在播的介紹會先停下、答完接著播：App 帶上是哪一段、播到第幾秒。"""
+
+    interrupted_id: Annotated[str, StringConstraints(max_length=300)] | None = None
+    interrupted_seconds: float = Field(default=0, ge=0)
+
+
+class AskBody(QuestionBody):
     """一個問題，連同提問當下的位置與旅人狀態。`more`＝「再多說一點」：接著剛播完的那段講。"""
 
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     more: bool = False
 
 
-class AskPhotoBody(FixBody):
+class AskPhotoBody(QuestionBody):
     """拍照提問。`heading_deg` 是拍照時手機的指南針方向（不是走路的方向）。
 
     沒給問題就是「這是什麼？」。
@@ -106,10 +119,10 @@ AnswererFactory = Callable[[QuotaGate, JourneyMemory], QaService]
 PHOTO_PURGE_INTERVAL_S = 3600.0
 
 
-async def _purge_photos_forever(answerer: QaService, interval_s: float) -> None:
+async def _purge_expired_forever(answerer: QaService, interval_s: float) -> None:
     while True:
         await asyncio.sleep(interval_s)
-        await asyncio.to_thread(answerer.purge_photos)
+        await asyncio.to_thread(answerer.purge_expired)
 
 
 def create_app(
@@ -143,10 +156,10 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
-        # 照片只留保留期限那麼久：即使主機一直沒重啟、也沒人再發問，也要定期清掉過期的
+        # 照片與問答紀錄只留保留期限那麼久：即使主機一直沒重啟、也沒人再發問，也要定期清掉過期的
         purger = None
-        if answerer is not None and answerer.photos_enabled:
-            purger = asyncio.create_task(_purge_photos_forever(answerer, photo_purge_interval_s))
+        if answerer is not None:
+            purger = asyncio.create_task(_purge_expired_forever(answerer, photo_purge_interval_s))
         try:
             yield
         finally:
@@ -170,6 +183,11 @@ def create_app(
         if answerer is None:
             raise HTTPException(status_code=503, detail="問答尚未啟用")
         return answerer
+
+    def interrupted_story(body: QuestionBody) -> InterruptedStory | None:
+        if session is None or body.interrupted_id is None:
+            return None
+        return session.interrupted_story(body.interrupted_id, body.interrupted_seconds)
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -296,7 +314,10 @@ def create_app(
 
     @app.post("/v1/qa/ask", dependencies=[authed])
     async def qa_ask(body: AskBody) -> dict[str, str]:
-        return {"id": qa().ask(body.question, body.to_fix(), more=body.more)}
+        interrupted = interrupted_story(body)
+        return {
+            "id": qa().ask(body.question, body.to_fix(), more=body.more, interrupted=interrupted)
+        }
 
     @app.post("/v1/qa/ask-photo", dependencies=[authed])
     async def qa_ask_photo(body: AskPhotoBody) -> dict[str, str]:
@@ -308,7 +329,10 @@ def create_app(
         except (binascii.Error, ValueError):
             raise HTTPException(status_code=400, detail="照片不是有效的 base64") from None
         try:
-            return {"id": await service.ask_photo(body.question, body.to_fix(), image)}
+            answer_id = await service.ask_photo(
+                body.question, body.to_fix(), image, interrupted=interrupted_story(body)
+            )
+            return {"id": answer_id}
         except PhotoTooLarge as error:
             raise HTTPException(status_code=413, detail=str(error)) from None
         except PhotoRejected as error:

@@ -17,7 +17,7 @@ from buddy_host.tour.journey import JourneyMemory
 from buddy_host.tour.session import TourFix
 
 FIX = TourFix(Location(25.056, 121.51, 0.0), TravelerContext())
-GOOD = "城隍爺是這裡的主神，香火很旺。"
+GOOD = "城隍爺是這裡的主神，香火很旺，初一十五都擠滿了來拜拜的人。"
 BAD = "你可以順便看看旁邊的老街。"
 
 

@@ -28,13 +28,19 @@ from buddy_host.llm.usage_log import UsageLog
 from buddy_host.narration.prompt import WEB_TOOLS, ScriptContext, load_persona
 from buddy_host.places.district import District
 from buddy_host.places.models import Location
+from buddy_host.qa.history import QaHistory
 from buddy_host.qa.photos import PhotoStore
-from buddy_host.qa.prompt import AskContext, PhotoInput, build_answer_request
+from buddy_host.qa.prompt import (
+    AskContext,
+    EarlierQuestion,
+    PhotoInput,
+    build_answer_request,
+)
 from buddy_host.qa.segmenter import AnswerSegmenter
 from buddy_host.speech.pipeline import SpeechResult
 from buddy_host.speech.pipeline import write_outputs as write_speech
-from buddy_host.tour.journey import JourneyMemory
-from buddy_host.tour.session import TourFix
+from buddy_host.tour.journey import JUST_TOLD_WINDOW_S, JourneyMemory
+from buddy_host.tour.session import InterruptedStory, TourFix
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +70,17 @@ class AnswerSpeechLike(Protocol):
 
 class PhotosUnavailable(RuntimeError):
     """主機沒有開放拍照提問（沒有照片存放處）。"""
+
+
+@dataclass(frozen=True)
+class _Asked:
+    """一個問題，連同發問當下的情況。"""
+
+    question: str
+    fix: TourFix
+    more: bool = False
+    photo: PhotoInput | None = None
+    interrupted: InterruptedStory | None = None
 
 
 @dataclass
@@ -97,7 +114,9 @@ class QaService:
         journey: JourneyMemory,
         latency_log: UsageLog | None = None,
         photos: PhotoStore | None = None,
+        history: QaHistory | None = None,
         monotonic=time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
         nearby_limit: int = NEARBY_LIMIT,
         nearby_timeout_s: float = NEARBY_TIMEOUT_S,
         keep: int = KEPT_ANSWERS,
@@ -111,7 +130,9 @@ class QaService:
         self._journey = journey
         self._latency_log = latency_log
         self._photos = photos
+        self._history = history
         self._monotonic = monotonic
+        self._wall_clock = wall_clock
         self._nearby_limit = nearby_limit
         self._nearby_timeout_s = nearby_timeout_s
         self._keep = keep
@@ -131,11 +152,38 @@ class QaService:
         """刪掉超過保留期限的照片；回傳刪了幾張（沒有照片存放處時是 0）。"""
         return self._photos.purge() if self._photos is not None else 0
 
-    def ask(self, question: str, fix: TourFix, *, more: bool = False) -> str:
-        """收下問題、開始回答，回傳答案的 id（App 用它輪詢）。需要在事件迴圈裡呼叫。"""
-        return self._start(question, fix, more=more, photo=None)
+    def purge_expired(self) -> int:
+        """刪掉超過保留期限的照片與問答紀錄；回傳刪了幾筆。"""
+        removed = self.purge_photos()
+        if self._history is not None:
+            try:
+                removed += self._history.purge()
+            except OSError:  # 清理只是附帶的；下次再試
+                logger.exception("清除過期的問答紀錄失敗")
+        return removed
 
-    async def ask_photo(self, question: str, fix: TourFix, image: bytes) -> str:
+    def ask(
+        self,
+        question: str,
+        fix: TourFix,
+        *,
+        more: bool = False,
+        interrupted: InterruptedStory | None = None,
+    ) -> str:
+        """收下問題、開始回答，回傳答案的 id（App 用它輪詢）。需要在事件迴圈裡呼叫。
+
+        `interrupted`：被這個問題打斷、答完會接著播的介紹。
+        """
+        return self._start(_Asked(question.strip(), fix, more=more, interrupted=interrupted))
+
+    async def ask_photo(
+        self,
+        question: str,
+        fix: TourFix,
+        image: bytes,
+        *,
+        interrupted: InterruptedStory | None = None,
+    ) -> str:
         """拍照提問：照片存在主機本機（有保留期限），Claude 用 Read 工具看。
 
         `fix.location.heading_deg` 是拍照時手機的指南針方向。不是照片（或太大）時丟 PhotoRejected，
@@ -144,11 +192,10 @@ class QaService:
         if self._photos is None:
             raise PhotosUnavailable("沒有照片存放處")
         path = await asyncio.to_thread(self._photos.save, image)  # 最大 8 MB 的寫檔，不卡事件迴圈
-        return self._start(
-            question, fix, more=False, photo=PhotoInput(path, fix.location.heading_deg)
-        )
+        photo = PhotoInput(path, fix.location.heading_deg)
+        return self._start(_Asked(question.strip(), fix, photo=photo, interrupted=interrupted))
 
-    def _start(self, question: str, fix: TourFix, *, more: bool, photo: PhotoInput | None) -> str:
+    def _start(self, asked: _Asked) -> str:
         self.purge_photos()  # 每次發問順便清一次
         started = self._monotonic()
         answer = Answer(uuid.uuid4().hex[:12])
@@ -157,15 +204,32 @@ class QaService:
         while len(self._answers) > self._keep:
             evicted, _ = self._answers.popitem(last=False)
             shutil.rmtree(self._out_dir / evicted, ignore_errors=True)
-        task = asyncio.create_task(
-            self._answer(answer, question.strip(), fix, more, started, photo)
-        )
+        trip = self._journey.trip_started_at
+        task = asyncio.create_task(self._answer(answer, asked, started))
         self._tasks.add(task)
         self._task_of[answer.id] = task
         task.add_done_callback(self._tasks.discard)
         task.add_done_callback(lambda _: self._task_of.pop(answer.id, None))
         task.add_done_callback(lambda _: self._log_outcome(answer, started))
+        task.add_done_callback(lambda _: self._remember(answer, asked, trip))
         return answer.id
+
+    def _remember(self, answer: Answer, asked: _Asked, trip: float | None) -> None:
+        if self._history is None:
+            return
+        try:
+            self._history.add(
+                trip=trip,
+                id=answer.id,
+                question=asked.question,
+                answer=answer.text,
+                status=answer.status,
+                reason=answer.reason,
+                first_segment_seconds=answer.first_segment_seconds,
+                searching_web=answer.searching_web,
+            )
+        except OSError:
+            logger.exception("問答紀錄寫入失敗")
 
     def _log_outcome(self, answer: Answer, started: float) -> None:
         logger.info(
@@ -213,11 +277,8 @@ class QaService:
     async def _answer(
         self,
         answer: Answer,
-        question: str,
-        fix: TourFix,
-        more: bool,
+        asked: _Asked,
         started: float,
-        photo: PhotoInput | None,
     ) -> None:
         if not self._quota.admit():  # 額度還沒恢復：連 Claude 都不呼叫
             return self._fail(answer, "quota")
@@ -226,7 +287,7 @@ class QaService:
         speaker = asyncio.create_task(self._speak(answer, segments, started, turn))
         try:
             try:
-                reason = await self._converse(answer, question, fix, more, photo, segments, speaker)
+                reason = await self._converse(answer, asked, segments, speaker)
             except asyncio.CancelledError:
                 self._fail(answer, "cancelled")
                 raise
@@ -246,16 +307,13 @@ class QaService:
     async def _converse(
         self,
         answer: Answer,
-        question: str,
-        fix: TourFix,
-        more: bool,
-        photo: PhotoInput | None,
+        asked: _Asked,
         segments: asyncio.Queue[str | None],
         speaker: asyncio.Task,
     ) -> str | None:
         """問 Claude、等每一段做完；回傳失敗原因，成功是 None。"""
         try:
-            answer.text = await self._write(answer, question, fix, more, photo, segments)
+            answer.text = await self._write(answer, asked, segments)
         except LlmBudgetExhaustedError:  # 先於 QuotaExceededError：它是子類別，但永遠不會自己恢復
             return "llm_budget"
         except QuotaExceededError as error:
@@ -280,10 +338,7 @@ class QaService:
     async def _write(
         self,
         answer: Answer,
-        question: str,
-        fix: TourFix,
-        more: bool,
-        photo: PhotoInput | None,
+        asked: _Asked,
         segments: asyncio.Queue[str | None],
     ) -> str:
         """請 Claude 回答；寫到哪切到哪，一段一段交給合成。回傳完整答案。"""
@@ -301,7 +356,7 @@ class QaService:
                 answer.searching_web = True
                 segmenter.discard()  # 查資料之前說的開場白不念
 
-        context = await self._context(question, fix, more, photo)
+        context = await self._context(asked)
         request = build_answer_request(load_persona(self._persona_path), context)
         result = await self._llm.run(
             request, on_text=lambda delta: enqueue(segmenter.feed(delta)), on_tool=on_tool
@@ -328,10 +383,11 @@ class QaService:
             try:
                 seconds = await asyncio.to_thread(self._synthesize, turn, answer, index, text)
             except Exception:  # 一段合成失敗只跳過這段
-                logger.exception("答案語音合成失敗，跳過這一段：%s", text)
+                # 回答的原文不進日誌，要看內容用編號查問答紀錄
+                logger.exception("答案語音合成失敗，跳過一段：%s", answer.id)
                 continue
             if seconds <= 0:
-                logger.warning("答案這一段驗收不過，跳過：%s", text)
+                logger.warning("答案有一段驗收不過，跳過：%s", answer.id)
                 continue
             answer.segments.append(AnswerSegment(index, seconds))
             if index == 0:
@@ -366,9 +422,17 @@ class QaService:
         except Exception:  # 記錄只是附帶的，不能讓答案因此卡住
             logger.exception("問答延遲記錄寫入失敗")
 
-    async def _context(
-        self, question: str, fix: TourFix, more: bool, photo: PhotoInput | None
-    ) -> AskContext:
+    def _earlier(self) -> tuple[EarlierQuestion, ...]:
+        if self._history is None:
+            return ()
+        try:
+            return self._history.recent(self._journey.trip_started_at)
+        except OSError:  # 沒有前幾題也要能回答
+            logger.exception("讀不到問答紀錄")
+            return ()
+
+    async def _context(self, asked: _Asked) -> AskContext:
+        fix = asked.fix
         try:
             nearby = await asyncio.wait_for(
                 self._nearby.nearby(fix.location, limit=self._nearby_limit),
@@ -378,15 +442,19 @@ class QaService:
             logger.exception("查附近景點失敗，不帶附近資料回答")
             nearby = []
         return AskContext(
-            question=question,
+            question=asked.question,
             location=fix.location,
             traveler=fix.traveler,
             nearby=tuple(nearby),
             recent_topics=self._journey.recent_topics(),
             told_before=self._journey.told_before(),
-            last_told=self._journey.last_told(),
-            more=more,
-            photo=photo,
+            last_told=self._journey.last_told(
+                since=None if asked.more else self._wall_clock() - JUST_TOLD_WINDOW_S
+            ),
+            interrupted=asked.interrupted,
+            earlier=self._earlier(),
+            more=asked.more,
+            photo=asked.photo,
             district=self.district_near(fix.location) if self.district_near else None,
         )
 

@@ -143,10 +143,13 @@ class JourneyMemory:
         recent = [stop for stop in stops if now - stop.at <= JUST_TOLD_WINDOW_S]
         return tuple(recent[-self._max_recent :])
 
-    def last_told(self) -> tuple[str, str] | None:
-        """這趟最近一段播完的介紹（地方名、截斷的稿子）。「再多說一點」要接著它講。"""
+    def last_told(self, *, since: float | None = None) -> tuple[str, str] | None:
+        """這趟最近一段播完的介紹（地方名、截斷的稿子）。「再多說一點」要接著它講。
+
+        `since`：只要這個時間之後播完的。
+        """
         stops = self._trip.stops if self._trip else []
-        if not stops:
+        if not stops or (since is not None and stops[-1].at < since):
             return None
         told = self._visited.get(stops[-1].id, {}).get("told")
         return (stops[-1].name, self._clip(told[-1]["script"])) if told else None

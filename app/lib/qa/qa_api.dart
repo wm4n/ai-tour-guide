@@ -49,6 +49,9 @@ class AnswerPoll {
   final double? firstSegmentSeconds;
 }
 
+/// 被這個問題打斷的介紹，與答完會從哪裡接著播；主機藉此知道他聽到哪裡。
+typedef InterruptedAt = ({String id, Duration at});
+
 abstract class QaApi {
   /// 送出問題，回傳答案的 id。[more]＝「再多說一點」。
   Future<String> ask(
@@ -57,6 +60,7 @@ abstract class QaApi {
     PositionFix fix,
     TravelerState traveler, {
     bool more = false,
+    InterruptedAt? interrupted,
   });
 
   /// 拍照提問：[compassHeading] 是拍照時手機（鏡頭）對著的方向；讀不到就不帶方向，
@@ -68,6 +72,7 @@ abstract class QaApi {
     TravelerState traveler,
     Uint8List image, {
     double? compassHeading,
+    InterruptedAt? interrupted,
   });
 
   Future<AnswerPoll> answer(HostSettings settings, String id);
@@ -101,6 +106,7 @@ class HttpQaApi implements QaApi {
     PositionFix fix,
     TravelerState traveler, {
     bool more = false,
+    InterruptedAt? interrupted,
   }) async {
     final response = await _host.post(
       settings,
@@ -109,6 +115,7 @@ class HttpQaApi implements QaApi {
         'question': question,
         ...locationBody(fix, traveler, offset: offset),
         'more': more,
+        ..._interruptedBody(interrupted),
       },
     );
     final json = _json(response);
@@ -128,6 +135,7 @@ class HttpQaApi implements QaApi {
     TravelerState traveler,
     Uint8List image, {
     double? compassHeading,
+    InterruptedAt? interrupted,
   }) async {
     final response = await _host.post(
       settings,
@@ -141,6 +149,7 @@ class HttpQaApi implements QaApi {
           offset: offset,
         ),
         'image_base64': base64Encode(image),
+        ..._interruptedBody(interrupted),
       },
     );
     final id = _json(response)['id'];
@@ -196,6 +205,13 @@ class HttpQaApi implements QaApi {
     );
     return response.bodyBytes;
   }
+
+  static Map<String, dynamic> _interruptedBody(InterruptedAt? interrupted) => {
+    if (interrupted != null) ...{
+      'interrupted_id': interrupted.id,
+      'interrupted_seconds': interrupted.at.inMilliseconds / 1000,
+    },
+  };
 
   Map<String, dynamic> _json(http.Response response) {
     try {

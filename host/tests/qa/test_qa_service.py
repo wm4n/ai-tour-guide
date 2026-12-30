@@ -13,10 +13,11 @@ from buddy_host.narration.prompt import ScriptContext
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.district import District
 from buddy_host.places.models import Candidate, Location
+from buddy_host.qa.history import QaHistory
 from buddy_host.qa.photos import PhotoRejected, PhotoStore
 from buddy_host.qa.service import PhotosUnavailable, QaService
 from buddy_host.tour.journey import JourneyMemory
-from buddy_host.tour.session import TourFix
+from buddy_host.tour.session import InterruptedStory, TourFix
 
 HERE = Location(25.056, 121.51, heading_deg=0.0)
 TAIPEI = timezone(timedelta(hours=8))
@@ -204,6 +205,85 @@ async def test_asking_for_more_carries_what_was_just_told_and_only_what_was_play
     assert "迪化街的稿子" in llm.requests[0].prompt
 
 
+async def test_a_plain_question_knows_the_story_that_just_ended_but_not_an_old_one(persona):
+    clock = Clock(1000.0)
+    journey = JourneyMemory(None)
+    journey.begin(1000.0)
+    journey.record_told(1010.0, "wiki:迪化街", "迪化街", "迪化街的稿子")
+    llm = FakeLlm()
+    service, _ = make(persona, llm=llm, journey=journey, wall_clock=clock)
+
+    clock.now = 1010 + 29 * 60
+    await ask_and_wait(service)
+    clock.now = 1010 + 31 * 60
+    await ask_and_wait(service)
+
+    assert "迪化街的稿子" in llm.requests[0].prompt
+    assert "迪化街的稿子" not in llm.requests[1].prompt
+
+
+async def test_the_interrupted_story_is_handed_to_claude(persona):
+    llm = FakeLlm()
+    service, _ = make(persona, llm=llm)
+
+    await ask_and_wait(service, interrupted=InterruptedStory("迪化街", "聽過的。", "還沒播的。"))
+
+    assert "聽過的。" in llm.requests[0].prompt and "還沒播的。" in llm.requests[0].prompt
+
+
+async def test_a_follow_up_question_knows_the_previous_ones_of_this_trip(persona, tmp_path):
+    journey = JourneyMemory(None)
+    journey.begin(1000.0)
+    llm = FakeLlm(["拜城隍爺。", "後來改建了。", "好的。"])
+    history = QaHistory(tmp_path / "qa-history.jsonl")
+    service, _ = make(persona, llm=llm, journey=journey, history=history)
+
+    await ask_and_wait(service, "這間廟拜誰？")
+    await ask_and_wait(service, "那後來呢？")
+    journey.finish(2000.0)
+    journey.begin(3000.0)
+    await ask_and_wait(service, "新的一趟")
+
+    assert "這間廟拜誰？" in llm.requests[1].prompt and "拜城隍爺。" in llm.requests[1].prompt
+    assert "拜城隍爺。" not in llm.requests[2].prompt
+
+
+async def test_a_question_that_failed_is_kept_too_so_it_can_be_looked_into(persona, tmp_path):
+    history = QaHistory(tmp_path / "qa-history.jsonl")
+    service, _ = make(persona, llm=FakeLlm([LlmError("壞了")]), history=history)
+
+    await ask_and_wait(service, "這間廟拜誰？")
+
+    text = history.path.read_text(encoding="utf-8")
+    assert "這間廟拜誰？" in text and '"failed"' in text
+
+
+async def test_a_history_that_cannot_be_written_does_not_stop_the_answer(persona, tmp_path):
+    (tmp_path / "not-a-folder").write_text("x")
+    history = QaHistory(tmp_path / "not-a-folder" / "qa-history.jsonl")
+    service, _ = make(persona, history=history)
+
+    assert (await ask_and_wait(service)).status == "done"
+    assert (await ask_and_wait(service)).status == "done"
+    assert service.purge_expired() == 0
+
+
+async def test_the_text_of_an_answer_never_reaches_the_log(persona, caplog):
+    caplog.set_level("DEBUG", "buddy_host")
+    broken, silent = (
+        "這一句引擎會壞掉所以沒有聲音，不過後面的還是會照樣唸出來。",
+        "這一句驗收不過。",
+    )
+    speech = FakeSpeech(skip=[silent], explode=[broken])
+    service, _ = make(persona, llm=FakeLlm([broken + silent]), speech=speech)
+
+    answer = await ask_and_wait(service)
+
+    assert speech.texts == [broken, silent]
+    assert answer.id in caplog.text
+    assert "引擎會壞掉" not in caplog.text and "驗收不過。" not in caplog.text
+
+
 async def test_each_question_is_a_fresh_conversation(persona):
     llm = FakeLlm()
     service, _ = make(persona, llm=llm)
@@ -346,7 +426,7 @@ async def test_only_the_most_recent_answers_are_kept(persona):
     assert service.answer(ids[1]) is not None and service.answer(ids[2]) is not None
 
 
-FIRST = "城隍爺是這裡的主神，香火很旺。"
+FIRST = "城隍爺是這裡的主神，香火很旺，初一十五都擠滿了來拜拜的人。"
 SECOND = "你可以順便看看旁邊的老街。"
 
 

@@ -499,3 +499,25 @@ def test_an_answer_resumes_narrations_that_were_waiting_for_a_retry(tmp_path, wa
                 break
             time.sleep(0.02)
         assert [n["name"] for n in narrations] == ["迪化街"]
+
+
+def test_the_answer_knows_which_story_the_question_interrupted(client, llm):
+    path = Path(__file__).parents[3] / "contract" / "qa-ask-request.json"
+    asked = json.loads(path.read_text(encoding="utf-8"))
+    client.post("/v1/tour/start", json=BODY)
+    wait_for_tour(client, 1)
+
+    wait_for_answer(client, client.post("/v1/qa/ask", json=asked).json()["id"])
+
+    assert asked["interrupted_id"] == "wiki:迪化街"
+    assert "迪化街的稿子" in llm.requests[-1].prompt
+    assert "接著播" in llm.requests[-1].prompt
+
+
+def test_an_unknown_interrupted_story_is_ignored(client, llm):
+    body = {**BODY, "interrupted_id": "wiki:重啟之前的", "interrupted_seconds": 3}
+
+    wait_for_answer(client, client.post("/v1/qa/ask", json=body).json()["id"])
+
+    assert "接著播" not in llm.requests[-1].prompt
+    assert client.post("/v1/qa/ask", json={**body, "interrupted_seconds": -1}).status_code == 422

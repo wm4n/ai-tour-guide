@@ -276,6 +276,13 @@ class TourController extends Notifier<TourState> {
   /// 最近一次定位；問答要把它連同問題一起送給主機。還沒出發或還沒定位時是 null。
   PositionFix? get position => _position?.at(_now);
 
+  /// 被問題打斷、答完會接著播的介紹，與從哪裡接著播；沒有就是 null。問答要告訴主機他聽到哪裡。
+  ({String id, Duration at})? get interruptedNarration {
+    final interrupted = _interrupted;
+    if (interrupted == null) return null;
+    return (id: interrupted.playing.item.info.id, at: interrupted.resumeAt);
+  }
+
   /// 使用者開始發問：正在播的介紹先停下、記住位置，到 [endQuestion] 之前不開始新的主動介紹
   /// （也不念「連不上主機」），免得蓋過答案。答完從被打斷的那一句的開頭接著播。
   /// 可以疊加，每個 begin 都要有對應的 end。

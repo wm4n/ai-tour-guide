@@ -6,6 +6,16 @@ Flutter App。如何與 Buddy Host 一起啟動、主機位址與 token 怎麼�
 flutter pub get && flutter analyze && flutter test
 ```
 
+## 主畫面：石虎同伴（issue #101）
+
+整個畫面是一張石虎的臉（`lib/ui/cat/`，全部用程式畫，沒有圖檔）：鼻子是主要按鈕（出發前「出發」、旅程中「按住說話」），
+下巴放文字與其他按鈕。狀態怎麼對應表情在 `cat_mood.dart`，對照表見
+[設計文件](../docs/superpowers/specs/2026-12-30-second-outing-feedback-design.md)的 F 段。
+介紹時眼睛看向景點（`TourState.placeAngle`，相對行進方向）；還不知道行進方向就看正前方。
+張望與說話時才有動畫；系統開了「減少動態效果」就不動，畫面測試也是用這個模式（不然 `pumpAndSettle` 等不完）。
+
+iPhone 只用直向：橫放時鼻子會小到按不準。畫面被蓋住、App 在背景、或開了「減少動態效果」時，石虎不動。
+
 ## 旅程流程（issue #7）
 
 出發後，App 每 10 秒回報位置、行進方向（用前後兩個定位點自己算）與旅人狀態，每 5 秒問主機有沒有新準備好的介紹；

@@ -7,8 +7,11 @@
 //
 // 這個測試只確認「有自動播出」；duck 其他 App 與耳機暫停鍵要實機或手動確認。
 import 'package:buddy_tour/main.dart' as app;
+import 'package:buddy_tour/tour/tour_controller.dart';
+import 'package:buddy_tour/ui/home_screen.dart';
 // ignore: deprecated_member_use, 之後改用 material_ui（#72）
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -70,10 +73,10 @@ void main() {
     while (heard.length < expectedNarrations &&
         DateTime.now().isBefore(deadline)) {
       await tester.pump(const Duration(seconds: 1));
-      for (final element in find.textContaining('正在介紹：').evaluate()) {
-        final text = (element.widget as Text).data ?? '';
-        if (heard.add(text)) debugPrint('播出：$text');
-      }
+      final place = ProviderScope.containerOf(
+        tester.element(find.byType(HomeScreen)),
+      ).read(tourProvider).nowPlaying;
+      if (place != null && heard.add(place)) debugPrint('播出：$place');
     }
 
     await tester.tap(find.byKey(const Key('tour-toggle')));

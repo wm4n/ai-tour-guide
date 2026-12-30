@@ -9,6 +9,7 @@ import 'package:buddy_tour/qa/qa_api.dart';
 import 'package:buddy_tour/qa/qa_controller.dart';
 import 'package:buddy_tour/tour/location_permission.dart';
 import 'package:buddy_tour/tour/location_source.dart';
+import 'package:buddy_tour/tour/playback_policy.dart';
 import 'package:buddy_tour/tour/tour_controller.dart';
 import 'package:buddy_tour/tour/trip_store.dart';
 import 'package:buddy_tour/tour/tour_api.dart';
@@ -111,7 +112,14 @@ Future<void> pumpHome(
           shared.add(files);
         }),
       ],
-      child: const MaterialApp(home: HomeScreen()),
+      child: MaterialApp(
+        // 張望與說話的動畫不會停，pumpAndSettle 會等不完
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: const HomeScreen(),
+      ),
     ),
   );
   await tester.pump();
@@ -186,7 +194,7 @@ void main() {
     await pumpHome(tester, ConnectionStatus.connected);
 
     expect(find.text('主機已連線'), findsOneWidget);
-    final button = tester.widget<FilledButton>(
+    final button = tester.widget<TextButton>(
       find.byKey(const Key('tour-toggle')),
     );
     expect(button.onPressed, isNotNull);
@@ -196,7 +204,7 @@ void main() {
     await pumpHome(tester, ConnectionStatus.unreachable);
 
     expect(find.text('主機未連線'), findsOneWidget);
-    final button = tester.widget<FilledButton>(
+    final button = tester.widget<TextButton>(
       find.byKey(const Key('tour-toggle')),
     );
     expect(button.onPressed, isNull);
@@ -655,6 +663,69 @@ void main() {
     expect(find.text('陪你走，有好內容再開口'), findsOneWidget);
   });
 
+  testWidgets('says which side the place it is talking about is on', (
+    tester,
+  ) async {
+    await pumpHome(tester, ConnectionStatus.connected);
+    await tester.tap(find.byKey(const Key('tour-toggle')));
+    await tester.pumpAndSettle();
+    api.queue([
+      const NarrationInfo(
+        seq: 1,
+        id: 'A',
+        name: '龍山寺',
+        lat: placeLat,
+        lon: placeLon,
+        audioSeconds: 30,
+      ),
+    ]);
+    location.controller.add(nearFix()); // 一路往北走，景點在正前方
+    await tester.pump();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomeScreen)),
+    );
+    await container.read(tourProvider.notifier).tick();
+    await tester.pumpAndSettle();
+    expect(find.text('前面，龍山寺'), findsOneWidget);
+
+    location.controller.add(const RawFix(placeLat, placeLon - 0.0008));
+    await tester.pump();
+    location.controller.add(const RawFix(placeLat + 0.0008, placeLon - 0.0008));
+    await tester.pumpAndSettle();
+    expect(find.text('右邊，龍山寺'), findsOneWidget);
+  });
+
+  testWidgets('fits every phone, also with large text', (tester) async {
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    for (final (size, top, bottom) in const [
+      (Size(375, 667), 20.0, 0.0), // iPhone SE
+      (Size(393, 852), 59.0, 34.0),
+      (Size(440, 956), 62.0, 34.0), // Pro Max
+    ]) {
+      for (final scale in [1.0, 2.0]) {
+        tester.view.physicalSize = size;
+        tester.view.padding = FakeViewPadding(top: top, bottom: bottom);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpWidget(const SizedBox());
+        await pumpHome(tester, ConnectionStatus.connected);
+        final screen = Offset.zero & size;
+        Rect at(String key) => tester.getRect(find.byKey(Key(key)));
+
+        expect(at('open-settings').top, greaterThanOrEqualTo(top));
+        expect(screen.contains(at('tour-toggle').center), isTrue);
+        location.access = LocationAccess.whileInUse; // 旅程中再加一段長提示
+        await tester.tap(find.byKey(const Key('tour-toggle')));
+        await tester.pumpAndSettle();
+        expect(at('ask-button').shortestSide, greaterThan(70));
+        expect(at('ask-button').overlaps(at('tour-status')), isFalse);
+        await tester.ensureVisible(find.byKey(const Key('tour-toggle')));
+        expect(screen.contains(at('tour-toggle').center), isTrue);
+      }
+    }
+  });
+
   testWidgets('the traveler choices are remembered and sent on departure', (
     tester,
   ) async {
@@ -673,6 +744,23 @@ void main() {
     expect(sent.withChildren, isTrue);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('traveler.companions'), 'family');
+  });
+
+  testWidgets('a screen reader hears which traveler option is chosen', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    await pumpHome(tester, ConnectionStatus.connected);
+
+    expect(
+      tester.getSemantics(find.text('走路')),
+      isSemantics(label: '走路', isButton: true, isSelected: true),
+    );
+    expect(
+      tester.getSemantics(find.text('開車')),
+      isSemantics(label: '開車', isButton: true, isSelected: false),
+    );
+    handle.dispose();
   });
 
   testWidgets('the traveler picker is hidden once the tour has started', (
@@ -883,6 +971,29 @@ void main() {
       },
     );
 
+    testWidgets('shows the question it heard until the answer is over', (
+      tester,
+    ) async {
+      await pumpHome(tester, ConnectionStatus.connected);
+      await startTour(tester);
+      qaApi.answers = [poll(searching: true)];
+
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('ask-button'))),
+      );
+      await tester.pump();
+      expect(find.text('那間廟拜的是誰'), findsNothing);
+      await gesture.up();
+      for (var i = 0; i < 3; i++) {
+        await tester.pump();
+      }
+
+      expect(find.text('那間廟拜的是誰'), findsOneWidget);
+      await wrapUp(tester);
+      await tester.pump();
+      expect(find.text('那間廟拜的是誰'), findsNothing);
+    });
+
     testWidgets('a cancelled touch throws the recording away', (tester) async {
       await pumpHome(tester, ConnectionStatus.connected);
       await startTour(tester);
@@ -953,6 +1064,50 @@ void main() {
       expect(find.byKey(const Key('qa-error')), findsOneWidget);
       expect(find.text('按住說話'), findsOneWidget);
       await wrapUp(tester);
+    });
+
+    testWidgets('while answering it still says why it went quiet', (
+      tester,
+    ) async {
+      await pumpHome(tester, ConnectionStatus.connected);
+      await startTour(tester);
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('ask-button'))),
+      );
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('那間廟拜的是誰'), findsOneWidget);
+
+      interruptions.begin();
+      await tester.pump();
+      expect(find.text('聲音被來電或其他 App 打斷，等結束後接著講'), findsOneWidget);
+
+      interruptions.loseHeadphones();
+      await tester.pump();
+      expect(find.text('耳機斷線，已暫停'), findsOneWidget);
+      await wrapUp(tester);
+    });
+
+    testWidgets('a touch cancelled after the tour ended does no harm', (
+      tester,
+    ) async {
+      await pumpHome(tester, ConnectionStatus.connected);
+      await startTour(tester);
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('ask-button'))),
+      );
+      await tester.pump();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(HomeScreen)),
+      );
+      await container.read(tourProvider.notifier).end();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ask-button')), findsNothing);
+
+      await gesture.cancel();
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('says which recognition method is in use', (tester) async {

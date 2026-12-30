@@ -13,7 +13,7 @@ enum CompanionCharacter {
   shades, // 往後梳的短髮、墨鏡、紅花襯衫
   curls, // 捲髮、圓框眼鏡、掛著耳機
   chic, // 中分長捲髮、米白西裝外套、垂墜耳環
-  sweet; // 空氣瀏海、及肩內彎髮、粉色針織外套
+  sweet; // 空氣瀏海、及肩外翹髮、粉色針織外套
 
   bool get isWoman => this == chic || this == sweet;
 

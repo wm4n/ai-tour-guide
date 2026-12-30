@@ -102,8 +102,8 @@ void main() {
     void Function(Canvas canvas) draw,
   ) async => (await tester.runAsync(() async {
     final recorder = ui.PictureRecorder();
-    draw(Canvas(recorder)..translate(130, 170));
-    final image = await recorder.endRecording().toImage(260, 340);
+    draw(Canvas(recorder)..translate(150, 170));
+    final image = await recorder.endRecording().toImage(300, 460);
     return (await image.toByteData())!.buffer.asUint8List();
   }))!;
 
@@ -114,6 +114,19 @@ void main() {
     }
     return count;
   }
+
+  testWidgets('no head reaches into the text above it', (tester) async {
+    for (final character in CompanionCharacter.values) {
+      for (final turn in [-1.0, 0.0, 1.0]) {
+        final head = await pixels(
+          tester,
+          (canvas) => paintHead(canvas, character, CompanionPose(turn: turn)),
+        );
+        final first = head.indexWhere((byte) => byte > 128) ~/ (300 * 4);
+        expect(first - 170, greaterThanOrEqualTo(-151), reason: '$character');
+      }
+    }
+  });
 
   testWidgets('nothing flips over when the head passes the middle', (
     tester,

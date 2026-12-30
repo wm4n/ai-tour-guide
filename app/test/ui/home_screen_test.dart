@@ -746,6 +746,23 @@ void main() {
     expect(prefs.getString('traveler.companions'), 'family');
   });
 
+  testWidgets('a screen reader hears which traveler option is chosen', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    await pumpHome(tester, ConnectionStatus.connected);
+
+    expect(
+      tester.getSemantics(find.text('走路')),
+      isSemantics(label: '走路', isButton: true, isSelected: true),
+    );
+    expect(
+      tester.getSemantics(find.text('開車')),
+      isSemantics(label: '開車', isButton: true, isSelected: false),
+    );
+    handle.dispose();
+  });
+
   testWidgets('the traveler picker is hidden once the tour has started', (
     tester,
   ) async {
@@ -1047,6 +1064,50 @@ void main() {
       expect(find.byKey(const Key('qa-error')), findsOneWidget);
       expect(find.text('按住說話'), findsOneWidget);
       await wrapUp(tester);
+    });
+
+    testWidgets('while answering it still says why it went quiet', (
+      tester,
+    ) async {
+      await pumpHome(tester, ConnectionStatus.connected);
+      await startTour(tester);
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('ask-button'))),
+      );
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('那間廟拜的是誰'), findsOneWidget);
+
+      interruptions.begin();
+      await tester.pump();
+      expect(find.text('聲音被來電或其他 App 打斷，等結束後接著講'), findsOneWidget);
+
+      interruptions.loseHeadphones();
+      await tester.pump();
+      expect(find.text('耳機斷線，已暫停'), findsOneWidget);
+      await wrapUp(tester);
+    });
+
+    testWidgets('a touch cancelled after the tour ended does no harm', (
+      tester,
+    ) async {
+      await pumpHome(tester, ConnectionStatus.connected);
+      await startTour(tester);
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('ask-button'))),
+      );
+      await tester.pump();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(HomeScreen)),
+      );
+      await container.read(tourProvider.notifier).end();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ask-button')), findsNothing);
+
+      await gesture.cancel();
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('says which recognition method is in use', (tester) async {

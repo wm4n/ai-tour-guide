@@ -10,19 +10,27 @@ void main() {
     CatMood mood, {
     double? angle,
     bool still = false,
+    bool reduceMotion = false,
+    bool covered = false,
   }) => tester.pumpWidget(
     MediaQuery(
-      data: MediaQueryData(disableAnimations: still),
+      data: MediaQueryData(
+        disableAnimations: still,
+        reduceMotion: reduceMotion,
+      ),
       child: Directionality(
         textDirection: TextDirection.ltr,
-        child: SizedBox(
-          width: 390,
-          height: 640,
-          child: CatFace(
-            mood: mood,
-            angle: angle,
-            sky: Sky.day,
-            layout: CatLayout.fit(const Size(390, 640), top: 0),
+        child: TickerMode(
+          enabled: !covered,
+          child: SizedBox(
+            width: 390,
+            height: 640,
+            child: CatFace(
+              mood: mood,
+              angle: angle,
+              sky: Sky.day,
+              layout: CatLayout.fit(const Size(390, 640), top: 0),
+            ),
           ),
         ),
       ),
@@ -31,6 +39,18 @@ void main() {
 
   CatPose pose(WidgetTester tester) =>
       tester.state<CatFaceState>(find.byType(CatFace)).pose;
+
+  /// 接下來一秒（120 Hz）排了幾個畫面：每一個都要耗電，就算長得一樣。
+  Future<int> framesInASecond(WidgetTester tester) async {
+    var frames = 0;
+    for (var i = 0; i < 120; i++) {
+      await tester.binding.delayed(const Duration(microseconds: 8333));
+      if (!tester.binding.hasScheduledFrame) continue;
+      frames++;
+      await tester.pump();
+    }
+    return frames;
+  }
 
   testWidgets('looks towards the place it is talking about', (tester) async {
     await pumpCat(tester, CatMood.telling, angle: 90, still: true);
@@ -56,8 +76,9 @@ void main() {
     expect(mouths.length, greaterThan(4));
 
     await pumpCat(tester, CatMood.resting);
-    await tester.pumpAndSettle(); // 不說話就停下來，不一直耗電
+    await tester.pump(const Duration(seconds: 3)); // 不說話就停下來，不一直耗電
     expect(pose(tester).mouth, 0);
+    expect(await framesInASecond(tester), 0);
   });
 
   testWidgets('keeps still when the user asked for less motion', (
@@ -65,9 +86,43 @@ void main() {
   ) async {
     for (final mood in CatMood.values) {
       await pumpCat(tester, mood, still: true);
-      await tester.pumpAndSettle();
-      expect(tester.hasRunningAnimations, isFalse, reason: '$mood');
+      expect(await framesInASecond(tester), 0, reason: '$mood');
     }
+  });
+
+  testWidgets('the iPhone setting for less motion counts too', (tester) async {
+    await pumpCat(tester, CatMood.telling, reduceMotion: true);
+    expect(await framesInASecond(tester), 0); // iOS 只會設 reduceMotion
+  });
+
+  testWidgets('draws at most twelve times a second', (tester) async {
+    await pumpCat(tester, CatMood.telling);
+    expect(await framesInASecond(tester), inInclusiveRange(5, 13));
+  });
+
+  testWidgets('rests while another page covers it', (tester) async {
+    await pumpCat(tester, CatMood.telling);
+    await pumpCat(tester, CatMood.telling, covered: true);
+    expect(await framesInASecond(tester), 0);
+
+    await pumpCat(tester, CatMood.telling);
+    expect(await framesInASecond(tester), greaterThan(4));
+  });
+
+  testWidgets('rests while the app is in the background', (tester) async {
+    final binding = tester.binding;
+    await pumpCat(tester, CatMood.telling);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    final before = pose(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(pose(tester), before);
+
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(await framesInASecond(tester), greaterThan(4));
   });
 
   testWidgets('every mood has its own face', (tester) async {

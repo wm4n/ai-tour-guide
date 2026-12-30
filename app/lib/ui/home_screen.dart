@@ -269,17 +269,12 @@ class _TourStatus extends ConsumerWidget {
   const _TourStatus();
 
   static String _text(TourState tour, QaState qa) {
-    switch (qa.phase) {
-      case QaPhase.listening:
-        return '放開就送出';
-      case QaPhase.asking || QaPhase.answering when qa.question != null:
-        return qa.question!;
-      default:
-        break;
-    }
+    if (qa.phase == QaPhase.listening) return '放開就送出';
+    // 答案也會跟著停，要先說為什麼沒聲音
     if (tour.headphonesLost) return '耳機斷線，已暫停';
-    if (tour.paused) return '主動介紹已暫停';
     if (tour.audioInterrupted) return '聲音被來電或其他 App 打斷，等結束後接著講';
+    if (qa.phase != QaPhase.idle && qa.question != null) return qa.question!;
+    if (tour.paused) return '主動介紹已暫停';
     final place = tour.nowPlaying;
     if (place == null) return '陪你走，有好內容再開口';
     final angle = tour.placeAngle;
@@ -465,13 +460,15 @@ class TravelerPicker extends ConsumerWidget {
       Key? key,
       required bool selected,
       required TravelerState Function(TravelerState) change,
-    }) => Semantics(
-      selected: selected,
-      child: OutlinedButton(
-        key: key,
-        style: _pillStyle(selected: selected),
-        onPressed: () => notifier.save(change(current())),
-        child: _pillLabel(label),
+    }) => MergeSemantics(
+      child: Semantics(
+        selected: selected,
+        child: OutlinedButton(
+          key: key,
+          style: _pillStyle(selected: selected),
+          onPressed: () => notifier.save(change(current())),
+          child: _pillLabel(label),
+        ),
       ),
     );
     return Column(
@@ -597,6 +594,7 @@ class AskButton extends ConsumerWidget {
         onPointerUp: (_) => controller.release(),
         // 手指被系統奪走（例如被當成捲動）：不要把講到一半的話送出去
         onPointerCancel: (_) {
+          if (!context.mounted) return; // 按住時旅程結束，按鈕已經不在了
           // 只有「按住中」才丟掉錄音；答案播放中碰一下又被取消，不該停掉答案
           if (ref.read(qaProvider).phase == QaPhase.listening) {
             controller.cancel();

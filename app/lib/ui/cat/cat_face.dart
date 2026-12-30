@@ -1,6 +1,6 @@
+import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import 'cat_mood.dart';
@@ -153,8 +153,9 @@ class CatFace extends StatefulWidget {
   State<CatFace> createState() => CatFaceState();
 }
 
-class CatFaceState extends State<CatFace> with SingleTickerProviderStateMixin {
-  /// 一秒最多換 12 次畫面：夠生動，也不必一直重畫。
+class CatFaceState extends State<CatFace> with WidgetsBindingObserver {
+  /// 一秒換 12 次畫面，夠生動。用 [Timer] 而不是 Ticker：Ticker 每次螢幕更新都送一個畫面，
+  /// 就算表情沒變也耗電。代價是要自己在看不到的時候停下來（見 [_seen]）。
   static const _frame = Duration(milliseconds: 83);
 
   /// 需要一直動的表情；其他的換好就停下來，不耗電。
@@ -165,19 +166,42 @@ class CatFaceState extends State<CatFace> with SingleTickerProviderStateMixin {
     CatMood.answering,
   };
 
-  late final Ticker _ticker = createTicker(_onTick);
+  Timer? _timer;
   late final ValueNotifier<CatPose> _pose = ValueNotifier(_target(0));
-  Duration _shown = Duration.zero;
   int _step = 0;
   bool _still = false;
+  bool _covered = false;
+
+  /// 有沒有人看得到：沒被別的頁面蓋住，App 也不在背景（帶在口袋裡時鎖著螢幕）。
+  bool get _seen =>
+      !_covered &&
+      switch (WidgetsBinding.instance.lifecycleState) {
+        AppLifecycleState.hidden ||
+        AppLifecycleState.paused ||
+        AppLifecycleState.detached => false,
+        _ => true,
+      };
 
   @visibleForTesting
   CatPose get pose => _pose.value;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) => _update();
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _still = MediaQuery.disableAnimationsOf(context);
+    // iPhone 的「減少動態效果」只會設 reduceMotion
+    _still =
+        MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.reduceMotionOf(context);
+    _covered = !TickerMode.valuesOf(context).enabled;
     _update();
   }
 
@@ -192,27 +216,30 @@ class CatFaceState extends State<CatFace> with SingleTickerProviderStateMixin {
 
   @override
   void dispose() {
-    _ticker.dispose();
+    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _pose.dispose();
     super.dispose();
   }
 
   void _update() {
-    if (_still) {
-      _ticker.stop();
-      _pose.value = _target(0);
-    } else if (!_ticker.isActive) {
-      _shown = Duration.zero;
-      _ticker.start();
+    if (_still) _pose.value = _target(0);
+    if (_still || !_seen) {
+      _stop();
+    } else {
+      _timer ??= Timer.periodic(_frame, (_) => _onFrame());
     }
   }
 
-  void _onTick(Duration elapsed) {
-    if (elapsed - _shown < _frame) return;
-    _shown = elapsed;
+  void _stop() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void _onFrame() {
     final target = _target(++_step);
     _pose.value = CatPose.lerp(_pose.value, target, 0.45);
-    if (_pose.value == target && !_lively.contains(widget.mood)) _ticker.stop();
+    if (_pose.value == target && !_lively.contains(widget.mood)) _stop();
   }
 
   /// 第 [step] 格該有的表情；0 是不動時的樣子。

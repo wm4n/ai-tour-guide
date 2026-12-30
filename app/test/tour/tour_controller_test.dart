@@ -669,6 +669,24 @@ void main() {
       },
     );
 
+    test('says no side while the location is rough', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.api.queue([info('A')]);
+      await h.moveTo(nearFix());
+      await h.tick();
+      await h.moveTo(const RawFix(placeLat - 0.0005, placeLon - 0.0006));
+      await h.moveTo(const RawFix(placeLat - 0.0005, placeLon - 0.0004));
+      expect(h.state.placeAngle, isNotNull);
+
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(const RawFix(placeLat, placeLon, accuracy: 3000));
+      }
+      expect(h.state.locationPoor, isTrue);
+      expect(h.state.nowPlaying, '景點A');
+      expect(h.state.placeAngle, isNull); // 人可能已經走過頭了
+    });
+
     test('says no side before the heading is known', () async {
       final h = await makeHarness();
       h.location.first = nearFix();

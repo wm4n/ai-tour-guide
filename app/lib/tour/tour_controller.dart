@@ -853,9 +853,12 @@ class TourController extends Notifier<TourState> {
     if (state.locationPoor != _filter.poor) {
       state = state.copyWith(locationPoor: _filter.poor);
     }
+    if (_filter.poor && state.placeAngle != null) {
+      state = state.copyWith(placeAngle: null); // 人可能已經走過頭，寧可不說左右
+    }
     if (fix == null) return;
     final playing = _playing;
-    if (playing != null) {
+    if (playing != null && !_filter.poor) {
       state = state.copyWith(placeAngle: _angleTo(playing.item.info));
     }
     _sortByDistance(fix);

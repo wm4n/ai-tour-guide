@@ -282,6 +282,9 @@ class TwoPlacesPreparer:
             self.voice_key,
         )  # fmt: skip
 
+    async def district(self, location):
+        return None
+
     async def prepare(self, location, **_):
         return [self._item("A"), self._item("B")]
 

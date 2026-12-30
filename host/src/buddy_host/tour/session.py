@@ -12,9 +12,10 @@
 景點、只用到快取都不算。同一批只有幾段做不出聲音時，做好的照樣發布，其餘拿寫好的稿子自己補做，
 不重新排景點，也就不多花 Claude 呼叫。
 
-稿子會過期（「剛剛的某某」、時段，見 `narration.freshness`）：使用者在附近停很久時，過期的撤下，
-沒有新的一帶要準備時再把附近過期的重寫，一次最多兩段、近的先。走的是同一套準備流程（排隊、額度、
-失敗退避），只是指定要哪幾段，不順便挑別的景點。人已經走遠的不重寫，走回來時照一般規則準備。
+稿子會過期（「剛剛的某某」、時段、今天是什麼日子，見 `narration.freshness`）：使用者在附近停很久時，
+過期的撤下，沒有新的一帶要準備時再把附近過期的重寫，一次最多兩段、近的先。走的是同一套準備流程
+（排隊、額度、失敗退避），只是指定要哪幾段，不順便挑別的景點。人已經走遠的不重寫，走回來時照一般
+規則準備。
 
 換聲音時，已發布但 App 還沒播完的介紹撤下，把同一份稿子用新聲音重新合成後再發布（先於下一次
 準備）。不是在最後的位置重新準備：「這趟剛講過什麼」變了，快取的指紋就對不上，會重寫稿。
@@ -44,6 +45,7 @@ from buddy_host.narration.preparer import (
     VoicesFailedError,
 )
 from buddy_host.narration.traveler import TravelerContext, TravelMode
+from buddy_host.places.district import District
 from buddy_host.places.geo import angle_diff, bearing_deg, haversine_m, moved
 from buddy_host.places.models import Location
 from buddy_host.speech.units import unit_starts
@@ -61,6 +63,7 @@ REWRITES_AT_ONCE = 2  # 和一般準備一次的段數相同
 # 兩段一起重試約可撐 20 分鐘
 REWRITES_PER_TRIP = 12
 EXPIRY_GRACE_S = 60.0  # 過期後多留一下才撤下：App 先發現，正在播的也播得完
+DISTRICT_WITHIN_M = 1000.0  # 離查行政區的位置超過這麼遠，可能已經是別的區了
 DEFAULT_QUOTA_RETRY_AFTER_S = 900.0  # 不知道額度何時恢復時，隔這麼久再試一次（沒傳入共用閘門時）
 
 # 開車：做好一段時人已經開遠了，所以找前方的、一次一段，做完再看最新的位置
@@ -104,6 +107,8 @@ class PreparerLike(Protocol):
         only_ids: Collection[str] | None = None,
         limit: int | None = None,
     ) -> list[PreparedNarration]: ...
+
+    async def district(self, location: Location) -> District | None: ...
 
     async def revoice(
         self,
@@ -217,6 +222,8 @@ class TourSession:
         self._drive_next_after_m = DRIVE_NEXT_AFTER_M
         self._rewrites = 0  # 這一趟重寫過幾段（失敗的也算）
         self._latest_at = 0.0  # 收到 _latest 的時間
+        self._district: tuple[Location, District] | None = None  # 最近查到的行政區與在哪裡查的
+        self._district_lookup: asyncio.Task | None = None
         self.active = False
         self._stopped_reason: str | None = None  # 額度以外的停止原因；額度看共用閘門
 
@@ -365,6 +372,26 @@ class TourSession:
     def audio_path(self, narration_id: str) -> Path | None:
         return self._audio.get(narration_id)
 
+    def district_near(self, here: Location) -> District | None:
+        """這趟最近查到的行政區，給問答用；離查的位置太遠就不算。"""
+        if self._district is None:
+            return None
+        there, district = self._district
+        away = haversine_m(here.lat, here.lon, there.lat, there.lon)
+        return district if away <= DISTRICT_WITHIN_M else None
+
+    def _look_up_district(self) -> None:
+        """在背景查使用者現在的行政區，不擋準備；上一次還沒查完就不重複查。"""
+        lookup, fix = self._district_lookup, self._latest
+        if fix is None or (lookup is not None and not lookup.done()):
+            return
+
+        async def look_up(here: Location) -> None:
+            if found := await self._preparer.district(here):
+                self._district = (here, found)
+
+        self._district_lookup = asyncio.create_task(look_up(fix.location))
+
     async def wait_idle(self) -> None:
         while self._worker is not None and not self._worker.done():
             await asyncio.wait([self._worker])
@@ -374,6 +401,10 @@ class TourSession:
         if self._worker is not None:
             self._worker.cancel()
         self._worker = None
+        if self._district_lookup is not None:
+            self._district_lookup.cancel()
+        self._district_lookup = None
+        self._district = None
         self._pending = None
         self._latest = None
         self._anchor = None
@@ -531,6 +562,7 @@ class TourSession:
                 continue
             job, self._pending = self._pending, None
             assert job is not None
+            self._look_up_district()  # 不看額度：不呼叫 Claude，問答也用得到
             if not self._quota.admit():  # 問答先撞到額度了：不再呼叫 Claude，等恢復
                 logger.info("額度還沒恢復，這次先不準備")
                 self._not_prepared(job)
@@ -694,7 +726,13 @@ class TourSession:
     ) -> None:
         if generation != self._generation:
             return
-        at = expires_at(item.script, now=now, told_at=told_at, local_time=local_time)
+        at = expires_at(
+            item.script,
+            now=now,
+            told_at=told_at,
+            local_time=local_time,
+            only_today=item.only_on is not None,
+        )
         if at is None:
             self._expires.pop(item.candidate_id, None)
         else:

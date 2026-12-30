@@ -13,6 +13,7 @@ from pathlib import Path
 
 from buddy_host.narration.preparer import DEFAULT_VOICE_KEY, PreparedNarration, wav_seconds
 from buddy_host.narration.traveler import TravelerContext
+from buddy_host.places.district import District
 from buddy_host.places.geo import haversine_m
 from buddy_host.places.models import Location
 
@@ -30,6 +31,9 @@ class ReplayPreparer:
         self.voice_key = voice_key
         self._radius_m = radius_m
         self._limit = limit
+
+    async def district(self, location: Location) -> District | None:
+        return None  # 重播模式不查網路
 
     async def prepare(
         self,

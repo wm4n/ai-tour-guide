@@ -14,6 +14,7 @@ from buddy_host.llm.models import LlmResult
 from buddy_host.llm.quota import QuotaGate
 from buddy_host.narration.preparer import AreaPreparer, ScriptsFailedError, VoicesFailedError
 from buddy_host.narration.traveler import TravelerContext
+from buddy_host.places.district import District
 from buddy_host.places.models import Candidate, Location
 from buddy_host.places.ranking import Ranked
 from buddy_host.places.wikipedia import WikiArticle, WikiHit
@@ -38,6 +39,12 @@ class FakeOverpass:
     def __init__(self, candidates):
         self.candidates = candidates
         self.calls = 0
+        self.areas = []
+        self.asked_areas = []
+
+    async def admin_areas(self, lat, lon):
+        self.asked_areas.append((lat, lon))
+        return self.areas
 
     async def nearby(self, box):
         self.calls += 1
@@ -1159,6 +1166,7 @@ async def test_the_script_file_is_replaced_in_one_step(tmp_path, monkeypatch):
             "新的稿子",
             "新的指紋",
             [],
+            only_on=None,
         )
 
     assert made.meta_path.read_bytes() == before
@@ -1437,3 +1445,116 @@ async def test_an_article_told_on_this_trip_is_not_told_again_at_another_place(t
     assert again.candidate_id == first.candidate_id
 
     assert len(await preparer.prepare(HERE, trip=2.0, exclude_ids={first.candidate_id})) == 1
+
+
+# --- 今天與這一帶（issue #96） ---
+
+
+def on(day: str, clock: str = "15:00") -> TravelerContext:
+    at = datetime.fromisoformat(f"{day}T{clock}:00+08:00")
+    return TravelerContext(local_time=at)
+
+
+@pytest.mark.parametrize("script", ["今天是個好日子", "冬至一到，巷子裡都是薑的味道"])
+async def test_a_script_about_today_is_not_reused_the_next_day(tmp_path, script):
+    preparer, parts = make(tmp_path, [osm("A", 100)], llm=FakeLlm(script))
+    [made] = await preparer.prepare(HERE, traveler=on("2026-12-21"))
+    assert made.only_on == "2026-12-21"
+
+    [same_day] = await preparer.prepare(HERE, traveler=on("2026-12-21", "16:00"))
+    assert same_day == made  # 當天照用，連是哪一天的都還記得
+    assert len(parts["llm"].requests) == 1
+
+    parts["llm"].text = "明明是另一個故事"
+    [next_day] = await preparer.prepare(HERE, traveler=on("2026-12-22"))
+
+    assert (next_day.script, next_day.only_on) == ("明明是另一個故事", None)
+    assert parts["speech"].texts == [script, "明明是另一個故事"]
+
+
+async def test_a_script_about_today_leaves_no_audio_for_another_voice(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)], voice_key="F2@1", llm=FakeLlm("今天是好日子"))
+    await preparer.prepare(HERE, traveler=on("2026-12-21"))
+    preparer.voice_key = "M1@1"
+    parts["llm"].text = "明明是另一個故事"
+    await preparer.prepare(HERE, traveler=on("2026-12-22"))
+
+    preparer.voice_key = "F2@1"
+    [back] = await preparer.prepare(HERE, traveler=on("2026-12-22"))
+
+    assert back.script == "明明是另一個故事"
+    assert parts["speech"].texts[-1] == "明明是另一個故事"  # 不是拿昨天的音檔
+
+
+async def test_a_timeless_script_is_reused_on_other_days_of_the_season(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)], llm=FakeLlm("每年冬至都煮湯圓，直到今天"))
+    await preparer.prepare(HERE, traveler=on("2026-12-21"))
+
+    await preparer.prepare(HERE, traveler=on("2027-01-20"))
+    assert len(parts["llm"].requests) == 1
+
+    await preparer.prepare(HERE, traveler=on("2027-03-01"))  # 換季了
+    assert len(parts["llm"].requests) == 2
+
+
+async def test_a_cached_script_from_before_there_were_dates_can_still_be_used(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)])
+    [made] = await preparer.prepare(HERE, traveler=on("2026-12-21"))
+    meta = json.loads(made.meta_path.read_text(encoding="utf-8"))
+    del meta["only_on"]
+    made.meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    assert await preparer.prepare(HERE, traveler=on("2026-12-22")) == [made]
+    assert len(parts["llm"].requests) == 1
+
+
+async def test_an_unvoiced_script_about_today_is_rewritten_the_next_day(tmp_path):
+    preparer, parts = make(
+        tmp_path, [osm("A", 100)], llm=FakeLlm("今天是好日子"), speech=FlakySpeech(failures=2)
+    )
+    for clock in ("15:00", "15:30"):
+        with pytest.raises(VoicesFailedError):
+            await preparer.prepare(HERE, traveler=on("2026-12-21", clock))
+    assert len(parts["llm"].requests) == 1
+
+    await preparer.prepare(HERE, traveler=on("2026-12-22"))
+
+    assert len(parts["llm"].requests) == 2
+
+
+async def test_the_district_of_the_place_reaches_the_prompt_as_background_only(tmp_path):
+    wiki = FakeWiki(summaries={"大同區 (臺北市)": "大同區以前是大稻埕與大龍峒。" * 30})
+    preparer, parts = make(tmp_path, [osm("無名小廟", 400)], wiki)
+    parts["overpass"].areas = [
+        {"admin_level": "4", "name": "臺北市"},
+        {"admin_level": "7", "name": "大同區", "wikipedia": "zh:大同區 (臺北市)"},
+    ]
+
+    await preparer.prepare(HERE)
+
+    [request] = parts["llm"].requests
+    assert "臺北市大同區" in request.prompt and "大龍峒" in request.prompt
+    assert request.allowed_tools  # 景點自己沒有資料：照樣上網查
+    [(lat, _)] = parts["overpass"].asked_areas
+    assert lat == round(HERE.lat + 400 / 111_195, 3)  # 景點的位置，不是使用者的
+
+
+async def test_a_broken_district_lookup_costs_nothing(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)])
+
+    async def broken(lat, lon):
+        raise RuntimeError("Overpass 掛了")
+
+    parts["overpass"].admin_areas = broken
+
+    [made] = await preparer.prepare(HERE)
+
+    assert made.name == "A"
+    assert "這一帶是" not in parts["llm"].requests[0].prompt
+
+
+async def test_the_district_he_is_in_can_be_asked_for(tmp_path):
+    preparer, parts = make(tmp_path, [])
+    parts["overpass"].areas = [{"admin_level": "4", "name": "臺北市"}]
+
+    assert await preparer.district(HERE) == District("臺北市")

@@ -1,8 +1,10 @@
+from datetime import datetime
 from pathlib import Path
 
 from buddy_host.llm.models import Purpose, resolve_model
 from buddy_host.narration.prompt import WEB_TOOLS, ScriptContext
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
+from buddy_host.places.district import District
 from buddy_host.places.models import Candidate, Location
 from buddy_host.qa.prompt import (
     QA_INSTRUCTIONS,
@@ -182,3 +184,15 @@ def test_the_instructions_tell_claude_not_to_describe_the_photo_like_a_report():
 
 def test_the_storytelling_rules_do_not_apply_to_answers():
     assert "只用在主動介紹" in QA_INSTRUCTIONS
+
+
+def test_answers_know_what_day_it_is_and_where_this_is():
+    traveler = TravelerContext(local_time=datetime(2026, 12, 20, 18, 30))
+    prompt = build(traveler=traveler, district=District("臺北市萬華區", "舊名艋舺。")).prompt
+
+    assert "2026 年 12 月 20 日" in prompt and "冬至" in prompt
+    assert "臺北市萬華區" in prompt and "舊名艋舺" in prompt
+
+
+def test_an_unknown_district_is_left_out():
+    assert "這一帶是" not in build().prompt

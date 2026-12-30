@@ -36,6 +36,9 @@ class FakePreparer:
         self.voice_key = "F2@1.2"
         self.script = "稿"
 
+    async def district(self, location):
+        return None
+
     async def prepare(self, location, *, exclude_ids=(), traveler=None, **_):
         self.calls.append((location, set(exclude_ids), traveler))
         return [

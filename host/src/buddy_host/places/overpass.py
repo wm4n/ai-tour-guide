@@ -32,7 +32,15 @@ def build_query(box: BBox) -> str:
     return f"[out:json][timeout:25];\n(\n{lines}\n);\nout center tags;"
 
 
-def _wiki_title(tags: dict[str, str]) -> str | None:
+def build_admin_query(lat: float, lon: float) -> str:
+    """這個點在哪些行政區裡。台灣的縣市是第 4 級、區第 7 級、鄉鎮市第 8 級；村里第 9 級不要。"""
+    return (
+        f"[out:json][timeout:10];\nis_in({lat},{lon})->.a;\n"
+        'area.a["boundary"="administrative"]["admin_level"~"^[4-8]$"]["name"];\nout tags;'
+    )
+
+
+def zh_wiki_title(tags: dict[str, str]) -> str | None:
     value = tags.get("wikipedia", "")
     lowered = value.lower()
     for prefix in _ZH_PREFIXES:
@@ -60,7 +68,7 @@ def parse_elements(elements: list[dict]) -> list[Candidate]:
                 lat=lat,
                 lon=lon,
                 tags=tags,
-                wiki_title=_wiki_title(tags),
+                wiki_title=zh_wiki_title(tags),
             )
         )
     return candidates
@@ -79,6 +87,16 @@ class OverpassClient:
             elements = await self._fetch(query)
             self._cache.set(query, elements)
         return parse_elements(elements)
+
+    async def admin_areas(self, lat: float, lon: float) -> list[dict[str, str]]:
+        """這個點所在的行政區，每個是一份 OSM 標記。"""
+        query = build_admin_query(lat, lon)
+        elements = self._cache.get(query)
+        if elements is None:
+            elements = await self._fetch(query)
+            if elements:  # 過載的站會回空的結果；陸地上一定有行政區，下次再問
+                self._cache.set(query, elements)
+        return [element["tags"] for element in elements]
 
     async def _fetch(self, query: str) -> list[dict]:
         last = len(self._urls) - 1

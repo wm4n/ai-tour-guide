@@ -1,8 +1,8 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from buddy_host.narration.freshness import expires_at
+from buddy_host.narration.freshness import expires_at, only_today
 
 MIN = 60.0
 NOW = 1_000_000.0
@@ -73,3 +73,97 @@ def test_whichever_goes_stale_first_counts():
 def test_the_parts_of_the_day_end_where_the_next_one_starts(hour, hours_left):
     moment = AFTERNOON.replace(hour=hour)
     assert expires_at("晚上", now=0.0, told_at=None, local_time=moment) == hours_left * 3600
+
+
+ORDINARY_DAY = date(2026, 10, 14)  # 前後七天只有國慶日與重陽節
+BEFORE_SOLSTICE = date(2026, 12, 20)  # 12 月 22 日冬至
+BEFORE_LANTERNS = date(2027, 2, 18)  # 2 月 20 日元宵
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "今天是個好日子",
+        "今天這條街特別安靜",
+        "這幾天廟口很熱鬧",
+        "這兩天剛好在搭棚子",
+        "再過幾天就要開始了",
+        "再過三天，這裡會擠滿人",
+        "慶典快到了",
+        "難得星期三人少",
+        "週末的人潮",
+        "他等到今天才開門，今天又下雨",
+        "每年的今天，廟門會打開",
+    ],
+)
+def test_words_that_are_only_true_today(words):
+    assert only_today(words, ORDINARY_DAY)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "這口井留到今天",
+        "直到今天，門口還有那塊石頭",
+        "一直到了今天都沒有變",
+        "至今還在",
+        "時至今日，招牌還是那一塊",
+        "每年他都回來一次",
+        "當年他才十六歲",
+        "沒過幾天，他就走了",
+        "過了幾天，信才寄到",
+        "那幾天他都沒有睡",
+        "每個星期三都有人來掃地",
+        "每週日早上打鐘",
+        "一週一次的市集",
+        "冬至要吃湯圓",  # 離冬至還很久：提示沒有給過，說的是平常的事
+        "這間廟有兩百年了",
+    ],
+)
+def test_words_that_stay_true_after_today(words):
+    assert not only_today(words, ORDINARY_DAY)
+
+
+@pytest.mark.parametrize(
+    ("words", "day"),
+    [
+        ("冬至一到，巷子裡都是薑的味道", BEFORE_SOLSTICE),
+        ("今年冬至，他們又煮了一鍋", BEFORE_SOLSTICE),
+        ("剛過完冬至", date(2026, 12, 23)),
+        ("元宵的燈籠已經掛起來了", BEFORE_LANTERNS),
+        ("今年的元宵節特別冷", BEFORE_LANTERNS),
+        ("每年元宵都很熱鬧，元宵當晚還會封街", BEFORE_LANTERNS),
+        ("過年的春聯還沒撕", date(2027, 2, 8)),
+        ("每個人都在準備元宵", BEFORE_LANTERNS),
+    ],
+)
+def test_a_festival_that_is_near_is_only_true_today(words, day):
+    assert only_today(words, day)
+
+
+@pytest.mark.parametrize(
+    ("words", "day"),
+    [
+        ("每年冬至，廟裡會煮一大鍋湯圓", BEFORE_SOLSTICE),
+        ("一九三五年的冬至，他搬進這間屋子", BEFORE_SOLSTICE),
+        ("那天正好，那個冬至夜裡失火了", BEFORE_SOLSTICE),
+        ("每年元宵，這裡會放天燈", BEFORE_LANTERNS),
+        ("每逢元宵就封街", BEFORE_LANTERNS),
+        ("當年元宵，他把燈籠掛在樹上", BEFORE_LANTERNS),
+        ("元宵的燈籠", date(2026, 12, 20)),  # 不在前後七天
+    ],
+)
+def test_a_festival_inside_the_story_is_not_about_today(words, day):
+    assert not only_today(words, day)
+
+
+def test_a_script_about_today_holds_until_midnight():
+    late = AFTERNOON.replace(hour=22, minute=30)
+    limit = expires_at("好日子", now=NOW, told_at=None, local_time=late, only_today=True)
+    assert limit == NOW + 90 * MIN
+
+
+def test_midnight_comes_before_the_half_hour_of_grace():
+    late = AFTERNOON.replace(hour=23, minute=50)
+    limit = expires_at("這個晚上", now=NOW, told_at=None, local_time=late, only_today=True)
+    assert limit == NOW + 10 * MIN

@@ -10,6 +10,7 @@ from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.quota import QuotaGate
 from buddy_host.narration.preparer import PreparedNarration, ScriptsFailedError, VoicesFailedError
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
+from buddy_host.places.district import District
 from buddy_host.places.models import Location
 from buddy_host.tour.journey import JourneyMemory
 from buddy_host.tour.session import TourFix, TourNotActiveError, TourSession
@@ -64,6 +65,15 @@ class FakePreparer:
         self.unvoiced: list[list[str]] = []  # 每次 prepare／revoice 依序：哪幾段合成失敗
         self.voices = True  # False：做好的音檔也都來自快取，這次沒有合成
         self.gate_after_first: asyncio.Event | None = None
+        self.districts: list[District | None] = []  # 每次查行政區依序回傳
+        self.district_gate: asyncio.Event | None = None
+        self.asked_districts: list[Location] = []
+
+    async def district(self, location):
+        self.asked_districts.append(location)
+        if self.district_gate:
+            await self.district_gate.wait()
+        return self.districts.pop(0) if self.districts else None
 
     async def prepare(
         self,
@@ -1914,3 +1924,96 @@ async def test_sitting_on_into_the_evening_prepares_the_area_only_once(tmp_path)
         await session.wait_idle()
 
     assert len(preparer.calls) == 2
+
+
+# --- 只限今天的稿子與所在的行政區（issue #96） ---
+
+
+async def test_a_script_about_today_is_gone_after_midnight_and_rewritten_while_we_are_near(
+    tmp_path,
+):
+    clock = WallClock()
+    about_today = dataclasses.replace(
+        near("B", tmp_path, "今天是冬至"),
+        only_on="2026-10-20",
+    )
+    again = near("B", tmp_path, "這間廟有兩百年了")
+    preparer = FakePreparer(tmp_path, [[about_today], [again]])
+    session = TourSession(preparer, wall_clock=clock, journey=JourneyMemory(None))
+    session.start(fix())  # 15:00
+    await session.wait_idle()
+
+    [event] = session.narrations_after(0)
+    assert event.expires_at == clock.now + 9 * HOUR
+    assert session.describe(event)["fresh_seconds"] == 9 * HOUR  # 手機上已經下載的也一起失效
+
+    await stay(clock, session, 9 * HOUR - 300)
+    assert len(preparer.calls) == 1
+    await stay(clock, session, 600)
+
+    assert preparer.calls[1]["only_ids"] == {"wiki:B"}
+    assert preparer.calls[1]["traveler"].local_time.day == 21
+    [new] = session.narrations_after(event.seq)
+    assert new.expires_at is None
+
+
+TATUNG = District("臺北市大同區", "以前叫大稻埕。")
+WANHUA = District("臺北市萬華區", "以前叫艋舺。")
+
+
+async def settle():
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def test_the_district_is_looked_up_without_holding_up_the_preparation(tmp_path):
+    preparer = FakePreparer(tmp_path, [["A"]])
+    preparer.districts = [TATUNG]
+    preparer.district_gate = asyncio.Event()
+    session = TourSession(preparer)
+
+    session.start(fix())
+    await session.wait_idle()
+    assert [e.name for e in session.narrations_after(0)] == ["A"]
+    assert session.district_near(START) is None
+
+    preparer.district_gate.set()
+    await settle()
+    assert session.district_near(START) == TATUNG
+    assert preparer.asked_districts == [START]  # 出發與第一次準備是同一個位置：只查一次
+
+
+async def test_the_latest_district_is_used_and_only_within_a_kilometre(tmp_path):
+    preparer = FakePreparer(tmp_path, [["A"], ["B"], ["C"]])
+    preparer.districts = [TATUNG, WANHUA, None]
+    session = TourSession(preparer)
+    session.start(fix())
+    await session.wait_idle()
+    await settle()
+    there = north_of(START, 1500)
+
+    assert session.district_near(north_of(START, 900)) == TATUNG
+    assert session.district_near(there) is None
+
+    session.report(fix(there))  # 又開始準備：重查
+    await session.wait_idle()
+    await settle()
+    assert session.district_near(there) == WANHUA
+
+    session.report(fix(north_of(there, 300)))  # 這次查不到：附近剛查到的還能用
+    await session.wait_idle()
+    await settle()
+    assert session.district_near(north_of(there, 300)) == WANHUA
+
+
+async def test_the_district_of_an_earlier_trip_is_forgotten(tmp_path):
+    preparer = FakePreparer(tmp_path)
+    preparer.districts = [TATUNG]
+    session = TourSession(preparer)
+    session.start(fix())
+    await settle()
+    assert session.district_near(START) == TATUNG
+
+    session.end()
+
+    assert session.district_near(START) is None

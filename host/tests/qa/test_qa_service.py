@@ -11,6 +11,7 @@ from buddy_host.llm.models import ForbiddenModelError, LlmResult, Purpose
 from buddy_host.llm.quota import QuotaGate
 from buddy_host.narration.prompt import ScriptContext
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
+from buddy_host.places.district import District
 from buddy_host.places.models import Candidate, Location
 from buddy_host.qa.photos import PhotoRejected, PhotoStore
 from buddy_host.qa.service import PhotosUnavailable, QaService
@@ -838,3 +839,14 @@ async def test_it_tells_when_claude_answered_even_if_the_speech_failed(persona):
 
     assert (await ask_and_wait(service)).reason == "no_audio"
     assert answered == [1]
+
+
+async def test_the_answer_is_told_which_district_he_is_in(persona):
+    service, parts = make(persona)
+    service.district_near = lambda location: (
+        District("臺北市大同區", "以前叫大稻埕。") if location == HERE else None
+    )
+
+    await ask_and_wait(service)
+
+    assert "臺北市大同區" in parts["llm"].requests[0].prompt

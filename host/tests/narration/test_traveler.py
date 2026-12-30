@@ -51,3 +51,11 @@ def test_key_ignores_the_exact_minute_but_not_the_part_of_day_or_companions():
     assert morning.key() == TravelerContext(local_time=datetime(2026, 10, 19, 9, 40)).key()
     assert morning.key() != TravelerContext(local_time=datetime(2026, 10, 19, 15, 0)).key()
     assert TravelerContext(companions=Companions.SOLO).key() != TravelerContext().key()
+
+
+def test_key_changes_with_the_season_but_not_with_the_date():
+    def key(month, day):
+        return TravelerContext(local_time=datetime(2026, month, day, 8, 0)).key()
+
+    assert key(12, 1) == key(12, 30)
+    assert key(11, 30) != key(12, 1)

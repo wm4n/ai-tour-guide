@@ -77,3 +77,30 @@ def test_gaps_between_sentences_stay_perfectly_silent():
     out = make_loud(audio, SR)
 
     assert np.array_equal(out == 0, audio == 0)
+
+
+def test_loudness_taken_away_by_the_limiter_is_given_back():
+    rng = np.random.default_rng(3)
+    audio = speech_like()
+    audio[rng.integers(0, len(audio), 120)] *= 12  # 尖峰很多，限幅會吃掉不少音量
+
+    assert integrated_loudness(make_loud(audio, SR), SR) == pytest.approx(TARGET_LUFS, abs=1.0)
+
+
+def test_a_peak_is_turned_down_smoothly_not_chopped_off():
+    audio = tone(3, -30)
+    audio[SR] = 0.9
+
+    gain = make_loud(audio, SR)[audio != 0] / audio[audio != 0]
+    peak = int(np.argmin(gain))
+
+    assert gain[peak + SR // 1000] < 0.6 * gain[-1]  # 1 毫秒外也一起變小
+    assert np.abs(np.diff(gain)).max() < 0.02 * gain[-1]
+
+
+def test_an_almost_silent_recording_is_not_blown_up_into_noise():
+    audio = tone(3, -57)
+
+    assert np.abs(make_loud(audio, SR)).max() == pytest.approx(
+        np.abs(audio).max() * 10 ** (15 / 20), rel=0.01
+    )

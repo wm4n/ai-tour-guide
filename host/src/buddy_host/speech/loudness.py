@@ -86,5 +86,8 @@ def make_loud(audio: np.ndarray, rate: int) -> np.ndarray:
     if loudness is None:
         return audio
     gain_db = min(TARGET_LUFS - loudness, MAX_GAIN_DB)
+    ceiling = 10 ** (PEAK_DBFS / 20)
     louder = audio.astype(np.float64) * 10 ** (gain_db / 20)
-    return _limit(louder, rate, 10 ** (PEAK_DBFS / 20)).astype(np.float32)
+    out = _limit(louder, rate, ceiling)
+    lost_db = loudness + gain_db - integrated_loudness(out, rate)  # 壓尖峰時吃掉的，補回來一次
+    return _limit(out * 10 ** (lost_db / 20), rate, ceiling).astype(np.float32)

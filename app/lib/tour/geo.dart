@@ -29,6 +29,18 @@ double bearingDeg(double lat1, double lon1, double lat2, double lon2) {
 /// 兩個方位角差幾度（0–180），不分左右、跨過正北也算得對。
 double angleBetweenDeg(double a, double b) => ((a - b + 180) % 360 - 180).abs();
 
+/// 方位 [bearing] 在行進方向 [heading] 的哪一邊：-180～180，右邊是正的。
+double relativeAngleDeg(double bearing, double heading) =>
+    (bearing - heading + 540) % 360 - 180;
+
+/// 相對行進方向的角度，用一個詞說。
+String sideName(double angle) {
+  final off = angle.abs();
+  if (off <= 30) return '前面';
+  if (off >= 150) return '後面';
+  return angle > 0 ? '右邊' : '左邊';
+}
+
 /// 用前後兩個定位點自己算行進方向：模擬器與靜止時，系統給的 course 常常不可信。
 /// 移動不到 [minMoveM] 就沿用上一次的方向，避免 GPS 抖動讓方向亂跳。
 class HeadingTracker {

@@ -645,6 +645,41 @@ void main() {
       expect(h.state.nowPlaying, '景點A');
     });
 
+    test(
+      'knows which side the place is on, and follows as the user moves',
+      () async {
+        final h = await makeHarness();
+        await h.tour.start();
+        h.api.queue([info('A')]);
+        await h.moveTo(nearFix());
+        await h.tick();
+        expect(h.state.nowPlaying, '景點A');
+
+        // 往東走過景點南邊：先在左前方，走過頭就在左後方
+        await h.moveTo(const RawFix(placeLat - 0.0005, placeLon - 0.0006));
+        await h.moveTo(const RawFix(placeLat - 0.0005, placeLon - 0.0004));
+        expect(h.state.placeAngle, inInclusiveRange(-60, -30));
+
+        await h.moveTo(const RawFix(placeLat - 0.0005, placeLon + 0.0004));
+        expect(h.state.placeAngle, inInclusiveRange(-150, -120));
+
+        h.player.finish();
+        await h.settle();
+        expect(h.state.placeAngle, isNull);
+      },
+    );
+
+    test('says no side before the heading is known', () async {
+      final h = await makeHarness();
+      h.location.first = nearFix();
+      await h.tour.start();
+      h.api.queue([info('A')]);
+      await h.tick();
+
+      expect(h.state.nowPlaying, '景點A');
+      expect(h.state.placeAngle, isNull);
+    });
+
     test('waits while the place is far, plays when the user arrives', () async {
       final h = await makeHarness();
       await h.tour.start();

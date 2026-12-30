@@ -2,6 +2,7 @@ import 'dart:async';
 
 // ignore: deprecated_member_use, 之後改用 material_ui（#72）
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../diagnostics/app_log.dart';
@@ -9,10 +10,13 @@ import '../host/host_client.dart';
 import '../host/host_connection.dart';
 import '../qa/qa_controller.dart';
 import '../qa/speech_recognizer.dart';
+import '../tour/geo.dart';
 import '../tour/tour_api.dart';
 import '../tour/tour_controller.dart';
 import '../tour/traveler_state.dart';
 import '../voice/voice_controller.dart';
+import 'cat/cat_face.dart';
+import 'cat/cat_mood.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -78,128 +82,92 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     });
     final status = ref.watch(connectionProvider);
     final tour = ref.watch(tourProvider);
-    final controller = ref.read(tourProvider.notifier);
-    final connected = status == ConnectionStatus.connected;
+    final qa = ref.watch(qaProvider);
+    final sky = skyAt(ref.watch(clockProvider)());
+    final top = MediaQuery.paddingOf(context).top;
+    // 出發前嘴巴不會張開，選項可以往上貼近一點
+    final overlap = tour.active ? 0.0 : 36.0;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('AI Buddy Tour'),
-        actions: [
-          IconButton(
-            key: const Key('open-settings'),
-            icon: const Icon(Icons.settings),
-            tooltip: '設定',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
-            ),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _StatusChip(status: status),
-                if (tour.active &&
-                    !tour.locationAccess.keepsWorkingWhenLocked) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    '定位目前只允許「使用 App 期間」：手機鎖定螢幕時可能收不到位置。'
-                    '請到「設定 → Buddy Tour → 位置」改成「永遠」。',
-                    key: const Key('location-hint'),
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ],
-                if (tour.locationPoor) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    '定位還不夠準，準了就接著介紹。'
-                    '一直這樣的話，請到「設定 → Buddy Tour → 位置」打開「精確位置」。',
-                    key: const Key('location-poor'),
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ],
-                if (tour.stoppedReason != null) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    HomeScreen.stoppedLabel(tour.stoppedReason!),
-                    key: const Key('stopped-reason'),
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 24),
-                if (!tour.active && tour.summary != null) ...[
-                  TourSummaryCard(summary: tour.summary!),
-                  const SizedBox(height: 24),
-                ],
-                if (!tour.active) const TravelerPicker(),
-                const SizedBox(height: 24),
-                FilledButton(
-                  key: const Key('tour-toggle'),
-                  onPressed: tour.active
-                      ? controller.end
-                      : (connected ? controller.start : null),
-                  child: Text(tour.active ? '結束' : '出發'),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: sky == Sky.night
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+      child: Scaffold(
+        backgroundColor: CatColors.white,
+        body: LayoutBuilder(
+          builder: (context, screen) => Column(
+            children: [
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, area) {
+                    final layout = CatLayout.fit(
+                      area.biggest,
+                      top: top,
+                      overlap: overlap,
+                    );
+                    return Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Positioned.fill(
+                          child: CatFace(
+                            mood: catMood(status, tour, qa),
+                            angle: tour.placeAngle,
+                            sky: sky,
+                            layout: layout,
+                          ),
+                        ),
+                        Positioned(
+                          top: top,
+                          left: 0,
+                          right: 0,
+                          child: _BetweenEars(
+                            color: CatColors.onSky(sky),
+                            connected: status == ConnectionStatus.connected,
+                          ),
+                        ),
+                        Positioned.fromRect(
+                          rect: layout.nose,
+                          child: tour.active
+                              ? AskButton(label: layout.noseLabel.size)
+                              : _StartButton(
+                                  label: layout.noseLabel.size,
+                                  enabled: status == ConnectionStatus.connected,
+                                ),
+                        ),
+                      ],
+                    );
+                  },
                 ),
-                if (tour.active) ...[
-                  const SizedBox(height: 12),
-                  OutlinedButton(
-                    key: const Key('tour-pause'),
-                    onPressed: tour.paused || tour.audioInterrupted
-                        ? controller.resume
-                        : controller.pause,
-                    child: Text(
-                      tour.paused || tour.audioInterrupted ? '繼續介紹' : '暫停介紹',
+              ),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: screen.maxHeight / 2),
+                child: SingleChildScrollView(
+                  child: SafeArea(
+                    top: false,
+                    minimum: const EdgeInsets.only(bottom: 16),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (tour.active) const _TourStatus(),
+                          _Notes(status: status),
+                          if (tour.active)
+                            const _TourControls()
+                          else ...[
+                            if (tour.summary != null) ...[
+                              TourSummaryCard(summary: tour.summary!),
+                              const SizedBox(height: 12),
+                            ],
+                            const TravelerPicker(),
+                          ],
+                        ],
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  Text(
-                    tour.headphonesLost
-                        ? '耳機斷線，已暫停'
-                        : tour.paused
-                        ? '主動介紹已暫停'
-                        : tour.audioInterrupted
-                        ? '聲音被來電或其他 App 打斷，等結束後接著講'
-                        : (tour.nowPlaying != null
-                              ? '正在介紹：${tour.nowPlaying}'
-                              : '陪你走，有好內容再開口'),
-                    key: const Key('tour-status'),
-                  ),
-                  if (tour.resumed) ...[
-                    const SizedBox(height: 8),
-                    const Text(
-                      '剛才 App 被關掉了，已經接著同一趟。不走了就按「結束」。',
-                      key: Key('tour-resumed'),
-                    ),
-                  ],
-                  if (tour.voiceChanging) ...[
-                    const SizedBox(height: 8),
-                    const Text('這段播完就換，下一段準備中…', key: Key('voice-changing')),
-                  ],
-                  const SizedBox(height: 24),
-                  const AskButton(),
-                ],
-                if (tour.error != null) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    tour.error!,
-                    key: const Key('tour-error'),
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ],
-              ],
-            ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -207,20 +175,269 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   }
 }
 
-class _StatusChip extends StatelessWidget {
-  const _StatusChip({required this.status});
+/// 兩耳之間：設定，以及主機連上了沒。
+class _BetweenEars extends StatelessWidget {
+  const _BetweenEars({required this.color, required this.connected});
+
+  final Color color;
+  final bool connected;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      IconButton(
+        key: const Key('open-settings'),
+        icon: const Icon(Icons.settings),
+        color: color,
+        tooltip: '設定',
+        onPressed: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
+      ),
+      if (connected)
+        MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.2, // 兩耳之間只有這麼寬
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.check_circle, size: 16, color: color),
+              const SizedBox(width: 4),
+              Text(
+                HomeScreen.statusLabel(ConnectionStatus.connected),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: color,
+                ),
+              ),
+            ],
+          ),
+        ),
+    ],
+  );
+}
+
+/// 鼻子上的字：放大字級也不超出鼻子。
+class _NoseLabel extends StatelessWidget {
+  const _NoseLabel(this.text, {required this.size, this.faded = false});
+
+  final String text;
+  final Size size;
+  final bool faded;
+
+  @override
+  Widget build(BuildContext context) => Align(
+    alignment: const Alignment(0, -0.3), // 鼻子下面是尖的，字放在偏上的寬處
+    child: SizedBox.fromSize(
+      size: size,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: 28,
+            fontWeight: FontWeight.w700,
+            color: CatColors.dark.withValues(alpha: faded ? 0.45 : 1),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _StartButton extends ConsumerWidget {
+  const _StartButton({required this.label, required this.enabled});
+
+  final Size label;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => TextButton(
+    key: const Key('tour-toggle'),
+    style: TextButton.styleFrom(
+      padding: EdgeInsets.zero,
+      foregroundColor: CatColors.dark,
+      shape: const OvalBorder(),
+    ),
+    onPressed: enabled ? ref.read(tourProvider.notifier).start : null,
+    child: _NoseLabel('出發', size: label, faded: !enabled),
+  );
+}
+
+/// 下巴上的大字：正在介紹什麼、聽到什麼問題，或為什麼安靜。
+class _TourStatus extends ConsumerWidget {
+  const _TourStatus();
+
+  static String _text(TourState tour, QaState qa) {
+    switch (qa.phase) {
+      case QaPhase.listening:
+        return '放開就送出';
+      case QaPhase.asking || QaPhase.answering when qa.question != null:
+        return qa.question!;
+      default:
+        break;
+    }
+    if (tour.headphonesLost) return '耳機斷線，已暫停';
+    if (tour.paused) return '主動介紹已暫停';
+    if (tour.audioInterrupted) return '聲音被來電或其他 App 打斷，等結束後接著講';
+    final place = tour.nowPlaying;
+    if (place == null) return '陪你走，有好內容再開口';
+    final angle = tour.placeAngle;
+    return angle == null ? place : '${sideName(angle)}，$place';
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final text = _text(ref.watch(tourProvider), ref.watch(qaProvider));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Text(
+        text,
+        key: const Key('tour-status'),
+        textAlign: TextAlign.center,
+        maxLines: 3,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: text.length <= 9 ? 32 : 22, // 短的一眼看得到，長的不要佔太多行
+          height: 1.3,
+          fontWeight: FontWeight.w700,
+          color: CatColors.dark,
+        ),
+      ),
+    );
+  }
+}
+
+/// 需要使用者知道的提醒與問題；沒有就不佔位置。
+class _Notes extends ConsumerWidget {
+  const _Notes({required this.status});
 
   final ConnectionStatus status;
 
+  static String _modeLabel(RecognitionMode mode) => switch (mode) {
+    RecognitionMode.onDevice => '本機辨識',
+    RecognitionMode.online => '線上辨識（語音會送到 Apple）',
+  };
+
   @override
-  Widget build(BuildContext context) {
-    final connected = status == ConnectionStatus.connected;
-    return Chip(
-      avatar: Icon(
-        connected ? Icons.check_circle : Icons.cloud_off,
-        color: connected ? Colors.green : Colors.grey,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tour = ref.watch(tourProvider);
+    final qa = ref.watch(qaProvider);
+    final asking = qa.phase != QaPhase.idle;
+    final error = Theme.of(context).colorScheme.error;
+    Widget note(String text, {String? id, Color? color}) => Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Text(
+        text,
+        key: id == null ? null : Key(id),
+        textAlign: TextAlign.center,
+        style: TextStyle(fontSize: 15, color: color ?? CatColors.dark),
       ),
-      label: Text(HomeScreen.statusLabel(status)),
+    );
+    return Column(
+      children: [
+        if (status != ConnectionStatus.connected)
+          note(HomeScreen.statusLabel(status)),
+        if (tour.active && !tour.locationAccess.keepsWorkingWhenLocked)
+          note(
+            '定位目前只允許「使用 App 期間」：手機鎖定螢幕時可能收不到位置。'
+            '請到「設定 → Buddy Tour → 位置」改成「永遠」。',
+            id: 'location-hint',
+            color: error,
+          ),
+        if (tour.locationPoor)
+          note(
+            '定位還不夠準，準了就接著介紹。'
+            '一直這樣的話，請到「設定 → Buddy Tour → 位置」打開「精確位置」。',
+            id: 'location-poor',
+            color: error,
+          ),
+        if (tour.stoppedReason != null)
+          note(
+            HomeScreen.stoppedLabel(tour.stoppedReason!),
+            id: 'stopped-reason',
+            color: error,
+          ),
+        if (tour.active) ...[
+          if (tour.resumed)
+            note('剛才 App 被關掉了，已經接著同一趟。不走了就按「結束」。', id: 'tour-resumed'),
+          if (tour.voiceChanging) note('這段播完就換，下一段準備中…', id: 'voice-changing'),
+          if (asking && qa.mode != null) note(_modeLabel(qa.mode!)),
+          if (asking && qa.searchingWeb) note('正在上網查…', id: 'qa-searching'),
+          if (qa.quotaExhausted)
+            note('Claude 額度用完了，這題先不回答', id: 'qa-quota', color: error),
+          if (qa.error != null) note(qa.error!, id: 'qa-error', color: error),
+        ],
+        if (tour.error != null)
+          note(tour.error!, id: 'tour-error', color: error),
+      ],
+    );
+  }
+}
+
+ButtonStyle _pillStyle({bool selected = false}) => OutlinedButton.styleFrom(
+  minimumSize: const Size(0, 52),
+  padding: const EdgeInsets.symmetric(horizontal: 6),
+  side: BorderSide.none,
+  shape: const StadiumBorder(),
+  backgroundColor: selected ? CatColors.dark : CatColors.pill,
+  foregroundColor: selected ? CatColors.white : CatColors.dark,
+  disabledBackgroundColor: CatColors.pill.withValues(alpha: 0.5),
+  textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+);
+
+/// 一排按鈕平分寬度；字太大就縮到放得下。
+Widget _pillLabel(String text, {IconData? icon}) => FittedBox(
+  fit: BoxFit.scaleDown,
+  child: Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (icon != null) ...[Icon(icon, size: 20), const SizedBox(width: 5)],
+      Text(text),
+    ],
+  ),
+);
+
+class _TourControls extends ConsumerWidget {
+  const _TourControls();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tour = ref.watch(tourProvider);
+    final idle = ref.watch(qaProvider.select((qa) => qa.phase == QaPhase.idle));
+    final controller = ref.read(tourProvider.notifier);
+    final quiet = tour.paused || tour.audioInterrupted;
+    return Row(
+      spacing: 8,
+      children: [
+        Expanded(
+          child: OutlinedButton(
+            key: const Key('tour-pause'),
+            style: _pillStyle(),
+            onPressed: quiet ? controller.resume : controller.pause,
+            child: _pillLabel(
+              quiet ? '繼續介紹' : '暫停介紹',
+              icon: quiet ? Icons.play_arrow : Icons.pause,
+            ),
+          ),
+        ),
+        Expanded(
+          child: OutlinedButton(
+            key: const Key('photo-button'),
+            style: _pillStyle(),
+            onPressed: idle ? ref.read(qaProvider.notifier).askWithPhoto : null,
+            child: _pillLabel('拍照問', icon: Icons.photo_camera),
+          ),
+        ),
+        Expanded(
+          child: OutlinedButton(
+            key: const Key('tour-toggle'),
+            style: _pillStyle(),
+            onPressed: controller.end,
+            child: _pillLabel('結束'),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -242,38 +459,57 @@ class TravelerPicker extends ConsumerWidget {
     final notifier = ref.read(travelerProvider.notifier);
     // 回呼裡要讀點選當下的最新狀態：連續快速點選時，build 時的 traveler 已經過期
     TravelerState current() => ref.read(travelerProvider);
+    Widget pill(
+      String label, {
+      Key? key,
+      required bool selected,
+      required TravelerState Function(TravelerState) change,
+    }) => Semantics(
+      selected: selected,
+      child: OutlinedButton(
+        key: key,
+        style: _pillStyle(selected: selected),
+        onPressed: () => notifier.save(change(current())),
+        child: _pillLabel(label),
+      ),
+    );
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
       children: [
-        SegmentedButton<TravelMode>(
+        Row(
           key: const Key('traveler-mode'),
-          segments: [
+          spacing: 8,
+          children: [
             for (final entry in _modes.entries)
-              ButtonSegment(value: entry.key, label: Text(entry.value)),
+              Expanded(
+                child: pill(
+                  entry.value,
+                  selected: traveler.mode == entry.key,
+                  change: (value) => value.copyWith(mode: entry.key),
+                ),
+              ),
           ],
-          selected: {traveler.mode},
-          onSelectionChanged: (value) =>
-              notifier.save(current().copyWith(mode: value.single)),
         ),
-        const SizedBox(height: 12),
-        Wrap(
+        Row(
           key: const Key('traveler-companions'),
           spacing: 8,
           children: [
             for (final entry in _companions.entries)
-              ChoiceChip(
-                label: Text(entry.value),
-                selected: traveler.companions == entry.key,
-                onSelected: (_) =>
-                    notifier.save(current().copyWith(companions: entry.key)),
+              Expanded(
+                child: pill(
+                  entry.value,
+                  selected: traveler.companions == entry.key,
+                  change: (value) => value.copyWith(companions: entry.key),
+                ),
               ),
           ],
         ),
-        SwitchListTile(
+        pill(
+          '有小朋友同行',
           key: const Key('traveler-children'),
-          title: const Text('有小朋友同行'),
-          value: traveler.withChildren,
-          onChanged: (value) =>
-              notifier.save(current().copyWith(withChildren: value)),
+          selected: traveler.withChildren,
+          change: (value) => value.copyWith(withChildren: !value.withChildren),
         ),
       ],
     );
@@ -300,6 +536,9 @@ class TourSummaryCard extends StatelessWidget {
     final minutes = (summary.durationSeconds / 60).round();
     return Card(
       key: const Key('tour-summary'),
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      color: CatColors.pill,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -327,11 +566,14 @@ class TourSummaryCard extends StatelessWidget {
   }
 }
 
-/// 按住說話發問（設計文件第 8 節）：按下開始聽，放開就送出並等答案；答案以語音播出。
+/// 鼻子＝按住說話發問（設計文件第 8 節）：按下開始聽，放開就送出並等答案；答案以語音播出。
 ///
 /// 用 [Listener] 而不是長按手勢：一按下就要開麥克風，不等長按的判定時間。
 class AskButton extends ConsumerWidget {
-  const AskButton({super.key});
+  const AskButton({super.key, required this.label});
+
+  /// 字可以用的範圍。
+  final Size label;
 
   static String _label(QaPhase phase) => switch (phase) {
     QaPhase.idle => '按住說話',
@@ -341,88 +583,26 @@ class AskButton extends ConsumerWidget {
     QaPhase.answering => '回答中…',
   };
 
-  static String _modeLabel(RecognitionMode mode) => switch (mode) {
-    RecognitionMode.onDevice => '本機辨識',
-    RecognitionMode.online => '線上辨識（語音會送到 Apple）',
-  };
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final qa = ref.watch(qaProvider);
+    final phase = ref.watch(qaProvider.select((qa) => qa.phase));
     final controller = ref.read(qaProvider.notifier);
-    final scheme = Theme.of(context).colorScheme;
-    final listening = qa.phase == QaPhase.listening;
-    final idle = qa.phase == QaPhase.idle;
-    return Column(
-      children: [
-        Listener(
-          key: const Key('ask-button'),
-          behavior: HitTestBehavior.opaque,
-          onPointerDown: (_) => controller.press(),
-          onPointerUp: (_) => controller.release(),
-          // 手指被系統奪走（例如被當成捲動）：不要把講到一半的話送出去
-          onPointerCancel: (_) {
-            // 只有「按住中」才丟掉錄音；答案播放中碰一下又被取消，不該停掉答案
-            if (ref.read(qaProvider).phase == QaPhase.listening) {
-              controller.cancel();
-            }
-          },
-          child: Container(
-            width: 160,
-            height: 160,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: listening
-                  ? scheme.error
-                  : (idle ? scheme.primary : scheme.surfaceContainerHighest),
-            ),
-            child: Text(
-              _label(qa.phase),
-              style: TextStyle(
-                fontSize: 18,
-                color: listening
-                    ? scheme.onError
-                    : (idle ? scheme.onPrimary : scheme.onSurfaceVariant),
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        OutlinedButton.icon(
-          key: const Key('photo-button'),
-          onPressed: idle ? controller.askWithPhoto : null,
-          icon: const Icon(Icons.photo_camera),
-          label: const Text('拍照問'),
-        ),
-        if (qa.mode != null && !idle) ...[
-          const SizedBox(height: 8),
-          Text(
-            _modeLabel(qa.mode!),
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-        if (qa.searchingWeb && !idle) ...[
-          const SizedBox(height: 8),
-          const Text('正在上網查…', key: Key('qa-searching')),
-        ],
-        if (qa.quotaExhausted) ...[
-          const SizedBox(height: 8),
-          Text(
-            'Claude 額度用完了，這題先不回答',
-            key: const Key('qa-quota'),
-            style: TextStyle(color: scheme.error),
-          ),
-        ],
-        if (qa.error != null) ...[
-          const SizedBox(height: 8),
-          Text(
-            qa.error!,
-            key: const Key('qa-error'),
-            style: TextStyle(color: scheme.error),
-          ),
-        ],
-      ],
+    return Semantics(
+      button: true,
+      child: Listener(
+        key: const Key('ask-button'),
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (_) => controller.press(),
+        onPointerUp: (_) => controller.release(),
+        // 手指被系統奪走（例如被當成捲動）：不要把講到一半的話送出去
+        onPointerCancel: (_) {
+          // 只有「按住中」才丟掉錄音；答案播放中碰一下又被取消，不該停掉答案
+          if (ref.read(qaProvider).phase == QaPhase.listening) {
+            controller.cancel();
+          }
+        },
+        child: _NoseLabel(_label(phase), size: label),
+      ),
     );
   }
 }

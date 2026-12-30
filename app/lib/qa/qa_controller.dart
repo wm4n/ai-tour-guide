@@ -69,6 +69,7 @@ class QaState {
   const QaState({
     this.phase = QaPhase.idle,
     this.searchingWeb = false,
+    this.question,
     this.error,
     this.quotaExhausted = false,
     this.mode,
@@ -78,6 +79,9 @@ class QaState {
 
   /// 主機說 Claude 正在上網查。
   final bool searchingWeb;
+
+  /// 這一題聽到的問題（拍照提問沒有）；讓使用者看得到有沒有聽錯。
+  final String? question;
 
   /// 這一題沒能完成的原因（畫面提示用）；下一次按住說話就清掉。
   final String? error;
@@ -91,12 +95,14 @@ class QaState {
   QaState copyWith({
     QaPhase? phase,
     bool? searchingWeb,
+    String? question,
     Object? error = _keep,
     bool? quotaExhausted,
     Object? mode = _keep,
   }) => QaState(
     phase: phase ?? this.phase,
     searchingWeb: searchingWeb ?? this.searchingWeb,
+    question: question ?? this.question,
     error: identical(error, _keep) ? this.error : error as String?,
     quotaExhausted: quotaExhausted ?? this.quotaExhausted,
     mode: identical(mode, _keep) ? this.mode : mode as RecognitionMode?,
@@ -281,6 +287,7 @@ class QaController extends Notifier<QaState> {
       _fail(generation, '沒聽清楚，再說一次');
       return;
     }
+    state = state.copyWith(question: heard);
     await _send(
       generation,
       '問題送不出去',

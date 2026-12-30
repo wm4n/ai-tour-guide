@@ -13,7 +13,8 @@ DEFAULT_TERMS_FILE = Path(__file__).resolve().parents[3] / "config" / "taiwan_te
 SIMPLIFIED_LABEL = "簡體字"
 # 「里」「后」這類字繁簡共用，單獨出現不代表是簡體；要有好幾個才算
 _SIMPLIFIED_MIN_CHANGES = 3
-_S2T = OpenCC("s2t")
+_TO_TAIWAN = OpenCC("s2tw")  # 用台灣的標準字：「群」就是「群」，不是「羣」
+_BOTH_FINE = "台"  # 台灣自己就這樣寫，轉換器卻一律改成「臺」
 
 
 @dataclass(frozen=True)
@@ -28,8 +29,10 @@ def load_terms(path: Path = DEFAULT_TERMS_FILE) -> list[tuple[str, str]]:
 
 
 def _looks_simplified(text: str) -> bool:
-    converted = _S2T.convert(text)
-    changed = sum(1 for a, b in zip(text, converted, strict=False) if a != b)
+    converted = _TO_TAIWAN.convert(text)
+    changed = sum(
+        1 for a, b in zip(text, converted, strict=False) if a != b and a not in _BOTH_FINE
+    )
     return changed >= _SIMPLIFIED_MIN_CHANGES
 
 

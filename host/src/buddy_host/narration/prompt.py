@@ -56,7 +56,7 @@ def facts_text(ctx: ScriptContext) -> str:
     if tags:
         lines.append(f"OpenStreetMap 資訊：{tags}")
     lines.append(
-        f"維基百科摘要：{ctx.wiki_extract}" if ctx.wiki_extract else "維基百科摘要：（沒有）"
+        f"維基百科條目：{ctx.wiki_extract}" if ctx.wiki_extract else "維基百科條目：（沒有）"
     )
     return "\n".join(lines)
 

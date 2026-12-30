@@ -1,21 +1,51 @@
-"""中文維基百科：標題搜尋、座標搜尋、條目摘要。"""
+"""中文維基百科：標題搜尋、座標搜尋、條目全文（只當事實來源，不逐句照念）。"""
 
+import re
 from dataclasses import dataclass
-from urllib.parse import quote
 
 from buddy_host.places.cache import JsonCache
 from buddy_host.places.fetch import RetryingHttp
 
 _API = "https://zh.wikipedia.org/w/api.php"
-_SUMMARY = "https://zh.wikipedia.org/api/rest_v1/page/summary/{title}"
 _HEADERS = {"Accept-Language": "zh-TW"}
 
 
+MAX_ARTICLE_CHARS = 6000  # 傳說、軼事常排在條目後半，只取開頭會切掉
+
+# 對講故事沒有用的章節（連同它底下的小節）：出處、名單、參觀資訊
+_SKIPPED_SECTION_RE = re.compile(
+    r"參考|外部連結|註解|註釋|注釋|備註|腳註|參見|相關條目|延伸閱讀|來源|書目"
+    r"|名單|列表|一覽|歷任|歷代|圖集|畫廊|交通|開放時間|參觀資訊|票價"
+)
+_HEADING_RE = re.compile(r"^(=+)\s*(.*?)\s*=+\s*$")
+
+
+class WikipediaError(RuntimeError):
+    """維基的 API 回了錯誤（HTTP 狀態還是 200）。"""
+
+
 @dataclass(frozen=True)
-class WikiSummary:
+class WikiArticle:
     title: str
-    extract: str
-    url: str
+    text: str
+    lat: float | None
+    lon: float | None
+
+
+def _worth_telling(text: str) -> str:
+    kept: list[str] = []
+    skipping: int | None = None  # 正在略過的章節是第幾層
+    for line in text.splitlines():
+        if heading := _HEADING_RE.match(line):
+            level = len(heading[1])
+            if skipping is None or level <= skipping:
+                skipping = level if _SKIPPED_SECTION_RE.search(heading[2]) else None
+        elif skipping is None and line.strip():
+            kept.append(line.strip())
+    result = "\n".join(kept)
+    if len(result) <= MAX_ARTICLE_CHARS:
+        return result
+    return result[: result.rfind("\n", 0, MAX_ARTICLE_CHARS)]
 
 
 @dataclass(frozen=True)
@@ -40,20 +70,34 @@ class WikipediaClient:
         else:
             response.raise_for_status()
             value = response.json()
+            if isinstance(value, dict) and "error" in value:  # 不存進快取，下次再問
+                raise WikipediaError(str(value["error"].get("code", "unknown")))
         self._cache.set(key, value)
         return value
 
-    async def summary(self, title: str) -> WikiSummary | None:
-        data = await self._get_json(
-            f"summary:{title}", _SUMMARY.format(title=quote(title.replace(" ", "_"), safe=""))
-        )
-        if isinstance(data, dict) and (data.get("missing") or data.get("type") == "disambiguation"):
+    async def article(self, title: str) -> WikiArticle | None:
+        """找不到、消歧義頁、沒有內文時是 None。"""
+        params = {
+            "action": "query",
+            "prop": "extracts|coordinates|pageprops",
+            "ppprop": "disambiguation",
+            "explaintext": "1",
+            "exsectionformat": "wiki",
+            "redirects": "1",
+            "variant": "zh-tw",
+            "titles": title,
+            "format": "json",
+            "formatversion": "2",
+        }
+        data = await self._get_json(f"article:{title}", _API, params=params)
+        pages = data.get("query", {}).get("pages", []) if isinstance(data, dict) else []
+        if not pages or "disambiguation" in pages[0].get("pageprops", {}):
             return None
-        return WikiSummary(
-            title=data["title"],
-            extract=data.get("extract", ""),
-            url=data.get("content_urls", {}).get("desktop", {}).get("page", ""),
-        )
+        text = _worth_telling(pages[0].get("extract", ""))
+        if not text:
+            return None
+        where = (pages[0].get("coordinates") or [{}])[0]
+        return WikiArticle(pages[0]["title"], text, where.get("lat"), where.get("lon"))
 
     async def search(self, query: str) -> str | None:
         params = {"action": "opensearch", "search": query, "limit": "1", "format": "json"}

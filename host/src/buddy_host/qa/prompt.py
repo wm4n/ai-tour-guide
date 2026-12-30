@@ -13,7 +13,7 @@ from buddy_host.narration.prompt import WEB_TOOLS, ScriptContext, describe_direc
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.places.models import Location
 
-EXTRACT_CHARS = 200  # 每個附近景點的維基摘要上限；問答要快，不必把整篇條目塞進去
+EXTRACT_CHARS = 200  # 每個附近景點的維基條目上限；問答要快，不必把整篇條目塞進去
 _COMPASS = ("北", "東北", "東", "東南", "南", "西南", "西", "西北")
 
 QA_INSTRUCTIONS = """\
@@ -47,7 +47,7 @@ class AskContext:
     question: str
     location: Location
     traveler: TravelerContext | None
-    nearby: tuple[ScriptContext, ...] = ()  # 附近值得一提的地方（含維基摘要）
+    nearby: tuple[ScriptContext, ...] = ()  # 附近值得一提的地方（含維基條目）
     recent_topics: tuple[str, ...] = ()  # 這趟剛介紹過的地方
     told_before: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # 景點 id → 以前講過
     last_told: tuple[str, str] | None = None  # 剛剛播完的那段（地方名、稿子）

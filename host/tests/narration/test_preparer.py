@@ -14,7 +14,7 @@ from buddy_host.narration.preparer import AreaPreparer, ScriptsFailedError, Voic
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.places.models import Candidate, Location
 from buddy_host.places.ranking import Ranked
-from buddy_host.places.wikipedia import WikiHit, WikiSummary
+from buddy_host.places.wikipedia import WikiArticle, WikiHit
 from buddy_host.speech.pipeline import SpeechResult
 from buddy_host.tour.session import TourFix, TourSession
 
@@ -54,9 +54,9 @@ class FakeWiki:
     async def search(self, query):
         return self.search_map.get(query)
 
-    async def summary(self, title):
+    async def article(self, title):
         text = self.summaries.get(title)
-        return WikiSummary(title, text, f"https://zh.wikipedia.org/wiki/{title}") if text else None
+        return WikiArticle(title, text, HERE.lat, HERE.lon) if text else None
 
 
 class FakeLlm:
@@ -1274,3 +1274,15 @@ async def test_an_afternoon_near_timeless_places_costs_nothing_extra(tmp_path):
     await stop.sit(300)  # 跨過傍晚到晚上
 
     assert len(stop.preparer._llm.requests) == 2
+
+
+async def test_the_place_with_a_story_is_chosen_over_nearer_ones_with_none(tmp_path):
+    wiki = FakeWiki(summaries={"有故事的廟": "很久以前，這裡發生過一件怪事。" * 100})
+    cands = [osm(f"沒資料{i}", 50 + i) for i in range(3)]
+    cands.append(osm("有故事的廟", 300, wiki_title="有故事的廟", amenity="place_of_worship"))
+    preparer, parts = make(tmp_path, cands, wiki, limit=1)
+
+    prepared = await preparer.prepare(HERE)
+
+    assert [p.name for p in prepared] == ["有故事的廟"]
+    assert "發生過一件怪事" in parts["llm"].requests[0].prompt

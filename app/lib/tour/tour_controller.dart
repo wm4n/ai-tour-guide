@@ -854,11 +854,11 @@ class TourController extends Notifier<TourState> {
       state = state.copyWith(locationPoor: _filter.poor);
     }
     if (_filter.poor && state.placeAngle != null) {
-      state = state.copyWith(placeAngle: null); // 人可能已經走過頭，寧可不說左右
+      state = state.copyWith(placeAngle: null);
     }
     if (fix == null) return;
     final playing = _playing;
-    if (playing != null && !_filter.poor) {
+    if (playing != null) {
       state = state.copyWith(placeAngle: _angleTo(playing.item.info));
     }
     _sortByDistance(fix);
@@ -936,7 +936,8 @@ class TourController extends Notifier<TourState> {
   double? _angleTo(NarrationInfo info) {
     final here = _position;
     final heading = here?.heading;
-    if (here == null || heading == null) return null;
+    // 定位不準時人可能已經走過頭，寧可不說左右
+    if (_filter.poor || here == null || heading == null) return null;
     final bearing = bearingDeg(here.lat, here.lon, info.lat, info.lon);
     return (relativeAngleDeg(bearing, heading) / 5).round() * 5.0;
   }

@@ -104,6 +104,21 @@ def test_persona_wants_one_whole_story_and_an_ending_that_is_still_the_story():
     assert "感想" in text and "收尾" in text
 
 
+def test_persona_tells_how_it_turned_out_before_it_stops():
+    # 第二次帶出門：「每次都會覺得話還沒講就停了」，因為規則要它停在最有味道的地方
+    text = PERSONA.read_text(encoding="utf-8")
+
+    assert "結局" in text and "講完了" in text
+    assert "懸念" in text and "反問" in text
+    assert "停在故事" not in text
+
+
+def test_the_example_does_not_end_with_a_question():
+    text = PERSONA.read_text(encoding="utf-8")
+
+    assert text.rstrip().endswith("。")
+
+
 def test_persona_mentions_the_season_only_when_it_matters_and_invents_no_customs():
     text = PERSONA.read_text(encoding="utf-8")
 

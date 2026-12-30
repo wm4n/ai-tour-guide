@@ -8,6 +8,7 @@ from buddy_host.narration.prompt import (
     build_script_request,
     describe_direction,
     load_persona,
+    script_chars,
 )
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.places.district import District
@@ -74,6 +75,24 @@ def test_enough_material_asks_for_one_complete_story():
     assert "一個故事" in request.prompt
     assert "略過" not in request.prompt
     assert "只輸出" in request.prompt
+
+
+def test_the_story_has_to_reach_its_outcome_before_it_stops():
+    prompt = build_script_request("p", ctx()).prompt
+
+    assert "結局" in prompt and "講完了" in prompt
+    assert "懸念" in prompt and "問句" in prompt
+    assert "停在故事" not in prompt
+    assert "不要編" in prompt  # 資料沒寫結局時，不能逼它編一個
+    assert "感想" in prompt and "叮嚀" in prompt
+
+
+def test_the_expected_length_is_the_one_in_the_prompt():
+    for context, brief in ((ctx(), False), (ctx(), True), (ctx(wiki_extract=None), False)):
+        low, high = script_chars(context, brief)
+
+        prompt = build_script_request("p", context, brief=brief).prompt
+        assert f"（{low} 到 {high} 字）" in prompt
 
 
 def test_a_brief_version_can_be_asked_for():

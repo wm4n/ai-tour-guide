@@ -18,8 +18,18 @@ from buddy_host.files import replacing
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
 from buddy_host.narration.freshness import only_today, says_just_now
-from buddy_host.narration.prompt import ScriptContext, build_script_request, load_persona
-from buddy_host.narration.storytelling import Storyteller, is_skip, without_nagging_end
+from buddy_host.narration.prompt import (
+    ScriptContext,
+    build_script_request,
+    load_persona,
+    script_chars,
+)
+from buddy_host.narration.storytelling import (
+    Storyteller,
+    is_skip,
+    without_nagging_end,
+    without_question_end,
+)
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.narration.wording import DEFAULT_TERMS_FILE, Finding, find_issues, load_terms
 from buddy_host.places.district import District, DistrictFinder
@@ -504,8 +514,12 @@ class AreaPreparer:
         issues = [Finding(i["term"], i["suggestion"]) for i in meta.get("wording_issues", [])]
         return meta["script"], issues, meta.get("only_on")
 
-    async def _ask(self, request: LlmRequest) -> str:
-        return without_nagging_end((await self._llm.run(request)).text)
+    async def _ask(self, request: LlmRequest, min_chars: int) -> str:
+        """寫一份稿子，去掉不該念出來的結尾。`min_chars`：這份稿子的字數下限。"""
+        script = without_nagging_end((await self._llm.run(request)).text)
+        if is_skip(script):
+            return script
+        return without_nagging_end(without_question_end(script, min_chars=min_chars))
 
     async def _write_script(
         self,
@@ -539,20 +553,22 @@ class AreaPreparer:
             traveler=traveler,
             district=district,
         )
+        brief = self._voice_is_slow
         request = partial(
             build_script_request,
             persona,
             context,
             opening=self._teller.next_opening(trip),
             recent_lines=self._teller.recent(trip),
-            brief=self._voice_is_slow,
+            brief=brief,
         )
-        script = await self._ask(request())
+        min_chars, _ = script_chars(context, brief)
+        script = await self._ask(request(), min_chars)
         issues = find_issues(script, self._terms)
         for _ in range(self._max_rewrites):
             if not script or not issues:
                 break
-            script = await self._ask(request(revise=(script, issues)))
+            script = await self._ask(request(revise=(script, issues)), min_chars)
             issues = find_issues(script, self._terms)
         if is_skip(script):
             logger.info("沒有故事可講，略過：%s", candidate.name)

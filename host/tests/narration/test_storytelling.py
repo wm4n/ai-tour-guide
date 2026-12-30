@@ -8,6 +8,7 @@ from buddy_host.narration.storytelling import (
     first_and_last,
     is_skip,
     without_nagging_end,
+    without_question_end,
 )
 
 STORY = (
@@ -67,6 +68,52 @@ def test_a_story_that_ends_with_similar_words_stays(ending):
 
 def test_a_script_that_is_only_a_nag_is_left_alone():
     assert without_nagging_end("路過時瞄一眼就好。") == "路過時瞄一眼就好。"
+
+
+@pytest.mark.parametrize("question", ["你猜他後來去了哪裡？", "是不是很有意思?"])
+def test_a_question_at_the_end_is_removed(question):
+    assert without_question_end(f"{STORY}{question}", min_chars=50) == STORY
+    assert without_question_end(f"{STORY}\n\n{question}", min_chars=50) == STORY
+
+
+def test_only_one_question_is_removed():
+    # 保險而已：一路刪下去會把故事刪壞
+    script = f"{STORY}他去了哪裡？你猜得到嗎？"
+
+    assert without_question_end(script, min_chars=50) == f"{STORY}他去了哪裡？"
+
+
+@pytest.mark.parametrize(
+    "ending",
+    ["孫子每次都問他：「阿公，你在看什麼？」", "他問，那棵樹去哪了？沒有人回答。"],
+)
+def test_a_story_that_ends_with_someone_asking_stays(ending):
+    script = f"{STORY}{ending}"
+
+    assert without_question_end(script, min_chars=50) == script
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "後來大家就在那棵樹下蓋了廟，你說巧不巧？",
+        "阿公只回了一句「你說呢？」就轉身進了廟，你猜他去做什麼？",
+        "後來廟蓋好了!香火一直到現在.你說巧不巧?",
+    ],
+)
+def test_the_outcome_is_kept_when_the_question_is_in_the_same_sentence(ending, caplog):
+    script = f"{STORY}{ending}"
+
+    assert without_question_end(script, min_chars=50) == script
+    assert "問句" in caplog.text
+
+
+def test_a_question_stays_when_the_story_would_become_too_short(caplog):
+    script = f"{STORY}你猜他後來去了哪裡？"
+    assert len(STORY) < 0.8 * 150
+
+    assert without_question_end(script, min_chars=150) == script
+    assert "問句" in caplog.text
 
 
 def test_first_and_last_sentences():

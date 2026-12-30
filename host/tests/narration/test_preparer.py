@@ -135,6 +135,49 @@ async def test_cache_hit_keeps_the_place_coordinates(tmp_path):
     assert (second[0].lat, second[0].lon) == (first[0].lat, first[0].lon)
 
 
+async def test_a_question_at_the_end_is_not_read_out(tmp_path):
+    story = "他把香火袋掛在樹上，天黑了，袋子竟然發光。" * 8 + "後來大家就在這裡蓋了廟。"
+    llm = FakeLlm(f"{story}\n\n你猜那棵樹現在在哪？")
+    preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100)], llm=llm, limit=1)
+
+    prepared = await preparer.prepare(HERE)
+
+    assert prepared[0].script == story
+    assert parts["speech"].texts == [story]
+
+
+async def test_a_question_that_is_dropped_does_not_cost_a_rewrite(tmp_path):
+    story = "他把香火袋掛在樹上，天黑了，袋子竟然發光。" * 8
+    llm = FakeLlm(f"{story}這個視頻你看過嗎？")
+    preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100)], llm=llm, limit=1)
+
+    await preparer.prepare(HERE)
+
+    assert len(parts["llm"].requests) == 1
+
+
+async def test_what_is_judged_and_remembered_is_the_script_without_the_question(tmp_path):
+    story = "他把香火袋掛在樹上，天黑了，袋子竟然發光。" * 8
+    llm = FakeLlm(f"{story}今天要不要進去看看？")
+    preparer, parts = make(tmp_path, [osm("A", 100), osm("B", 150)], llm=llm)
+
+    first, _ = await preparer.prepare(HERE, traveler=on("2026-12-21"), trip=1.0)
+
+    assert first.only_on is None  # 「今天」已經刪掉了
+    assert "要不要進去看看" not in parts["llm"].requests[1].prompt
+
+
+async def test_a_nag_before_the_question_is_not_read_out_either(tmp_path):
+    story = "他把香火袋掛在樹上，天黑了，袋子竟然發光。" * 8 + "後來大家就在這裡蓋了廟。"
+    preparer, _ = make(
+        tmp_path, [osm("霞海城隍廟", 100)], llm=FakeLlm(f"{story}你慢慢開。好不好？"), limit=1
+    )
+
+    prepared = await preparer.prepare(HERE)
+
+    assert prepared[0].script == story
+
+
 async def test_prompt_gets_persona_and_wikipedia_facts(tmp_path):
     wiki = FakeWiki(summaries={"霞海城隍廟": "霞海城隍廟是大稻埕的廟宇。" * 30})
     preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100, wiki_title="霞海城隍廟")], wiki)
@@ -1357,6 +1400,22 @@ async def test_after_a_slow_synthesis_the_next_script_is_brief(tmp_path):
         done.add(made.candidate_id)
 
     assert ["480" in r.prompt for r in parts["llm"].requests] == [True, False, True]
+
+
+async def test_a_brief_script_is_measured_against_the_brief_length(tmp_path):
+    story = "他把香火袋掛在樹上，天黑了，袋子竟然發光。" * 8  # 短版夠長，長版就太短
+    facts = {name: "很久以前，這裡發生過一件怪事。" * 30 for name in "AB"}
+    cands = [osm(name, 100 + i, wiki_title=name) for i, name in enumerate("AB")]
+    preparer, _ = make(
+        tmp_path, cands, FakeWiki(summaries=facts), llm=FakeLlm(f"{story}後來呢？"), limit=1
+    )
+
+    [long] = await preparer.prepare(HERE)
+    preparer._voice_is_slow = True
+    [brief] = await preparer.prepare(HERE, exclude_ids={long.candidate_id})
+
+    assert long.script == f"{story}後來呢？"
+    assert brief.script == story
 
 
 class DownWiki(FakeWiki):

@@ -1,11 +1,14 @@
 """讓一趟的介紹不制式。
 
 每次請 Claude 寫稿都是新對話，它不知道前幾段怎麼開頭、怎麼收尾，結果每段都長得一樣。所以由主機輪流
-指定開頭、附上最近幾段的首尾句；最後一句若是叮嚀（使用者聽膩的那種）就直接刪掉。
+指定開頭、附上最近幾段的首尾句；最後一句若是叮嚀（使用者聽膩的那種）或問句（聽起來像沒講完）就直接刪掉。
 """
 
+import logging
 import re
 from collections import deque
+
+logger = logging.getLogger(__name__)
 
 # 輪流用；問句只佔其中一種，不會每段都從問問題開始
 OPENINGS = (
@@ -42,6 +45,24 @@ def without_nagging_end(script: str) -> str:
         if last.endswith(("」", "』")) or not _NAG_RE.search(last):  # 引號裡是故事的人說的
             return kept
         kept = shorter
+
+
+def without_question_end(script: str, *, min_chars: int) -> str:
+    """最後一句是問句，聽起來像話沒講完：刪掉那一句。只是保險，講出結局要靠寫稿的提示，所以沒把握
+    就保留：最多刪一句；問句和別的內容連在同一句（可能就是結局）、或刪完不到長度下限 `min_chars` 的
+    八成，都不刪。引號結尾的是故事裡的人在問，不算。"""
+    kept = script.strip()
+    last = first_and_last(kept)[1]
+    if not last.endswith(("？", "?")):
+        return kept
+    if re.search(r"[，,」』!.]", last):
+        logger.warning("稿子最後一句是問句，但和別的內容連在一起，保留")
+        return kept
+    shorter = kept[: kept.rfind(last)].rstrip()
+    if len(shorter) < 0.8 * min_chars:
+        logger.warning("稿子最後一句是問句，刪掉會太短，保留（剩 %d 字）", len(shorter))
+        return kept
+    return shorter
 
 
 def is_skip(script: str) -> bool:

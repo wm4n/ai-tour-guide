@@ -265,7 +265,8 @@ class OmniVoiceSynthesizer:
             response = self._post(text, seed)
             if response.status_code < 400:
                 break
-            detail = response.text.replace(text, "（原文）")  # 有些錯誤會把送去的文字原樣附回來
+            # 有些錯誤會把送去的文字（轉成簡體的）原樣附回來
+            detail = response.text.replace(_T2S.convert(text), "（原文）")
             message = f"VoiceStudio 回應 {response.status_code}：{detail[:200]}"
             if response.status_code == 403:
                 raise LicenceNotAcceptedError(

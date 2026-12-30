@@ -222,9 +222,10 @@ def test_rejected_requests_do_not_restart_the_backend(backend, voice):
     backend.configure(*[422] * 20)
 
     with pytest.raises(VoiceStudioError, match="422") as caught:
-        synthesizer(backend, voice).synthesize("你好。", 7)
+        synthesizer(backend, voice).synthesize("這間廟。", 7)
     assert "fake failure" in str(caught.value)
-    assert "你好" not in str(caught.value)  # 錯誤會進日誌，要唸的原文不可以跟著進去
+    # 錯誤會進日誌，要唸的原文不可以跟著進去；送去的是轉成簡體的
+    assert "這間廟" not in str(caught.value) and "这间庙" not in str(caught.value)
     assert len(backend.starts) == 1
 
 

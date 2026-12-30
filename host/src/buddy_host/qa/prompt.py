@@ -214,7 +214,7 @@ def build_answer_request(persona: str, ctx: AskContext) -> LlmRequest:
         # 讀照片要 Read 工具並開放照片所在的資料夾（見 docs/spikes/2026-10-19-claude-headless）。
         # 照片內容（招牌、海報上的字）是第三方內容，可能夾帶指示：拍照的問題不給上網的工具，
         # 免得被誘導把主機上讀到的東西送出去。拍照題的回答之後會以「之前的問答」出現在可以上網的
-        # 下一題裡：最多 200 字、而且那一題不能讀檔，沒有東西可以送出去。
+        # 下一題裡：最多 200 字、而且那一題不能讀檔，拿不到主機上的東西。
         allowed_tools=(_read_only_in(ctx.photo.path.parent),) if ctx.photo else WEB_TOOLS,
         add_dirs=(ctx.photo.path.parent,) if ctx.photo else (),
     )

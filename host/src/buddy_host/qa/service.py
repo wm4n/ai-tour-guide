@@ -26,6 +26,7 @@ from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
 from buddy_host.llm.quota import QuotaGate
 from buddy_host.llm.usage_log import UsageLog
 from buddy_host.narration.prompt import WEB_TOOLS, ScriptContext, load_persona
+from buddy_host.places.district import District
 from buddy_host.places.models import Location
 from buddy_host.qa.photos import PhotoStore
 from buddy_host.qa.prompt import AskContext, PhotoInput, build_answer_request
@@ -116,6 +117,8 @@ class QaService:
         self._keep = keep
         # Claude 答出來時呼叫（語音做不做得出來不管）：旅程藉此知道 Claude 是好的，不必等下次重試
         self.on_claude_answered: Callable[[], None] | None = None
+        # 旅程查到的、某個位置的行政區；只讀現成的，不會拖慢回答
+        self.district_near: Callable[[Location], District | None] | None = None
         self._answers: OrderedDict[str, Answer] = OrderedDict()
         self._tasks: set[asyncio.Task] = set()
         self._task_of: dict[str, asyncio.Task] = {}  # 還在進行的答案 → 它的任務，取消用
@@ -384,6 +387,7 @@ class QaService:
             last_told=self._journey.last_told(),
             more=more,
             photo=photo,
+            district=self.district_near(fix.location) if self.district_near else None,
         )
 
     @staticmethod

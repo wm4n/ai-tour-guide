@@ -4,8 +4,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from buddy_host.llm.models import LlmRequest, Purpose
+from buddy_host.narration.almanac import describe_today
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.narration.wording import Finding
+from buddy_host.places.district import District
 from buddy_host.places.models import Candidate
 
 WEB_TOOLS = ("WebSearch", "WebFetch")
@@ -25,6 +27,7 @@ class ScriptContext:
     told_before: tuple[str, ...] = ()  # 以前跟使用者講過這個地方的重點
     recent_topics: tuple[str, ...] = ()  # 這趟剛講過的主題，用來對比串連
     traveler: TravelerContext | None = None  # 裝置回報的即時狀態
+    district: District | None = None  # 所在的行政區；查不到是 None
 
 
 def load_persona(path: Path) -> str:
@@ -61,6 +64,24 @@ def facts_text(ctx: ScriptContext) -> str:
     return "\n".join(lines)
 
 
+def today_and_here(traveler: TravelerContext | None, district: District | None) -> list[str]:
+    """懂當地的朋友本來就知道的事（寫稿與問答共用）：今天是什麼日子、這一帶是哪裡。不知道的不寫。"""
+    parts = []
+    if traveler and traveler.local_time:
+        parts.append(
+            f"{describe_today(traveler.local_time)}\n"
+            "季節、節氣、節慶與習俗，和要講的事真的有關時才提；資料裡沒有的習俗不要編。"
+        )
+    if district:
+        here = f"這一帶是{district.name}。"
+        if district.background:
+            here += (
+                f"下面是這個行政區的維基百科條目，只當背景，不是要講的主題：\n{district.background}"
+            )
+        parts.append(here)
+    return parts
+
+
 def build_script_request(
     persona: str,
     ctx: ScriptContext,
@@ -81,6 +102,7 @@ def build_script_request(
         "最後一句還是故事的一部分。\n"
         "播出來的時候他已經移動了，所以不要說前後左右，也不要說離多遠。",
         facts_text(ctx),
+        *today_and_here(ctx.traveler, ctx.district),
     ]
     if opening:
         parts.append(f"這一段的開頭：{opening}")
@@ -106,7 +128,7 @@ def build_script_request(
         )
     if thin:
         parts.append(
-            "上面的資料不多，先上網查這裡有什麼故事，查不到的事不要編。"
+            f"「{ctx.candidate.name}」的資料不多，先上網查這裡有什麼故事，查不到的事不要編。"
             "查過還是沒有值得講的故事，就只輸出「略過」兩個字，我們安靜走過去就好。"
         )
     if revise:

@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
+from buddy_host.narration.almanac import season
+
 
 class TravelMode(StrEnum):
     WALKING = "walking"
@@ -46,7 +48,15 @@ def time_of_day(moment: datetime) -> str:
 
 def seconds_left_in_time_of_day(moment: datetime) -> float:
     until = next(until for until, _ in _TIMES_OF_DAY if moment.hour < until)
-    return (until - moment.hour) * 3600.0 - moment.minute * 60 - moment.second
+    return _seconds_until(until, moment)
+
+
+def seconds_left_in_day(moment: datetime) -> float:
+    return _seconds_until(24, moment)
+
+
+def _seconds_until(hour: int, moment: datetime) -> float:
+    return (hour - moment.hour) * 3600.0 - moment.minute * 60 - moment.second
 
 
 @dataclass(frozen=True)
@@ -69,6 +79,9 @@ class TravelerContext:
         return lines
 
     def key(self) -> str:
-        """快取用：只看會改變稿子內容的部分，幾點幾分的差別不算。"""
-        part = time_of_day(self.local_time) if self.local_time else ""
+        """快取用：只看會改變稿子內容的部分，幾點幾分的差別不算。日期也不算，不然每天都要全部
+        重寫；提到今天或節慶的稿子另外記是哪一天的（見 `freshness.only_today`）。"""
+        part = (
+            f"{time_of_day(self.local_time)}|{season(self.local_time)}" if self.local_time else ""
+        )
         return f"{self.mode}|{self.companions}|{self.with_children}|{part}"

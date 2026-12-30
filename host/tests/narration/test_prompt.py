@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 
 from buddy_host.llm.models import Purpose
@@ -8,6 +9,8 @@ from buddy_host.narration.prompt import (
     describe_direction,
     load_persona,
 )
+from buddy_host.narration.traveler import TravelerContext
+from buddy_host.places.district import District
 from buddy_host.places.models import Candidate
 
 LONG = "迪化街是台北市大稻埕的一條老街，清末起就是南北貨與中藥材的集散地。" * 12
@@ -171,3 +174,39 @@ def test_traveler_state_is_described_in_the_prompt():
 
 def test_prompt_without_traveler_state_has_no_state_section():
     assert "他現在的狀態" not in build_script_request("p", ctx()).prompt
+
+
+WANHUA = District("臺北市萬華區", "萬華舊名艋舺，是臺北最早發展的地方。" * 20)
+
+
+def test_the_prompt_says_what_day_it_is_and_to_mention_it_only_when_it_matters():
+    traveler = TravelerContext(local_time=datetime(2026, 12, 20, 18, 30))
+
+    prompt = build_script_request("p", ctx(traveler=traveler)).prompt
+
+    assert "2026 年 12 月 20 日" in prompt and "星期日" in prompt and "冬天" in prompt
+    assert "冬至（12 月 22 日，再過 2 天）" in prompt
+    assert "真的有關" in prompt and "習俗不要編" in prompt
+
+
+def test_the_prompt_says_which_district_this_is():
+    prompt = build_script_request("p", ctx(district=WANHUA)).prompt
+
+    assert "臺北市萬華區" in prompt
+    assert "萬華舊名艋舺" in prompt
+    assert "只當背景" in prompt
+
+
+def test_an_unknown_date_or_district_is_left_out():
+    prompt = build_script_request("p", ctx(traveler=TravelerContext())).prompt
+
+    assert "今天是" not in prompt
+    assert "這一帶" not in prompt
+    assert "背景" not in build_script_request("p", ctx(district=District("臺北市萬華區"))).prompt
+
+
+def test_the_district_does_not_count_as_material_about_the_place():
+    request = build_script_request("p", ctx(wiki_extract="一間小廟。", district=WANHUA))
+
+    assert request.allowed_tools == WEB_TOOLS
+    assert "230" in request.prompt

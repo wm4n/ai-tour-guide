@@ -139,6 +139,7 @@ def create_app(
     answerer = answerer_factory(quota, journey) if answerer_factory is not None else None
     if session is not None and answerer is not None:
         answerer.on_claude_answered = session.claude_answered
+        answerer.district_near = session.district_near
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):

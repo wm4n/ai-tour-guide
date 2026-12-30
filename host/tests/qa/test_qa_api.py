@@ -13,6 +13,7 @@ from buddy_host.config import HostConfig
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import LlmResult
 from buddy_host.narration.preparer import DEFAULT_VOICE_KEY, PreparedNarration, ScriptsFailedError
+from buddy_host.places.district import District
 from buddy_host.qa.photos import PhotoStore
 from buddy_host.qa.service import QaService
 
@@ -56,6 +57,9 @@ class FakePreparer:
         self.wav = wav
         self.results = list(results)
         self.voice_key = DEFAULT_VOICE_KEY  # 介紹是預設聲音（PreparedNarration 的預設）
+
+    async def district(self, location):
+        return District("臺北市大同區", "以前叫大稻埕。")
 
     async def prepare(self, location, **_):
         result = self.results.pop(0) if self.results else None
@@ -177,6 +181,18 @@ def test_ask_returns_an_id_and_the_answer_can_be_polled(client, llm):
     }
     assert body["first_segment_seconds"] >= 0
     assert "那間廟拜的是誰？" in llm.requests[0].prompt
+
+
+def test_during_a_tour_the_answer_knows_the_district(client, llm):
+    client.post("/v1/tour/start", json=BODY)
+    for _ in range(100):  # 行政區在準備開始時查，準備完一定查好了
+        if not client.get("/v1/tour/narrations").json()["preparing"]:
+            break
+        time.sleep(0.02)
+
+    wait_for_answer(client, client.post("/v1/qa/ask", json=BODY).json()["id"])
+
+    assert "臺北市大同區" in llm.requests[-1].prompt
 
 
 def test_an_unknown_answer_id_is_404(client):

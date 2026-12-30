@@ -107,3 +107,7 @@ async def test_audio_made_with_the_current_voice_is_preferred(tmp_path):
     [found] = await ReplayPreparer(tmp_path, voice_key="M1@1.2+omnivoice").prepare(HERE)
 
     assert found.wav_path.parent.name == "M1@1.2+omnivoice"
+
+
+async def test_replaying_never_looks_up_the_district(tmp_path):
+    assert await ReplayPreparer(tmp_path).district(HERE) is None

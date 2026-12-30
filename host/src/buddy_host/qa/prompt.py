@@ -9,8 +9,15 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from buddy_host.llm.models import LlmRequest, Purpose
-from buddy_host.narration.prompt import WEB_TOOLS, ScriptContext, describe_direction, facts_text
+from buddy_host.narration.prompt import (
+    WEB_TOOLS,
+    ScriptContext,
+    describe_direction,
+    facts_text,
+    today_and_here,
+)
 from buddy_host.narration.traveler import TravelerContext
+from buddy_host.places.district import District
 from buddy_host.places.models import Location
 
 EXTRACT_CHARS = 200  # 每個附近景點的維基條目上限；問答要快，不必把整篇條目塞進去
@@ -54,6 +61,7 @@ class AskContext:
     last_told: tuple[str, str] | None = None  # 剛剛播完的那段（地方名、稿子）
     more: bool = False  # 「再多說一點」
     photo: PhotoInput | None = None  # 拍照提問
+    district: District | None = None  # 他所在的行政區；查不到是 None
 
 
 def _read_only_in(directory: Path) -> str:
@@ -141,6 +149,7 @@ def build_answer_request(persona: str, ctx: AskContext) -> LlmRequest:
             + "\n".join(f"- {line}" for line in state)
             + "\n請依這個狀態調整說法與內容。"
         )
+    parts += today_and_here(ctx.traveler, ctx.district)
     parts += _nearby_section(ctx) + _journey_section(ctx) + _more_section(ctx)
     return LlmRequest(
         prompt="\n\n".join(parts),

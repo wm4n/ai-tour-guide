@@ -104,6 +104,13 @@ def test_persona_wants_one_whole_story_and_an_ending_that_is_still_the_story():
     assert "感想" in text and "收尾" in text
 
 
+def test_persona_mentions_the_season_only_when_it_matters_and_invents_no_customs():
+    text = PERSONA.read_text(encoding="utf-8")
+
+    assert "真的有關" in text and "節慶" in text
+    assert "編造習俗" in text
+
+
 def test_the_example_is_as_long_as_a_real_story():
     text = PERSONA.read_text(encoding="utf-8")
     example = text[text.index("## 範本") :]

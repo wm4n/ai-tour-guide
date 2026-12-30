@@ -11,7 +11,7 @@ flutter pub get && flutter analyze && flutter test
 上面是正在介紹的地方與它在哪一邊，中間是人物與街景，下面深色區是大按鈕（出發前「出發」、旅程中「按住說話」）與小按鈕。
 全部用程式畫（`lib/ui/companion/`），沒有圖檔。
 
-- **人物跟著聲音換**：主機 `voice.toml` 的 `character`（`shades` 或 `curls`）決定；沒設定、不認得、舊主機都用 `shades`。
+- **人物跟著聲音換**：主機 `voice.toml` 的 `character`（`shades`、`curls`、`chic`、`sweet`）決定；沒設定、不認得、舊主機都用 `shades`。
   最後的人物記在手機裡，連不上主機時照樣顯示。加人物要改 `character.dart`；頭的每條線都有正面與轉向一側兩個版本（`Morph`），
   兩個版本的結構必須一樣，中間的角度用數字內插。
 - **方向**：景點在左邊時整個構圖左右對調；在正前方、正後方時維持原本那一側，不會跳來跳去。

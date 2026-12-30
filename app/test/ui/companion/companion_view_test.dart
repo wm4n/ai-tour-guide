@@ -306,6 +306,8 @@ void main() {
     'a voice without a character, or an unknown one, still shows a person',
     () {
       expect(CompanionCharacter.named('curls'), CompanionCharacter.curls);
+      expect(CompanionCharacter.named('chic'), CompanionCharacter.chic);
+      expect(CompanionCharacter.named('sweet'), CompanionCharacter.sweet);
       for (final name in [null, '', 'someone-new']) {
         expect(CompanionCharacter.named(name), CompanionCharacter.shades);
       }

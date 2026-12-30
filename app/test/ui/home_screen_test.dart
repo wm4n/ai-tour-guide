@@ -740,6 +740,7 @@ void main() {
       (Size(320, 568), 1.0),
       (Size(393, 852), 2.0),
     ]) {
+      tester.view.padding = const FakeViewPadding(top: 20);
       tester.view.physicalSize = size;
       tester.platformDispatcher.textScaleFactorTestValue = scale;
       await tester.pumpWidget(const SizedBox());

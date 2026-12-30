@@ -218,12 +218,12 @@ void main() {
   testWidgets('keeps nodding for as long as you talk', (tester) async {
     await pumpView(tester, CompanionMood.listening);
     await tester.pump(const Duration(seconds: 6));
-    expect(
-      await framesInASecond(tester) +
-          await framesInASecond(tester) +
-          await framesInASecond(tester),
-      greaterThan(3),
-    );
+    var deepest = 0.0;
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      if (pose(tester).nod > deepest) deepest = pose(tester).nod;
+    }
+    expect(deepest, greaterThan(1.5));
   });
 
   testWidgets('keeps still when the user asked for less motion', (

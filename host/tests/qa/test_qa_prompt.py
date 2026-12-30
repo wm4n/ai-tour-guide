@@ -157,6 +157,22 @@ def test_earlier_questions_of_the_trip_come_along_clipped():
     assert "很長的回答" * 10 in prompt and "很長的回答" * 50 not in prompt
 
 
+def test_an_earlier_photo_question_says_it_was_about_a_photo():
+    earlier = (EarlierQuestion("這是什麼？", "一座石獅。", minutes_ago=2, photo=True),)
+
+    assert "拍照問" in build(question="它幾歲了？", earlier=earlier).prompt
+
+
+def test_the_story_he_just_heard_is_not_repeated_as_something_told_before():
+    told = {"wiki:霞海城隍廟": ("上次的稿子", "剛播完的稿子")}
+
+    prompt = build(
+        nearby=(place(),), told_before=told, last_told=("霞海城隍廟", "剛播完的稿子")
+    ).prompt
+
+    assert prompt.count("剛播完的稿子") == 1 and "上次的稿子" in prompt
+
+
 def test_the_nearest_place_gets_a_longer_summary_than_the_others():
     long_extract = "字" * 3000
     nearby = (

@@ -28,7 +28,7 @@ from buddy_host.llm.usage_log import UsageLog
 from buddy_host.narration.prompt import WEB_TOOLS, ScriptContext, load_persona
 from buddy_host.places.district import District
 from buddy_host.places.models import Location
-from buddy_host.qa.history import QaHistory
+from buddy_host.qa.history import DEFAULT_RETENTION_S, QaHistory
 from buddy_host.qa.photos import PhotoStore
 from buddy_host.qa.prompt import (
     AskContext,
@@ -153,13 +153,27 @@ class QaService:
         return self._photos.purge() if self._photos is not None else 0
 
     def purge_expired(self) -> int:
-        """刪掉超過保留期限的照片與問答紀錄；回傳刪了幾筆。"""
-        removed = self.purge_photos()
+        """刪掉超過保留期限的照片、問答紀錄與回答的音檔；回傳刪了幾筆。"""
+        removed = self.purge_photos() + self._purge_audio()
         if self._history is not None:
             try:
                 removed += self._history.purge()
             except OSError:  # 清理只是附帶的；下次再試
                 logger.exception("清除過期的問答紀錄失敗")
+        return removed
+
+    def _purge_audio(self) -> int:
+        cutoff = self._wall_clock() - DEFAULT_RETENTION_S
+        removed = 0
+        try:
+            for folder in list(self._out_dir.iterdir()):
+                if folder.stat().st_mtime < cutoff:
+                    shutil.rmtree(folder, ignore_errors=True)
+                    removed += 1
+        except FileNotFoundError:  # 還沒有任何回答，或剛好被淘汰掉
+            pass
+        except OSError:
+            logger.exception("清除舊的回答音檔失敗")
         return removed
 
     def ask(
@@ -227,6 +241,7 @@ class QaService:
                 reason=answer.reason,
                 first_segment_seconds=answer.first_segment_seconds,
                 searching_web=answer.searching_web,
+                photo=asked.photo is not None,
             )
         except OSError:
             logger.exception("問答紀錄寫入失敗")

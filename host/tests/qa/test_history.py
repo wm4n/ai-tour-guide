@@ -26,7 +26,8 @@ def history(tmp_path, clock):
 
 
 def add(history, question="這是哪裡？", answer="迪化街。", trip=1.0, **kw):
-    base = dict(id="a1", status="done", reason=None, first_segment_seconds=3.2, searching_web=False)
+    base = dict(id="a1", status="done", reason=None, first_segment_seconds=3.2)
+    base.update(searching_web=False, photo=False)
     history.add(trip=trip, question=question, answer=answer, **{**base, **kw})
 
 
@@ -44,6 +45,7 @@ def test_a_question_is_kept_with_what_is_needed_to_look_into_it(history):
         "reason": None,
         "first_segment_seconds": 3.2,
         "searching_web": True,
+        "photo": False,
     }
 
 
@@ -102,3 +104,33 @@ def test_a_missing_file_and_broken_lines_are_not_a_problem(history):
     assert [e.question for e in history.recent(1.0)] == ["好的"]
     add(history, "之後的")
     assert [e.question for e in history.recent(1.0)] == ["好的", "之後的"]
+    assert history.purge() == 0  # 壞行順便清掉，但不算過期的題目
+    assert len(history.path.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_a_line_cut_off_halfway_does_not_swallow_the_next_question(history):
+    add(history, "好的")
+    with history.path.open("a", encoding="utf-8") as f:
+        f.write('{"at": 1, "question": "寫到一半')  # 沒有換行
+
+    add(history, "之後的")
+
+    assert [e.question for e in history.recent(1.0)] == ["好的", "之後的"]
+
+
+def test_unusual_line_separators_in_an_answer_do_not_break_the_record(history):
+    add(history, "怪字元", "前面\u2028後面")
+
+    assert history.recent(1.0)[0].answer == "前面\u2028後面"
+
+
+def test_an_answer_he_never_heard_is_not_treated_as_told(history):
+    add(history, "沒聲音的", "寫好了但沒合成出來", status="failed", reason="no_audio")
+
+    assert history.recent(1.0) == ()
+
+
+def test_a_photo_question_is_marked_as_one(history):
+    add(history, "這是什麼？", "一座石獅。", photo=True)
+
+    assert history.recent(1.0)[0].photo

@@ -156,7 +156,8 @@ class ClaudeCliClient:
         if error is None and stream.result is None:
             error = f"claude 結束碼 {returncode}，沒有結果。stderr：{stderr[-500:]}"
         elif error is None and result.get("is_error"):
-            error = text
+            # 沒有錯誤訊息時只說是哪一種：text 這時是寫到一半的內容，不能當成錯誤記進日誌
+            error = result.get("result") or f"claude 回報錯誤：{result.get('subtype')}"
         error = self._scrub(error, token) if error else None
 
         model_usage = result.get("modelUsage", {})

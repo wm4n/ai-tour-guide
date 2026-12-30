@@ -1,5 +1,7 @@
 import asyncio
+import os
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -930,3 +932,15 @@ async def test_the_answer_is_told_which_district_he_is_in(persona):
     await ask_and_wait(service)
 
     assert "臺北市大同區" in parts["llm"].requests[0].prompt
+
+
+async def test_audio_of_old_answers_is_removed_after_the_same_thirty_days(persona):
+    service, _ = make(persona)
+    old = await ask_and_wait(service)
+    new = await ask_and_wait(service)
+    folder = persona.parent / "qa"
+    long_ago = time.time() - 31 * 24 * 3600
+    os.utime(folder / old.id, (long_ago, long_ago))
+
+    assert service.purge_expired() == 1
+    assert [p.name for p in folder.iterdir()] == [new.id]

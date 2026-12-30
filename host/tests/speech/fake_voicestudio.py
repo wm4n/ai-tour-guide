@@ -87,7 +87,9 @@ class Handler(BaseHTTPRequestHandler):
         if action == "slow":
             time.sleep(1)
         if isinstance(action, int):
-            self.reply(action, b'{"detail":"fake failure"}')
+            # 和 FastAPI 的 422 一樣，把收到的內容附回來
+            detail = {"detail": "fake failure", "input": fields.get("text", "")}
+            self.reply(action, json.dumps(detail, ensure_ascii=False).encode())
             return
         self.reply(200, wav(read("start.json", {}).get("rate", 24000)), X_Audio_Id="clip1")
 

@@ -70,6 +70,7 @@ class EarlierQuestion:
     question: str
     answer: str
     minutes_ago: int
+    photo: bool = False  # 拍照問的
 
 
 @dataclass(frozen=True)
@@ -145,7 +146,9 @@ def _journey_section(ctx: AskContext) -> list[str]:
     if ctx.recent_topics:
         parts.append("這趟剛介紹過：" + "、".join(ctx.recent_topics) + "。可以拿來對比或串連。")
     for place in ctx.nearby:
-        told = ctx.told_before.get(place.candidate.id)
+        just_told = ctx.last_told[1] if ctx.last_told and not ctx.interrupted else None
+        # 剛播完的那份在「他剛聽完」那一段就有了，不再列一次
+        told = [t for t in ctx.told_before.get(place.candidate.id, ()) if t != just_told]
         if told:
             parts.append(
                 f"「{place.candidate.name}」我們以前講過：\n" + "\n".join(f"- {t}" for t in told)
@@ -185,9 +188,9 @@ def _earlier_section(ctx: AskContext) -> list[str]:
     lines = []
     for item in ctx.earlier:
         when = f"{item.minutes_ago} 分鐘前" if item.minutes_ago else "剛剛"
-        lines.append(
-            f"- {when}他問：「{item.question}」\n  你答：{_clip(item.answer, EARLIER_ANSWER_CHARS)}"
-        )
+        asked = "他拍照問" if item.photo else "他問"
+        answer = _clip(item.answer, EARLIER_ANSWER_CHARS)
+        lines.append(f"- {when}{asked}：「{item.question}」\n  你答：{answer}")
     return ["這趟之前的問答（舊的在前）：\n" + "\n".join(lines)]
 
 
@@ -210,7 +213,8 @@ def build_answer_request(persona: str, ctx: AskContext) -> LlmRequest:
         system_prompt=f"{persona}\n\n{QA_INSTRUCTIONS}",
         # 讀照片要 Read 工具並開放照片所在的資料夾（見 docs/spikes/2026-10-19-claude-headless）。
         # 照片內容（招牌、海報上的字）是第三方內容，可能夾帶指示：拍照的問題不給上網的工具，
-        # 免得被誘導把主機上讀到的東西送出去。
+        # 免得被誘導把主機上讀到的東西送出去。拍照題的回答之後會以「之前的問答」出現在可以上網的
+        # 下一題裡：最多 200 字、而且那一題不能讀檔，沒有東西可以送出去。
         allowed_tools=(_read_only_in(ctx.photo.path.parent),) if ctx.photo else WEB_TOOLS,
         add_dirs=(ctx.photo.path.parent,) if ctx.photo else (),
     )

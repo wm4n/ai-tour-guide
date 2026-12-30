@@ -293,3 +293,15 @@ async def test_an_mcp_only_request_gets_no_built_in_tools(home, record):
 
     argv = seen(record)["argv"]
     assert argv[argv.index("--tools") + 1] == ""
+
+
+async def test_what_was_already_written_never_becomes_the_error_message(home, record, monkeypatch):
+    # 錯誤會進日誌與用量紀錄；問答的原文不可以跟著進去（#98）
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "error_midway")
+
+    with pytest.raises(LlmError) as caught:
+        await make_client(home).run(request(), on_text=lambda _: None)
+
+    assert "error_during_execution" in str(caught.value)
+    assert "你好" not in str(caught.value)
+    assert "你好" not in (home / "usage.jsonl").read_text(encoding="utf-8")

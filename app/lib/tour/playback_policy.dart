@@ -101,6 +101,8 @@ class QueuedNarration {
 /// 「什麼時候講」的規則（設計文件第 7 節步驟 4）：只看位置、時間與狀態，不碰音訊，方便單元測試。
 ///
 /// - 走到景點附近（[triggerRadiusM]）才講，同時有多段就先講最近的。
+/// - 開車（[PlaybackPolicy.driving]）很快就經過：行進方向前方的放寬到 [aheadRadiusM]，而且先講前方的；
+///   還不知道行進方向時，前後都用 [triggerRadiusM]。
 /// - 兩段之間至少隔 [minGap]，從上一段播完算起。
 /// - 暫停主動介紹、或正在播另一段時，不開始新的。
 /// - 音檔還沒抓好的先不排：不讓一段下載很慢的擋住別段。
@@ -113,10 +115,19 @@ class PlaybackPolicy {
     this.triggerRadiusM = 150,
     this.staleDistanceM = 500,
     this.returnDistanceM = 350,
-  });
+  }) : aheadRadiusM = null;
+
+  const PlaybackPolicy.driving({this.minGap = const Duration(minutes: 1)})
+    : triggerRadiusM = 300,
+      aheadRadiusM = 500,
+      staleDistanceM = 1500,
+      returnDistanceM = 1200;
 
   final Duration minGap;
   final double triggerRadiusM;
+
+  /// 行進方向前方多遠就可以講；null＝不分前後，都看 [triggerRadiusM]。
+  final double? aheadRadiusM;
   final double staleDistanceM;
 
   /// 比 [staleDistanceM] 近一截：在邊界上走動時不會一直收起來又拿出來、重抓音檔。
@@ -130,6 +141,14 @@ class PlaybackPolicy {
 
   static double _distance(PositionFix position, NarrationInfo info) =>
       haversineM(position.lat, position.lon, info.lat, info.lon);
+
+  /// 要分前後、也知道行進方向時，景點是不是在前方（左右各 90 度以內）。
+  bool _isAhead(PositionFix position, NarrationInfo info) {
+    final heading = position.heading;
+    if (aheadRadiusM == null || heading == null) return false;
+    final bearing = bearingDeg(position.lat, position.lon, info.lat, info.lon);
+    return angleBetweenDeg(bearing, heading) <= 90;
+  }
 
   /// 現在該播哪一段；null＝先不播。
   QueuedNarration? decide({
@@ -149,12 +168,16 @@ class PlaybackPolicy {
 
     QueuedNarration? best;
     var bestDistance = double.infinity;
+    var bestAhead = false;
     for (final item in queue) {
       if (item.isStale(now) || (ready != null && !ready(item))) continue;
       final distance = _distance(position, item.info);
-      if (distance <= triggerRadiusM && distance < bestDistance) {
+      final ahead = _isAhead(position, item.info);
+      if (distance > (ahead ? aheadRadiusM! : triggerRadiusM)) continue;
+      if (ahead == bestAhead ? distance < bestDistance : ahead) {
         best = item;
         bestDistance = distance;
+        bestAhead = ahead;
       }
     }
     return best;

@@ -21,6 +21,13 @@ void main() {
     });
   });
 
+  test('angleBetweenDeg is the smaller angle, also across north', () {
+    expect(angleBetweenDeg(10, 350), 20);
+    expect(angleBetweenDeg(350, 10), 20);
+    expect(angleBetweenDeg(0, 180), 180);
+    expect(angleBetweenDeg(90, 90), 0);
+  });
+
   group('HeadingTracker', () {
     test('has no heading until the user has really moved', () {
       final tracker = HeadingTracker(minMoveM: 10);

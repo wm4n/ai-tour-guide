@@ -76,6 +76,23 @@ async def test_lists_references_and_visitor_information_are_left_out(tmp_path):
     assert (article.lat, article.lon) == (None, None)
 
 
+async def test_how_a_place_got_its_name_and_changed_over_time_is_kept(tmp_path):
+    text = "序。\n== 地名來源 ==\n因為一棵樹。\n== 歷代沿革 ==\n蓋了三次。\n== 歷代住持 ==\n甲。"
+
+    article = await make_client(lambda r: page(extract=text), tmp_path).article("迪化街")
+
+    assert article.text == "序。\n因為一棵樹。\n蓋了三次。"
+
+
+@pytest.mark.parametrize("text", ["字" * 99 + "。", "字"])
+async def test_one_huge_paragraph_is_cut_too(tmp_path, text):
+    text = "開頭。\n" + (text * 10_000)[:10_000]
+
+    article = await make_client(lambda r: page(extract=text), tmp_path).article("迪化街")
+
+    assert 5_800 < len(article.text) <= 6_000
+
+
 async def test_a_very_long_article_is_cut_at_a_line_break(tmp_path):
     text = "\n".join("字" * 99 + "。" for _ in range(100))
 

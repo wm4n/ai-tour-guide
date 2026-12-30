@@ -221,7 +221,10 @@ class AreaPreparer:
         pool = await self._ranked(
             location, max(self._limit, STORY_POOL), only_ids=only_ids, **chosen_by
         )
-        told_more = [item.candidate for item in await with_articles(self._wiki, pool)]
+        pool, failed = await with_articles(self._wiki, pool)
+        told_more = [item.candidate for item in pool if item.candidate.id not in failed]
+        if failed and (not told_more or only_ids is not None):
+            raise next(iter(failed.values()))  # 呼叫端會重試；現在寫只會花 Claude 寫出沒故事的
         ranked = rank(told_more, location, limit=self._limit, radius_m=self._radius_m, **chosen_by)
 
         told = told_before or {}
@@ -365,7 +368,7 @@ class AreaPreparer:
         查詢範圍與 `prepare` 相同，Overpass／維基的快取才共用。已經講過的地方不排除：
         使用者問的就是眼前的東西，不管講過沒有。
         """
-        ranked = await with_articles(self._wiki, await self._ranked(location, limit))
+        ranked, _ = await with_articles(self._wiki, await self._ranked(location, limit))
         return [
             ScriptContext(
                 candidate=item.candidate,

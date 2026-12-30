@@ -34,7 +34,7 @@ _OFFICE_AMENITIES = frozenset({"post_office", "social_facility", "nursing_home"}
 # 地圖上有人把公告當成地名（真實資料：「自行車道施工封閉至…」）
 _NOTICE_RE = re.compile(r"施工|封閉|封路|公告|暫停|停用")
 # 只有維基座標搜尋找到的，沒有 OSM 標籤可以判斷，只能看名稱：車站、行政區、道路
-_WIKI_ONLY_SKIP_RE = re.compile(r"(站|里|路|路.段|(?<![園街景])區)$")
+_WIKI_ONLY_SKIP_RE = re.compile(r"(站|里|(?<!鐵)路|路.段|(?<![園街景樂留護泉])區)$")
 
 
 @dataclass(frozen=True)
@@ -72,7 +72,8 @@ def _eligible(candidate: Candidate) -> bool:
         return False
     if any(tags.get(key) for key in _ALWAYS_ELIGIBLE_KEYS):
         return True
-    if tags.get("amenity") in _OFFICE_AMENITIES and not candidate.wiki_title:
+    listed = candidate.wiki_title or tags.get("heritage")
+    if tags.get("amenity") in _OFFICE_AMENITIES and not listed:
         return False
     if any(tags.get(key) for key in _NOT_ATTRACTION_KEYS):
         return False

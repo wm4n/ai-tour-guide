@@ -1322,3 +1322,40 @@ async def test_the_place_with_a_story_is_chosen_over_nearer_ones_with_none(tmp_p
 
     assert [p.name for p in prepared] == ["有故事的廟"]
     assert "發生過一件怪事" in parts["llm"].requests[0].prompt
+
+
+class DownWiki(FakeWiki):
+    async def article(self, title):
+        raise RuntimeError("太多請求")
+
+
+async def test_nothing_is_written_while_wikipedia_cannot_be_asked(tmp_path):
+    preparer, parts = make(tmp_path, [osm("甲", 100, wiki_title="甲")], DownWiki())
+
+    with pytest.raises(RuntimeError, match="太多請求"):  # 旅程會自己重試
+        await preparer.prepare(HERE)
+
+    assert parts["llm"].requests == []
+
+
+async def test_a_place_that_could_not_be_looked_up_waits_while_others_go_ahead(tmp_path):
+    cands = [osm("甲", 100, wiki_title="甲"), osm("乙", 200)]
+    preparer, _ = make(tmp_path, cands, DownWiki())
+
+    assert [p.name for p in await preparer.prepare(HERE)] == ["乙"]
+
+
+async def test_questions_still_hear_about_places_that_could_not_be_looked_up(tmp_path):
+    preparer, _ = make(tmp_path, [osm("甲", 100, wiki_title="甲")], DownWiki())
+
+    [nearby] = await preparer.nearby(HERE)
+
+    assert (nearby.candidate.name, nearby.wiki_extract) == ("甲", None)
+
+
+async def test_the_same_article_is_not_told_twice(tmp_path):
+    wiki = FakeWiki(summaries={"城隍廟": "很久以前。" * 100}, search={"小城隍廟": "城隍廟"})
+    cands = [osm("城隍廟", 100, wiki_title="城隍廟"), osm("小城隍廟", 150)]
+    preparer, _ = make(tmp_path, cands, wiki)
+
+    assert len(await preparer.prepare(HERE)) == 1

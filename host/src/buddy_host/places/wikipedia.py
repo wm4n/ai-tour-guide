@@ -14,8 +14,10 @@ MAX_ARTICLE_CHARS = 6000  # 傳說、軼事常排在條目後半，只取開頭�
 
 # 對講故事沒有用的章節（連同它底下的小節）：出處、名單、參觀資訊
 _SKIPPED_SECTION_RE = re.compile(
-    r"參考|外部連結|註解|註釋|注釋|備註|腳註|參見|相關條目|延伸閱讀|來源|書目"
-    r"|名單|列表|一覽|歷任|歷代|圖集|畫廊|交通|開放時間|參觀資訊|票價"
+    r"參考|外部連結|註解|註釋|注釋|備註|腳註|參見|相關條目|延伸閱讀|書目"
+    r"|名單|列表|一覽|圖集|畫廊|開放時間|參觀資訊|票價"
+    r"|^(資料|圖片)?來源$|^(周邊|鄰近|聯外)?交通(資訊|方式)?$"
+    r"|^歷[任代](住持|主委|董事長|館長|首長)"
 )
 _HEADING_RE = re.compile(r"^(=+)\s*(.*?)\s*=+\s*$")
 
@@ -45,7 +47,12 @@ def _worth_telling(text: str) -> str:
     result = "\n".join(kept)
     if len(result) <= MAX_ARTICLE_CHARS:
         return result
-    return result[: result.rfind("\n", 0, MAX_ARTICLE_CHARS)]
+    # 在段落結尾切；最後一段太長就在句號切，再不行直接切
+    half = MAX_ARTICLE_CHARS // 2
+    for mark in "\n。":
+        if (cut := result.rfind(mark, half, MAX_ARTICLE_CHARS)) > 0:
+            return result[: cut + 1].rstrip()
+    return result[:MAX_ARTICLE_CHARS]
 
 
 @dataclass(frozen=True)

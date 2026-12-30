@@ -15,6 +15,7 @@ from buddy_host.places.wikipedia import WikiArticle
 logger = logging.getLogger(__name__)
 
 SAME_PLACE_M = 1000.0
+LOOKUPS_AT_ONCE = 2  # 維基對匿名請求限流
 
 
 class ArticleSource(Protocol):
@@ -38,19 +39,34 @@ async def find_article(wiki: ArticleSource, candidate: Candidate) -> WikiArticle
     return article if away <= SAME_PLACE_M else None
 
 
-async def with_articles(wiki: ArticleSource, ranked: Sequence[Ranked]) -> list[Ranked]:
-    """把條目內文補進每個候選；查不到或維基掛掉的，照樣留著（只是沒有內文）。"""
+async def with_articles(
+    wiki: ArticleSource, ranked: Sequence[Ranked]
+) -> tuple[list[Ranked], dict[str, Exception]]:
+    """把條目標題與內文補進每個候選（順序不變）；另外回傳哪些候選查詢失敗，以及原因。
 
-    async def text_for(candidate: Candidate) -> str | None:
-        try:
-            article = await find_article(wiki, candidate)
-        except Exception as error:
-            logger.warning("查不到「%s」的維基條目：%s", candidate.name, error)
-            return None
-        return article.text if article else None
+    查詢失敗（逾時、被限流）和沒有條目不同：現在寫稿只會寫出沒有故事的，等下次查得到再說。
+    """
+    busy = asyncio.Semaphore(LOOKUPS_AT_ONCE)
 
-    texts = await asyncio.gather(*(text_for(item.candidate) for item in ranked))
-    return [
-        dataclasses.replace(item, candidate=dataclasses.replace(item.candidate, wiki_extract=text))
-        for item, text in zip(ranked, texts, strict=True)
-    ]
+    async def look_up(item: Ranked) -> Ranked:
+        async with busy:
+            article = await find_article(wiki, item.candidate)
+        if article is None:
+            return item
+        candidate = dataclasses.replace(
+            item.candidate, wiki_title=article.title, wiki_extract=article.text
+        )
+        return dataclasses.replace(item, candidate=candidate)
+
+    results = await asyncio.gather(*map(look_up, ranked), return_exceptions=True)
+    found: list[Ranked] = []
+    failures: dict[str, Exception] = {}
+    for item, result in zip(ranked, results, strict=True):
+        if isinstance(result, Exception):
+            logger.warning("查不到「%s」的維基條目：%s", item.candidate.name, result)
+            failures[item.candidate.id] = result
+            found.append(item)
+        else:
+            assert isinstance(result, Ranked)
+            found.append(result)
+    return found, failures

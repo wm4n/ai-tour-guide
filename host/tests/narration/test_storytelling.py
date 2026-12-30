@@ -25,6 +25,14 @@ STORY = (
         "早上車多，你慢慢開，我陪你。",
         "方便的話瞄一眼就好，眼睛還是留給前面的路啦。",
         "今天也慢慢開。",
+        "路過瞄個一眼就好。",
+        "瞄一下就行了。",
+        "看一眼就夠了。",
+        "小心開車。",
+        "開車小心。",
+        "慢慢開就好。",
+        "注意安全。",
+        "祝你一路順風。",
     ],
 )
 def test_a_nagging_last_sentence_is_removed(nag):
@@ -43,10 +51,18 @@ def test_the_same_words_inside_the_story_stay():
     assert without_nagging_end(STORY) == STORY
 
 
-def test_a_story_ending_with_someone_glancing_is_not_a_nag():
-    story = "她每天開門前，都會先看一眼那張老照片。"
-
-    assert without_nagging_end(f"{STORY}{story}") == f"{STORY}{story}"
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "她每天開門前，都會先看一眼那張老照片。",
+        "討海人出門前都會來拜一下，求媽祖保佑一路平安。",
+        "阿嬤每次都站在門口，對他說：「路上小心。」",
+        "他只看一眼就好像認出了什麼，轉身把門關上。",
+        "我們今天慢慢走過的這條路，就是當年的河道。",
+    ],
+)
+def test_a_story_that_ends_with_similar_words_stays(ending):
+    assert without_nagging_end(f"{STORY}{ending}") == f"{STORY}{ending}"
 
 
 def test_a_script_that_is_only_a_nag_is_left_alone():
@@ -60,13 +76,25 @@ def test_first_and_last_sentences():
     )
 
 
-@pytest.mark.parametrize("text", ["略過", "略過。", "「略過」", " 略過\n"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "略過",
+        "略過。",
+        "「略過」",
+        " 略過\n",
+        "**略過**",
+        "略過（查不到故事）",
+        "略過。這裡沒有故事。",
+    ],
+)
 def test_skip_answers(text):
     assert is_skip(text)
 
 
 def test_a_story_that_mentions_skipping_is_not_a_skip():
     assert not is_skip("大家都略過這間小廟，其實它有個故事。")
+    assert not is_skip("略過這裡的人，都不知道門後有一口井。")
 
 
 def test_every_opening_is_used_before_one_repeats():

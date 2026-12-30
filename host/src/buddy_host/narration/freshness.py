@@ -19,6 +19,8 @@ _TIME_OF_DAY = re.compile(
     r"深夜|半夜|清晨|早晨|早上|一早|上午|中午|正午|下午|午後|傍晚|黃昏|晚上|今晚|夜晚|點[多半鐘]"
     r"|夕陽|日落|天黑|入夜|[宵消]夜"
 )
+# 故事裡的時段（「那天晚上」「每天早上」），和現在幾點無關
+_IN_THE_STORY = re.compile(r"([那每當隔某]|有一)[天晚年日個][^，。！？]{0,4}")
 
 
 def expires_at(
@@ -35,7 +37,7 @@ def expires_at(
     limits: list[float] = []
     if told_at is not None and _JUST_NOW.search(script):
         limits.append(told_at + JUST_TOLD_S)
-    if local_time is not None and _TIME_OF_DAY.search(script):
+    if local_time is not None and _TIME_OF_DAY.search(_IN_THE_STORY.sub("", script)):
         limits.append(now + max(SAME_TIME_OF_DAY_S, seconds_left_in_time_of_day(local_time)))
     return min(limits, default=None)
 

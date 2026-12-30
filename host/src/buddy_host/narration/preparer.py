@@ -275,7 +275,7 @@ class AreaPreparer:
                 )
             )
         prepared: list[PreparedNarration] = []
-        unwritten = unspoken = 0
+        unwritten = unspoken = skipped = 0
         try:
             for item in ranked:
                 fingerprint = prints[item.candidate.id]
@@ -298,10 +298,12 @@ class AreaPreparer:
                     logger.exception("寫稿失敗：%s", item.candidate.name)
                     unwritten += 1
                     continue
+                no_story = item.candidate.id in self._teller.without_story(trip)
+                skipped += no_story
+                if on_written and item.candidate.id in scripts and (script or no_story):
+                    on_written()
                 if not script:
                     continue
-                if on_written and item.candidate.id in scripts:
-                    on_written()
                 candidate = item.candidate
                 self._unvoiced[candidate.id] = _Unvoiced(
                     fits[candidate.id], script, issues, tuple(recent_topics)
@@ -337,7 +339,7 @@ class AreaPreparer:
         finally:
             for task in scripts.values():
                 task.cancel()
-        if unwritten and (unwritten == len(ranked) or only_ids is not None):
+        if unwritten and (unwritten == len(ranked) - skipped or only_ids is not None):
             raise ScriptsFailedError(f"{len(ranked)} 段中有 {unwritten} 段寫稿失敗")
         if unspoken and not prepared:
             raise VoicesFailedError(f"{unspoken} 段有稿子，但沒有一段做成聲音")
@@ -500,16 +502,16 @@ class AreaPreparer:
             recent_lines=self._teller.recent(trip),
         )
         script = await self._ask(request())
-        if is_skip(script):
-            logger.info("沒有故事可講，略過：%s", candidate.name)
-            self._teller.no_story(candidate.id, trip)
-            return "", []
         issues = find_issues(script, self._terms)
         for _ in range(self._max_rewrites):
             if not script or not issues:
                 break
             script = await self._ask(request(revise=(script, issues)))
             issues = find_issues(script, self._terms)
+        if is_skip(script):
+            logger.info("沒有故事可講，略過：%s", candidate.name)
+            self._teller.no_story(candidate.id, trip)
+            return "", []
         if script:
             self._teller.wrote(script, trip)
         if issues:

@@ -20,8 +20,10 @@ _RECENT = 3
 _SENTENCE_RE = re.compile(r"[^。！？\n]+[。！？]*[」』]?")
 # 對著他說的叮嚀；故事裡的人瞄一眼、慢慢走不算
 _NAG_RE = re.compile(
-    r"(瞄|看)[他她它]?(一眼|一下)[^，。]{0,4}就好|專心(開車|看路|走路)"
-    r"|(你|我們|今天)[^，。]{0,4}慢慢[開走騎]|眼睛[^，。]*留給[^，。]*路|路上小心|一路(順風|平安)"
+    r"(瞄|看)[他她它個]?(一眼|一下)[^，。]{0,4}就(好|行|可以|夠)(?![像幾多])"
+    r"|專心(開車|看路|走路)|(小心|安心|慢慢)開車|開車小心|注意安全"
+    r"|(你|我們|今天)[^，。]{0,4}慢慢[開騎]|(^|，)慢慢開|眼睛[^，。]*留給[^，。]*路"
+    r"|^路上小心|(^|祝你)一路(順風|平安)"
 )
 
 
@@ -37,13 +39,14 @@ def without_nagging_end(script: str) -> str:
         shorter = kept[: kept.rfind(last)].rstrip() if last else ""
         if not shorter:  # 只剩這一句了，不能整份刪光
             return script.strip() if _NAG_RE.search(last) else kept
-        if not _NAG_RE.search(last):
+        if last.endswith(("」", "』")) or not _NAG_RE.search(last):  # 引號裡是故事的人說的
             return kept
         kept = shorter
 
 
 def is_skip(script: str) -> bool:
-    return script.strip(" \n。「」！.") == "略過"
+    """Claude 有時會多加符號或一句理由。"""
+    return len(script) < 60 and re.match(r"\W*略過(\W|$)", script) is not None
 
 
 class Storyteller:

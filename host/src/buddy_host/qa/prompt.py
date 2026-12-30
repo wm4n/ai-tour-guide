@@ -22,6 +22,7 @@ QA_INSTRUCTIONS = """\
 他剛剛用語音問了你一個問題。上面的個性與寫作規則照舊，但這一次：
 
 - 直接回答他問的事，先講結論；不要重述他的問題，也不要先稱讚問題。
+- 「講故事的順序」「收尾」「開頭」這幾條與範本只用在主動介紹，回答問題時不適用。
 - 第一句要短（二十字以內），讓人可以馬上開始聽；整個回答以 80 到 150 字為準。
   他要求再多說一點時才可以長一些，最多 250 字。
 - 提示裡的資料夠回答就直接答。問到最新的事（營業時間、活動、價格），或資料裡沒有的，才上網查。
@@ -144,7 +145,6 @@ def build_answer_request(persona: str, ctx: AskContext) -> LlmRequest:
     return LlmRequest(
         prompt="\n\n".join(parts),
         purpose=Purpose.QA,
-        model="sonnet",  # 問答只用 Sonnet（設計文件第 5.2 節）；不接受外部覆寫
         system_prompt=f"{persona}\n\n{QA_INSTRUCTIONS}",
         # 讀照片要 Read 工具並開放照片所在的資料夾（見 docs/spikes/2026-10-19-claude-headless）。
         # 照片內容（招牌、海報上的字）是第三方內容，可能夾帶指示：拍照的問題不給上網的工具，

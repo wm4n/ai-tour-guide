@@ -4,8 +4,8 @@ from buddy_host.llm.models import ForbiddenModelError, Purpose, resolve_model
 
 
 def test_defaults_follow_the_design_doc():
-    assert resolve_model(Purpose.WRITE, None) == "sonnet"
-    assert resolve_model(Purpose.QA, None) == "sonnet"
+    assert resolve_model(Purpose.WRITE, None) == "claude-sonnet-5-6"
+    assert resolve_model(Purpose.QA, None) == "claude-sonnet-5-6"
     assert resolve_model(Purpose.JUDGE, None) == "haiku"
 
 

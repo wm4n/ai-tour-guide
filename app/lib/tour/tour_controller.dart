@@ -48,13 +48,22 @@ final remoteControlsProvider = Provider<RemoteControls>(
 
 final clockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
 
-/// 兩段介紹之間的最短間隔預設 3 分鐘；開發時可用 `--dart-define=MIN_GAP_SECONDS=…` 調整。
+/// 照目前選的走路／開車決定什麼時候講；旅程中切換了，下一次評估就用新的。
+/// 兩段介紹之間的最短間隔預設走路 3 分鐘、開車 1 分鐘；開發時可用
+/// `--dart-define=MIN_GAP_SECONDS=…` 調整（兩種都用它）。
 final playbackPolicyProvider = Provider<PlaybackPolicy>(
-  (ref) => const PlaybackPolicy(
-    minGap: Duration(
-      seconds: int.fromEnvironment('MIN_GAP_SECONDS', defaultValue: 180),
+  (ref) => switch (ref.watch(travelerProvider.select((t) => t.mode))) {
+    TravelMode.walking => const PlaybackPolicy(
+      minGap: Duration(
+        seconds: int.fromEnvironment('MIN_GAP_SECONDS', defaultValue: 180),
+      ),
     ),
-  ),
+    TravelMode.driving => const PlaybackPolicy.driving(
+      minGap: Duration(
+        seconds: int.fromEnvironment('MIN_GAP_SECONDS', defaultValue: 60),
+      ),
+    ),
+  },
 );
 
 final tourTickIntervalProvider = Provider<Duration>(
@@ -677,6 +686,9 @@ class TourController extends Notifier<TourState> {
       }
     }
     if (session != _session) return;
+    final position = _position;
+    // 停著切換成開車時不會有新的定位：在這裡也看一次有沒有該拿回來的
+    if (position != null) _takeBack(position);
     _fetchAudio();
     _evaluate();
   }
@@ -858,6 +870,12 @@ class TourController extends Notifier<TourState> {
         _setAside.add(item);
       }
     }
+    _takeBack(fix);
+  }
+
+  /// 收起來的裡面，回到附近的放回佇列。
+  void _takeBack(PositionFix fix) {
+    final policy = ref.read(playbackPolicyProvider);
     final back = _setAside.where((i) => policy.isBack(i.info, fix)).toList();
     for (final item in back) {
       _setAside.remove(item);

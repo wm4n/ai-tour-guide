@@ -40,8 +40,8 @@ def test_the_request_is_a_sonnet_qa_call_that_may_use_web_tools():
     request = build()
 
     assert request.purpose is Purpose.QA
-    assert request.model == "sonnet"
-    assert resolve_model(request.purpose, request.model) == "sonnet"
+    assert request.model is None  # 用問答的預設模型，不接受外部覆寫
+    assert resolve_model(request.purpose, request.model) == "claude-sonnet-5-6"
     assert request.allowed_tools == WEB_TOOLS
 
 
@@ -178,3 +178,7 @@ def test_a_plain_question_cannot_read_files():
 def test_the_instructions_tell_claude_not_to_describe_the_photo_like_a_report():
     # 問答是口說：要回答「這是什麼」，不是把照片逐項描述一遍
     assert "照片" in QA_INSTRUCTIONS
+
+
+def test_the_storytelling_rules_do_not_apply_to_answers():
+    assert "只用在主動介紹" in QA_INSTRUCTIONS

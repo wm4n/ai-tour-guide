@@ -239,7 +239,9 @@ async def test_each_script_sees_how_the_previous_one_began_and_ended(tmp_path):
     class Numbered(FakeLlm):
         async def run(self, request, on_text=None):
             self.text = f"開頭{len(self.requests)}。中間。結尾{len(self.requests)}。"
-            return await super().run(request, on_text)
+            result = await super().run(request, on_text)
+            await asyncio.sleep(0.01)  # 寫稿要時間：第二份要等第一份寫完，不是開始寫就好
+            return result
 
     preparer, parts = make(tmp_path, [osm("A", 100), osm("B", 150)], llm=Numbered())
 
@@ -1384,3 +1386,41 @@ async def test_the_same_article_is_not_told_twice(tmp_path):
     preparer, _ = make(tmp_path, cands, wiki)
 
     assert len(await preparer.prepare(HERE)) == 1
+
+
+class Answers(FakeLlm):
+    """依序回答；例外就丟出來。"""
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+
+    async def run(self, request, on_text=None):
+        self.text = self.answers.pop(0)
+        if isinstance(self.text, Exception):
+            raise self.text
+        return await super().run(request, on_text)
+
+
+async def test_skip_as_the_answer_to_a_rewrite_is_not_spoken(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)], llm=Answers("這支視頻很有名。", "略過"))
+
+    assert await preparer.prepare(HERE) == []
+    assert parts["speech"].texts == []
+
+
+async def test_a_skip_shows_that_claude_works(tmp_path):
+    preparer, _ = make(tmp_path, [osm("A", 100)], llm=FakeLlm("略過"))
+    answered = []
+
+    await preparer.prepare(HERE, on_written=lambda: answered.append(1))
+
+    assert answered == [1]
+
+
+async def test_one_skipped_and_one_failed_is_a_failure(tmp_path):
+    llm = Answers("略過", RuntimeError("登入過期"))
+    preparer, _ = make(tmp_path, [osm("A", 100), osm("B", 150)], llm=llm)
+
+    with pytest.raises(ScriptsFailedError):
+        await preparer.prepare(HERE)

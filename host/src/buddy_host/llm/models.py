@@ -13,9 +13,13 @@ class Purpose(StrEnum):
     PROBE = "probe"
 
 
+# 使用者指定的版本（2026-12-30）；別名會跟著 Claude Code 升級換掉，所以寫全名
+_WRITER = "claude-sonnet-5-6"
+EFFORT = "medium"
+
 DEFAULT_MODELS = {
-    Purpose.WRITE: "sonnet",
-    Purpose.QA: "sonnet",
+    Purpose.WRITE: _WRITER,
+    Purpose.QA: _WRITER,
     Purpose.JUDGE: "haiku",
     Purpose.PROBE: "haiku",
 }

@@ -234,6 +234,9 @@ class AreaPreparer:
         told_more = [item.candidate for item in pool if item.candidate.id not in failed]
         if failed and (not told_more or only_ids is not None):
             raise next(iter(failed.values()))  # 呼叫端會重試；現在寫只會花 Claude 寫出沒故事的
+        told_more = [
+            c for c in told_more if not self._teller.is_told_elsewhere(c.wiki_title, c.id, trip)
+        ]
         ranked = rank(told_more, location, limit=limit, radius_m=self._radius_m, **chosen_by)
 
         told = told_before or {}
@@ -307,6 +310,8 @@ class AreaPreparer:
                     on_written()
                 if not script:
                     continue
+                if item.candidate.wiki_title:
+                    self._teller.told_article(item.candidate.wiki_title, item.candidate.id, trip)
                 candidate = item.candidate
                 self._unvoiced[candidate.id] = _Unvoiced(
                     fits[candidate.id], script, issues, tuple(recent_topics)

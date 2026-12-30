@@ -67,6 +67,7 @@ DEFAULT_QUOTA_RETRY_AFTER_S = 900.0  # 不知道額度何時恢復時，隔這�
 DRIVE_AHEAD_M = 600.0  # 至少這麼遠；上一段準備期間開得更遠，就照那個距離
 DRIVE_AHEAD_MAX_M = 2500.0
 DRIVE_NEXT_AFTER_M = 100.0  # 停著（停車、過夜）不會一直做
+DRIVE_NEXT_AFTER_MAX_M = 1000.0  # 連續沒有東西可講時，間隔加倍到這麼遠，免得把呼叫次數耗光
 DRIVE_WAITING = 2  # 手上有這麼多段還播得到，就先不做
 # App 開車時：前方超過 1500 公尺收起來，後方 300 公尺內還會播（`PlaybackPolicy.driving()`）
 DRIVE_REACH_AHEAD_M, DRIVE_REACH_BEHIND_M = 1500.0, 300.0
@@ -213,6 +214,7 @@ class TourSession:
         self._expires: dict[str, float] = {}  # 會過期的稿子 → 什麼時候
         self._expired: set[str] = set()  # 過期撤下、還沒有新稿的
         self._drive_ahead_m = DRIVE_AHEAD_M
+        self._drive_next_after_m = DRIVE_NEXT_AFTER_M
         self._rewrites = 0  # 這一趟重寫過幾段（失敗的也算）
         self._latest_at = 0.0  # 收到 _latest 的時間
         self.active = False
@@ -390,6 +392,7 @@ class TourSession:
         self._expires = {}
         self._expired = set()
         self._drive_ahead_m = DRIVE_AHEAD_M
+        self._drive_next_after_m = DRIVE_NEXT_AFTER_M
         self._rewrites = 0
         self.active = False
         self._stopped_reason = None
@@ -426,7 +429,7 @@ class TourSession:
         moved_m = haversine_m(anchor.location.lat, anchor.location.lon, here.lat, here.lon)
         if fix.traveler.mode is TravelMode.DRIVING:
             return (
-                moved_m >= DRIVE_NEXT_AFTER_M
+                moved_m >= self._drive_next_after_m
                 and not self.preparing  # 做完再看還缺不缺
                 and self._waiting_on_the_road(here) < DRIVE_WAITING
             )
@@ -606,6 +609,11 @@ class TourSession:
             self._recovered(_Broken.LOOKUP)
             for item in prepared:
                 ready(item)
+            self._drive_next_after_m = (
+                DRIVE_NEXT_AFTER_M
+                if prepared
+                else min(2 * self._drive_next_after_m, DRIVE_NEXT_AFTER_MAX_M)
+            )
             if driving and prepared:
                 now_at, began_at = self._fix_now().location, fix.location
                 drove = haversine_m(began_at.lat, began_at.lon, now_at.lat, now_at.lon)

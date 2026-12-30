@@ -61,6 +61,7 @@ class Storyteller:
         self._next = int(trip or 0) % len(OPENINGS)  # 不要每一趟的第一段都是同一種開頭
         self._lines: deque[tuple[str, str]] = deque(maxlen=_RECENT)
         self._without_story: set[str] = set()
+        self._articles: dict[str, str] = {}  # 講過的條目標題 → 是哪個地方
 
     def _on(self, trip: float | None) -> None:
         if trip != self._trip:
@@ -87,3 +88,12 @@ class Storyteller:
     def without_story(self, trip: float | None) -> set[str]:
         self._on(trip)
         return set(self._without_story)
+
+    def told_article(self, title: str, candidate_id: str, trip: float | None) -> None:
+        self._on(trip)
+        self._articles[title] = candidate_id
+
+    def is_told_elsewhere(self, title: str | None, candidate_id: str, trip: float | None) -> bool:
+        """這篇條目這趟已經拿去講別的地方了：附近名稱相近的兩個點常對到同一篇。"""
+        self._on(trip)
+        return title is not None and self._articles.get(title, candidate_id) != candidate_id

@@ -1424,3 +1424,16 @@ async def test_one_skipped_and_one_failed_is_a_failure(tmp_path):
 
     with pytest.raises(ScriptsFailedError):
         await preparer.prepare(HERE)
+
+
+async def test_an_article_told_on_this_trip_is_not_told_again_at_another_place(tmp_path):
+    wiki = FakeWiki(summaries={"城隍廟": "很久以前。" * 100}, search={"小城隍廟": "城隍廟"})
+    cands = [osm("城隍廟", 100, wiki_title="城隍廟"), osm("小城隍廟", 150)]
+    preparer, _ = make(tmp_path, cands, wiki, limit=1)
+
+    [first] = await preparer.prepare(HERE, trip=1.0)
+    assert await preparer.prepare(HERE, trip=1.0, exclude_ids={first.candidate_id}) == []
+    [again] = await preparer.prepare(HERE, trip=1.0)  # 同一個地方重做（過期重寫）不受影響
+    assert again.candidate_id == first.candidate_id
+
+    assert len(await preparer.prepare(HERE, trip=2.0, exclude_ids={first.candidate_id})) == 1

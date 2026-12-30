@@ -166,7 +166,9 @@ async def test_moving_during_a_preparation_does_not_queue_another_one(tmp_path):
 class Drive:
     """直路往北，兩側每 250 公尺一個景點；時間由測試推進，每 5 秒回報一次。"""
 
-    def __init__(self, tmp_path, *, speed, rtf):
+    def __init__(self, tmp_path, *, speed, rtf, stories=True):
+        self.stories = stories
+        self.asked = 0
         self.tmp_path, self.speed, self.rtf = tmp_path, speed, rtf
         self.clock = WallClock()
         self.voice_key = "F2@1.2"
@@ -186,6 +188,11 @@ class Drive:
         chosen = rank(self.places, location, limit=limit or 2, exclude_ids=exclude_ids)
         done = []
         for item in chosen:
+            self.asked += 1
+            if not self.stories:  # Claude 查了 22 秒，回「略過」
+                while self.clock.now < began + 22:
+                    await asyncio.sleep(0)
+                continue
             audio = 38.0 if self._slow else 75.0
             took = 22 + audio * self.rtf
             while self.clock.now < began + took:
@@ -248,3 +255,22 @@ async def test_a_slow_voice_still_leaves_something_to_hear(tmp_path):
     await drive.run(10)
 
     assert len(drive.heard) >= 2, drive.heard
+
+
+async def test_where_nothing_has_a_story_claude_is_asked_less_and_less(tmp_path):
+    drive = Drive(tmp_path, speed=8.0, rtf=0.95, stories=False)
+
+    await drive.run(10)
+
+    assert 3 <= drive.asked <= 8
+
+
+async def test_after_a_story_the_next_place_is_asked_about_soon_again(tmp_path):
+    preparer = FakePreparer(tmp_path, [[], [], [placed("A", tmp_path, 700)], []])
+    session = TourSession(preparer)
+    session.start(driving())
+    await session.wait_idle()
+    for meters, calls in ((110, 1), (210, 2), (500, 2), (620, 3), (730, 4)):
+        session.report(driving(north_of(NORTH, meters)))
+        await session.wait_idle()
+        assert len(preparer.calls) == calls, meters

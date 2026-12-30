@@ -16,6 +16,7 @@ _W_STORY = 0.15
 _W_MATERIAL = 0.6
 _PLENTY_CHARS = 1500  # 條目這麼長就夠講一段完整的故事，再多不加分
 _THEME_PENALTY = 0.5
+_SAME_PLACE_M = 300.0
 _MIN_DIRECTION_DISTANCE_M = 15.0  # 太近時方位角沒有意義
 
 _THEME_KEYS = ("tourism", "historic", "amenity", "shop", "craft")
@@ -90,6 +91,13 @@ def _direction_score(location: Location, target_bearing: float, distance_m: floa
     return max(-1.0, min(1.0, (90 - diff) / 90))  # 正前方 +1、側面 0、正後方 −1
 
 
+def _already_told(candidate: Candidate, told: Candidate) -> bool:
+    if candidate.id == told.id:
+        return True
+    away = haversine_m(candidate.lat, candidate.lon, told.lat, told.lon)
+    return away <= _SAME_PLACE_M and _same_place(candidate, told)  # 遠一點的是同名的另一間
+
+
 def rank(
     candidates: Collection[Candidate],
     location: Location,
@@ -99,9 +107,11 @@ def rank(
     exclude_ids: Collection[str] = (),
     recent_themes: Collection[str] = (),
 ) -> list[Ranked]:
+    # 同一個地方在地圖上常同時有點和面，id 不同：排除時連同一個地方的另一個 id 一起
+    excluded = [c for c in candidates if c.id in exclude_ids]
     scored: list[Ranked] = []
     for candidate in candidates:
-        if candidate.id in exclude_ids or not _eligible(candidate):
+        if any(_already_told(candidate, c) for c in excluded) or not _eligible(candidate):
             continue
         distance = haversine_m(location.lat, location.lon, candidate.lat, candidate.lon)
         if distance > radius_m:

@@ -1,4 +1,4 @@
-"""為一個位置準備介紹：找景點 → 排序 → 抓摘要 → Claude 寫稿 → 合成驗收 → 存進快取。"""
+"""為一個位置準備介紹：找景點 → 排序 → 查條目、有故事的優先 → Claude 寫稿 → 合成驗收 → 存進快取。"""
 
 import asyncio
 import dataclasses
@@ -21,10 +21,10 @@ from buddy_host.narration.prompt import ScriptContext, build_script_request, loa
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.narration.wording import DEFAULT_TERMS_FILE, Finding, find_issues, load_terms
 from buddy_host.places.gather import gather_candidates
-from buddy_host.places.merge import names_match
 from buddy_host.places.models import BBox, Candidate, Location
 from buddy_host.places.ranking import DEFAULT_RADIUS_M, Ranked, rank
-from buddy_host.places.wikipedia import WikiHit, WikiSummary
+from buddy_host.places.stories import with_articles
+from buddy_host.places.wikipedia import WikiArticle, WikiHit
 from buddy_host.speech.pipeline import SpeechResult
 from buddy_host.speech.pipeline import write_outputs as write_speech
 
@@ -38,7 +38,7 @@ class OverpassLike(Protocol):
 class WikipediaLike(Protocol):
     async def geosearch(self, lat: float, lon: float, radius_m: int) -> list[WikiHit]: ...
     async def search(self, query: str) -> str | None: ...
-    async def summary(self, title: str) -> WikiSummary | None: ...
+    async def article(self, title: str) -> WikiArticle | None: ...
 
 
 class LlmLike(Protocol):
@@ -119,6 +119,7 @@ def _read_meta(path: Path) -> dict | None:
     return meta if isinstance(meta, dict) else None
 
 
+STORY_POOL = 6  # 先看這麼多個候選有沒有故事（只查維基，不花 Claude），再決定講哪幾個
 SNAP_DECIMALS = 3  # 約 110 公尺；相近的位置共用同一份 Overpass／Wikipedia 查詢與快取
 SNAP_MARGIN_M = 150.0  # 吸附造成的位移上限（約 80 公尺）再留餘裕
 
@@ -216,13 +217,15 @@ class AreaPreparer:
         `on_ready` 交出去了），有稿子卻一段聲音都沒做成時丟 `VoicesFailedError`。寫好但沒做成聲音的
         稿子會留著，重試時不必再找 Claude。
         """
-        ranked = await self._ranked(
-            location,
-            self._limit,
-            exclude_ids=exclude_ids,
-            recent_themes=recent_themes,
-            only_ids=only_ids,
+        chosen_by = dict(exclude_ids=exclude_ids, recent_themes=recent_themes)
+        pool = await self._ranked(
+            location, max(self._limit, STORY_POOL), only_ids=only_ids, **chosen_by
         )
+        pool, failed = await with_articles(self._wiki, pool)
+        told_more = [item.candidate for item in pool if item.candidate.id not in failed]
+        if failed and (not told_more or only_ids is not None):
+            raise next(iter(failed.values()))  # 呼叫端會重試；現在寫只會花 Claude 寫出沒故事的
+        ranked = rank(told_more, location, limit=self._limit, radius_m=self._radius_m, **chosen_by)
 
         told = told_before or {}
         persona = load_persona(self._persona_path)
@@ -360,23 +363,20 @@ class AreaPreparer:
         return redone
 
     async def nearby(self, location: Location, *, limit: int = 5) -> list[ScriptContext]:
-        """附近值得一提的地方與它們的維基摘要，給問答用：只查資料，不寫稿也不合成。
+        """附近值得一提的地方與它們的維基條目，給問答用：只查資料，不寫稿也不合成。
 
         查詢範圍與 `prepare` 相同，Overpass／維基的快取才共用。已經講過的地方不排除：
         使用者問的就是眼前的東西，不管講過沒有。
         """
-        ranked = await self._ranked(location, limit)
-        extracts = await asyncio.gather(
-            *(self._summary(item.candidate) for item in ranked), return_exceptions=True
-        )
+        ranked, _ = await with_articles(self._wiki, await self._ranked(location, limit))
         return [
             ScriptContext(
                 candidate=item.candidate,
-                wiki_extract=None if isinstance(extract, BaseException) else extract,
+                wiki_extract=item.candidate.wiki_extract,
                 distance_m=item.distance_m,
                 bearing_relative_deg=_relative_bearing(location, item.bearing_deg),
             )
-            for item, extract in zip(ranked, extracts, strict=True)
+            for item in ranked
         ]
 
     async def _ranked(
@@ -456,16 +456,6 @@ class AreaPreparer:
         issues = [Finding(i["term"], i["suggestion"]) for i in meta.get("wording_issues", [])]
         return meta["script"], issues
 
-    async def _summary(self, candidate: Candidate) -> str | None:
-        title = candidate.wiki_title
-        if title is None:
-            found = await self._wiki.search(candidate.name)
-            title = found if found and names_match(candidate.name, found) else None
-        if title is None:
-            return None
-        summary = await self._wiki.summary(title)
-        return summary.extract if summary and summary.extract else None
-
     async def _write_script(
         self,
         item: Ranked,
@@ -478,7 +468,7 @@ class AreaPreparer:
         candidate = item.candidate
         context = ScriptContext(
             candidate=candidate,
-            wiki_extract=await self._summary(candidate),
+            wiki_extract=candidate.wiki_extract,
             distance_m=item.distance_m,
             bearing_relative_deg=_relative_bearing(location, item.bearing_deg),
             told_before=told_before,

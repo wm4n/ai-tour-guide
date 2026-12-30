@@ -1,3 +1,4 @@
+import dataclasses
 import math
 
 from buddy_host.places.models import Candidate, Location
@@ -154,3 +155,54 @@ def test_same_wikipedia_title_under_different_names_takes_one_slot():
     ranked = rank([a, b], HERE, limit=3)
 
     assert len(ranked) == 1
+
+
+def test_notices_and_offices_are_not_places_to_visit():
+    unwanted = [
+        at("自行車道施工封閉至年底", 50),
+        at("某某封路公告", 60),
+        at("某郵局", 70, tags={"tourism": None, "amenity": "post_office", "wikidata": "Q1"}),
+        at(
+            "某安養中心", 80, tags={"tourism": None, "amenity": "social_facility", "wikidata": "Q2"}
+        ),
+    ]
+
+    assert rank([*unwanted, at("老廟", 90)], HERE, limit=9)[0].candidate.name == "老廟"
+    assert len(rank([*unwanted, at("老廟", 90)], HERE, limit=9)) == 1
+
+
+def test_a_historic_post_office_is_still_a_place_to_visit():
+    office = {"tourism": None, "amenity": "post_office"}
+    listed = at("老郵局", 50, tags={**office, "historic": "building"})
+    written_about = at("有條目的郵局", 60, tags={**office, "wikidata": "Q1"}, wiki=True)
+
+    protected = at("古蹟郵局", 70, tags={**office, "heritage": "4"})
+
+    assert len(rank([listed, written_about, protected], HERE, limit=9)) == 3
+
+
+def test_stations_districts_and_roads_known_only_from_wikipedia_are_skipped():
+    def wiki_only(name, north_m):
+        return at(name, north_m, wiki=True, id=f"wiki:{name}")
+
+    skipped = [wiki_only(n, 50) for n in ("某某站", "某某里", "某某區", "某某路", "某某路一段")]
+    kept = [wiki_only(n, 60) for n in ("某某街", "某某文化園區", "某某歷史街區", "某某公園")]
+    kept += [wiki_only(n, 70) for n in ("某某森林遊樂區", "某某保留區", "某某溫泉區", "某某鐵路")]
+
+    assert set(names(rank([*skipped, *kept], HERE, limit=9))) == {c.name for c in kept}
+
+
+def with_text(place, chars):
+    return dataclasses.replace(place, wiki_extract="字" * chars)
+
+
+def test_a_place_with_a_long_article_beats_a_nearer_one_with_nothing_to_tell():
+    ranked = rank([at("近", 50), with_text(at("有故事", 350, wiki=True), 2000)], HERE, limit=2)
+
+    assert names(ranked) == ["有故事", "近"]
+
+
+def test_a_little_more_text_does_not_beat_a_much_closer_place():
+    near, far = with_text(at("近", 50, wiki=True), 800), with_text(at("遠", 400, wiki=True), 1000)
+
+    assert names(rank([far, near], HERE, limit=2)) == ["近", "遠"]

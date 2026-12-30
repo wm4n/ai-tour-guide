@@ -1,5 +1,6 @@
 """景點排序：行進方向前方、有 Wikipedia 條目、距離近、主題不重複（設計文件第 7 節）。"""
 
+import re
 from collections.abc import Collection
 from dataclasses import dataclass
 
@@ -12,6 +13,8 @@ _W_DISTANCE = 1.0
 _W_DIRECTION = 0.35
 _W_WIKI = 0.35
 _W_STORY = 0.15
+_W_MATERIAL = 0.6
+_PLENTY_CHARS = 1500  # 條目這麼長就夠講一段完整的故事，再多不加分
 _THEME_PENALTY = 0.5
 _MIN_DIRECTION_DISTANCE_M = 15.0  # 太近時方位角沒有意義
 
@@ -26,6 +29,12 @@ _INFRASTRUCTURE_AMENITIES = frozenset({
     "drinking_water", "bus_station", "taxi", "atm", "bank", "post_box", "vending_machine",
     "charging_station", "waste_basket", "recycling", "shelter", "fuel", "motorcycle_parking",
 })  # fmt: skip
+# 有古蹟標籤或維基條目才值得講
+_OFFICE_AMENITIES = frozenset({"post_office", "social_facility", "nursing_home"})
+# 地圖上有人把公告當成地名（真實資料：「自行車道施工封閉至…」）
+_NOTICE_RE = re.compile(r"施工|封閉|封路|公告|暫停|停用")
+# 只有維基座標搜尋找到的，沒有 OSM 標籤可以判斷，只能看名稱：車站、行政區、道路
+_WIKI_ONLY_SKIP_RE = re.compile(r"(站|里|(?<!鐵)路|路.段|(?<![園街景樂留護泉])區)$")
 
 
 @dataclass(frozen=True)
@@ -54,13 +63,18 @@ def _has_story(candidate: Candidate) -> bool:
 
 
 def _eligible(candidate: Candidate) -> bool:
-    if not candidate.name.strip():
+    if not candidate.name.strip() or _NOTICE_RE.search(candidate.name):
+        return False
+    if candidate.id.startswith("wiki:") and _WIKI_ONLY_SKIP_RE.search(candidate.name):
         return False
     tags = candidate.tags
     if tags.get("amenity") in _INFRASTRUCTURE_AMENITIES:
         return False
     if any(tags.get(key) for key in _ALWAYS_ELIGIBLE_KEYS):
         return True
+    listed = candidate.wiki_title or tags.get("heritage")
+    if tags.get("amenity") in _OFFICE_AMENITIES and not listed:
+        return False
     if any(tags.get(key) for key in _NOT_ATTRACTION_KEYS):
         return False
     if tags.get("amenity") == "place_of_worship":
@@ -98,6 +112,7 @@ def rank(
             + _W_DIRECTION * _direction_score(location, bearing, distance)
             + (_W_WIKI if candidate.wiki_title or candidate.wiki_extract else 0.0)
             + (_W_STORY if _has_story(candidate) else 0.0)
+            + _W_MATERIAL * min(1.0, len(candidate.wiki_extract or "") / _PLENTY_CHARS)
         )
         scored.append(Ranked(candidate, score, distance, bearing))
 

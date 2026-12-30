@@ -594,7 +594,7 @@ TWO_PARAGRAPHS = "甲乙丙。\n\n庚辛壬。"  # 兩段各 40 個取樣，中�
 def test_answers_cap_long_pauses_when_the_voice_asks_for_it():
     pipeline, _ = make(chunk_chars=4, paragraph_gap_seconds=1.5, answer_max_pause_seconds=0.45)
 
-    result = pipeline.run(TWO_PARAGRAPHS, cap_pauses=True)
+    result = pipeline.run(TWO_PARAGRAPHS, answer=True)
 
     assert len(result.audio) == pytest.approx(40 + 450 + 40, abs=2 * 43)
 
@@ -610,7 +610,7 @@ def test_narration_keeps_its_pauses_even_when_the_voice_caps_answers():
 def test_answers_keep_their_pauses_for_a_voice_without_a_cap():
     pipeline, _ = make(chunk_chars=4, paragraph_gap_seconds=1.5)
 
-    result = pipeline.run(TWO_PARAGRAPHS, cap_pauses=True)
+    result = pipeline.run(TWO_PARAGRAPHS, answer=True)
 
     assert len(result.audio) == 40 + 1500 + 40
 
@@ -623,9 +623,9 @@ def test_a_new_voice_changes_the_answer_pause_cap_and_reaches_the_synthesizer():
     uncapped = ReferenceVoice(Path("b.wav"), "稿", "F2", 1.0, None)
 
     pipeline.use_voice(uncapped)
-    after_uncapped = pipeline.run(TWO_PARAGRAPHS, cap_pauses=True)
+    after_uncapped = pipeline.run(TWO_PARAGRAPHS, answer=True)
     pipeline.use_voice(capped)
-    after_capped = pipeline.run(TWO_PARAGRAPHS, cap_pauses=True)
+    after_capped = pipeline.run(TWO_PARAGRAPHS, answer=True)
 
     assert switched == [uncapped, capped]
     assert len(after_uncapped.audio) == 40 + 1500 + 40
@@ -637,7 +637,7 @@ def test_a_synthesizer_that_cannot_switch_voices_still_follows_the_pause_cap():
 
     pipeline.use_voice(ReferenceVoice(Path("a.wav"), "稿", "M1", 1.0, 0.45))
 
-    result = pipeline.run(TWO_PARAGRAPHS, cap_pauses=True)
+    result = pipeline.run(TWO_PARAGRAPHS, answer=True)
     assert len(result.audio) == pytest.approx(40 + 450 + 40, abs=2 * 43)
 
 
@@ -1067,3 +1067,93 @@ def test_complete_pieces_win_over_a_whole_sentence_that_lost_a_clause():
 
     assert chunk.status == "split"
     assert all(p.audio is not None for p in chunk.pieces)
+
+
+# ---- 回答問題：有人在等，大致唸對就播，不為一個字重做到底（#79）----
+
+
+def test_an_answer_accepts_the_first_nearly_right_version():
+    # M6 實測：句尾語助詞每次都被聽成另一個字，做了 10 次，兩分鐘都沒有聲音
+    pipeline = misreading("有啊右手邊就有個公園")
+
+    result = pipeline.run("有喔，右手邊就有個公園。", answer=True)
+
+    assert [c.status for c in result.chunks] == ["approx"]
+    assert len(result.chunks[0].attempts) == 1
+    assert result.audio_seconds > 0
+
+
+THREE_SENTENCES = "右手邊有個公園。廟口老街在它後面。走過去很近。"
+
+
+def bad_name(text):
+    return text.replace("廟口老街在它後面", "其他的事我真的完全都不知道")
+
+
+def test_an_answer_of_several_sentences_keeps_the_good_ones_when_one_never_comes_out():
+    wrong = {
+        (text, seed): bad_name(text)
+        for text in (THREE_SENTENCES, "廟口老街在它後面。")
+        for seed in PipelineConfig().seeds
+    }
+    pipeline, synth = make(wrong=wrong, chunk_chars=60)
+
+    [chunk] = pipeline.run(THREE_SENTENCES, answer=True).chunks
+
+    assert [p.text for p in chunk.pieces if p.audio is not None] == [
+        "右手邊有個公園。",
+        "走過去很近。",
+    ]
+    assert len(synth.calls) == 3 + 1 + 3 + 1  # 每一份都最多試三次
+
+
+@pytest.mark.parametrize(
+    ("right", "wrong"),
+    [("九點", "六點"), ("往左邊", "往右邊"), ("不能拍照", "能拍照")],
+)
+def test_an_answer_with_a_wrong_number_or_direction_is_tried_again(right, wrong):
+    text = f"我記得這裡是{right}，你可以先過去看看。"
+    pipeline, synth = make(wrong={(text, 1234): text.replace(right, wrong)})
+
+    [chunk] = pipeline.run(text, answer=True).chunks
+
+    assert chunk.status == "ok"
+    assert len(synth.calls) == 2
+
+
+def test_an_answer_that_is_too_far_off_is_tried_again():
+    text = "右手邊就有一個公園。"
+    pipeline, synth = make(wrong={(text, 1234): "右手邊就有甲乙丙。"})  # 錯了約三成
+
+    [chunk] = pipeline.run(text, answer=True).chunks
+
+    assert chunk.status == "ok"
+    assert len(synth.calls) == 2
+
+
+def test_an_answer_gives_up_after_a_few_tries_and_never_splits():
+    pipeline = misreading("完全聽不懂在說些什麼東西呢")
+
+    result = pipeline.run(CLAUSES_WITH_NAME, answer=True)
+
+    [chunk] = result.chunks
+    assert chunk.status == "skipped"
+    assert len(chunk.attempts) == 3
+    assert chunk.pieces == []
+
+
+def test_an_answer_retries_when_the_first_version_is_bad_and_keeps_the_best():
+    pipeline = misreading("切掉老鼠真的很難看喔", {7: "蚵寮老街真的很熱鬧喔"})
+
+    [chunk] = pipeline.run(STARTS_WITH_NAME, answer=True).chunks
+
+    assert chunk.status == "ok"
+    assert len(chunk.attempts) == 2
+
+
+def test_a_narration_still_retries_a_nearly_right_sentence():
+    pipeline = misreading("有啊右手邊就有個公園")
+
+    [chunk] = pipeline.run("有喔，右手邊就有個公園。").chunks
+
+    assert len(chunk.attempts) == len(PipelineConfig().seeds)

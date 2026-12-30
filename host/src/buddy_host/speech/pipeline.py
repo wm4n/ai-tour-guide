@@ -67,6 +67,9 @@ class PipelineConfig:
     # （短句的罕見地名錯兩個字就 0.2 以上；實測整句亂掉的版本在 0.4 以上）。
     # 分不出「只有地名唸壞」的版本，那種會收下，靠日誌找出來加進 text_prep 的對照表
     leaf_approx_cer: float = 0.35
+    # 回答問題時有人在等：CER 在這以內就播，最多做這麼多次，也不拆句（拆了要從頭再做好幾次）
+    answer_cer: float = 0.20
+    answer_tries: int = 3
     # 回答問題時把過長的停頓縮短，聽起來像聊天（聲音的 voice.toml 決定；None＝不壓）。
     # 主動介紹不壓：保留段落換氣，像在說故事
     answer_max_pause_seconds: float | None = None
@@ -138,6 +141,14 @@ class SpeechResult:
         }
 
 
+_KEY_CHARS_RE = re.compile(r"[零一二三四五六七八九十百千万不没左右东西南北]")
+
+
+def _key_chars(text: str) -> list[str]:
+    """聽錯了意思就不對的字；正規化之後是簡體、中文數字。"""
+    return _KEY_CHARS_RE.findall(normalize(text))
+
+
 class SpeechPipeline:
     def __init__(
         self,
@@ -168,11 +179,12 @@ class SpeechPipeline:
         text: str,
         unit_guard: Callable[[], AbstractContextManager] | None = None,
         *,
-        cap_pauses: bool = False,
+        answer: bool = False,
     ) -> SpeechResult:
         """`unit_guard`：每個合成單位（含它的換 seed 重試）開始前進入、做完離開；
         排程用，讓別的工作可以在單位之間插進來，而不會打斷正在合成的單位。
-        `cap_pauses`：這是回答問題，照 `answer_max_pause_seconds` 縮短過長的停頓。"""
+        `answer`：這是回答問題，有人在等。大致唸對就收，並照 `answer_max_pause_seconds`
+        縮短過長的停頓。"""
         started = self._clock()
         planned: list[tuple[str, float]] = []  # (合成單位, 它後面接多久的停頓)
         for paragraph in prepare_paragraphs(text):
@@ -185,7 +197,7 @@ class SpeechPipeline:
         pending_gap = 0.0
         for index, (chunk_text, gap_after) in enumerate(planned, start=1):
             with unit_guard() if unit_guard else nullcontext():
-                chunk = self._speak(chunk_text, opening=index == 1)
+                chunk = self._speak(chunk_text, opening=index == 1, answer=answer)
             chunks.append(chunk)
             _log_imperfect(chunk)
             if self._progress:
@@ -198,7 +210,7 @@ class SpeechPipeline:
             pending_gap = max(pending_gap, gap_after)  # 被跳過的單位不吞掉它那一段的停頓
         audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
         max_pause = self._config.answer_max_pause_seconds
-        if cap_pauses and max_pause is not None:
+        if answer and max_pause is not None:
             audio = shorten_pauses(audio, self._synth.sample_rate, max_pause)
         return SpeechResult(audio, self._synth.sample_rate, chunks, self._clock() - started)
 
@@ -213,10 +225,15 @@ class SpeechPipeline:
             out += [self._silence(self._config.gap_seconds), part]
         return np.concatenate(out)
 
-    def _speak(self, text: str, opening: bool = False) -> ChunkResult:
-        """換 seed 重試 → 全失敗就往下拆（段→句→分句）→ 還是不行就跳過。"""
+    def _speak(self, text: str, opening: bool = False, answer: bool = False) -> ChunkResult:
+        """換 seed 重試 → 全失敗就往下拆（段→句→分句）→ 還是不行就跳過。
+
+        回答問題時他正在等：大致唸對就收，整段都不能用才拆，而且只拆到句子。
+        """
         attempts: list[Attempt] = []
         seeds = self._config.seeds + (self._config.opening_extra_seeds if opening else ())
+        if answer:
+            seeds = self._config.seeds[: self._config.answer_tries]
         best: tuple[Attempt, np.ndarray] | None = None  # 句首沒問題、CER 最低的一版
         misread: tuple[Attempt, np.ndarray] | None = None  # 句首被退回的裡面，CER 最低的一版
         for seed in dict.fromkeys(seeds):
@@ -227,17 +244,23 @@ class SpeechPipeline:
             if attempt.rejected is None:
                 if best is None or attempt.cer < best[0].cer:
                     best = (attempt, audio)
+                if answer and self._good_enough_to_answer(text, attempt):
+                    return ChunkResult(text, "approx", attempts, audio=audio, kept=attempt)
             elif misread is None or attempt.cer < misread[0].cer:
                 misread = (attempt, audio)
 
         if best and best[0].cer <= self._config.approx_cer:
             return ChunkResult(text, "approx", attempts, audio=best[1], kept=best[0])
         split = _split_once(text) if self._config.split_on_failure else None
+        if answer:
+            whole = self._keep_best_or_skip(text, attempts, [], best, misread)
+            if whole.audio is not None or split is None or split[0] == "clause":
+                return whole
         if split is None:
             return self._keep_best_or_skip(text, attempts, [], best, misread)
 
         kind, pieces = split
-        results = [self._speak(piece, opening and i == 0) for i, piece in enumerate(pieces)]
+        results = [self._speak(piece, opening and i == 0, answer) for i, piece in enumerate(pieces)]
         good = [r.audio for r in results if r.audio is not None]
         complete = len(good) == len(results)
         # 拆成句子：只丟掉失敗的那句；拆成分句：少一個分句句子就不完整，改用整句唸得最好的一版。
@@ -268,6 +291,14 @@ class SpeechPipeline:
                 attempt, audio = candidate
                 return ChunkResult(text, "approx", attempts, pieces, audio, attempt)
         return ChunkResult(text, "skipped", attempts, pieces)
+
+    def _good_enough_to_answer(self, text: str, attempt: Attempt) -> bool:
+        """錯一兩個字可以，但數字、方位、「不」對不上會變成錯的答案，再試一次。"""
+        return (
+            bool(normalize(text))
+            and attempt.cer <= self._config.answer_cer
+            and _key_chars(text) == _key_chars(attempt.hypothesis)
+        )
 
     def threshold_for(self, text: str) -> float:
         if len(normalize(text)) <= self._config.short_text_chars:

@@ -50,7 +50,7 @@ class AnswerTurn:
                 self._started = True
                 with scheduler._cond:
                     scheduler._apply_pending_voice()
-            return scheduler._pipeline.run(text, cap_pauses=True)  # 回答像聊天，不拖長停頓
+            return scheduler._pipeline.run(text, answer=True)  # 有人在等，也不拖長停頓
         finally:
             with scheduler._cond:
                 self._running = False

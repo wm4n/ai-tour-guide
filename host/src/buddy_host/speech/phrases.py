@@ -10,7 +10,7 @@ python -m buddy_host.speech.phrases --finalize 1:42 2:42 ...
 
 python -m buddy_host.speech.phrases --voice <聲音> --auto [--max-seeds 8]
     不必人工挑選：每句試多個 seed，在通過驗收門檻的版本裡挑 CER 最低（同分取較短）的一版
-    → ~/.buddy-host/out/voice-phrases/<聲音鍵>/<編號>.wav（聲音鍵含語速與引擎，如 F2@1.2+omnivoice）
+    → ~/.buddy-host/out/voice-phrases/<聲音鍵>/<編號>.wav（聲音鍵含語速與引擎，如 F2@1+omnivoice）
     開頭是語氣詞的句子（嗯、喔）機器驗不準，通過的版本都另存在 candidates/<編號>_seed<seed>.wav，
     聽過覺得自動挑的不好，直接把喜歡的複製成 <編號>.wav。
     上面兩條人工流程的輸出目錄不受影響。某句沒有任何版本通過就不寫那一句，列出來並以非 0 結束。

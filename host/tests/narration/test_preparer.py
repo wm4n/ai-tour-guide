@@ -1399,7 +1399,7 @@ async def test_after_a_slow_synthesis_the_next_script_is_brief(tmp_path):
         [made] = await preparer.prepare(HERE, exclude_ids=done)
         done.add(made.candidate_id)
 
-    assert ["480" in r.prompt for r in parts["llm"].requests] == [True, False, True]
+    assert ["410" in r.prompt for r in parts["llm"].requests] == [True, False, True]
 
 
 async def test_a_brief_script_is_measured_against_the_brief_length(tmp_path):

@@ -87,8 +87,11 @@ def _is_thin(ctx: ScriptContext) -> bool:
 
 
 def script_chars(ctx: ScriptContext, brief: bool) -> tuple[int, int]:
-    """稿子要寫幾個字（下限、上限）。資料少或來不及做長的（`brief`）時寫短版。"""
-    return (150, 230) if _is_thin(ctx) or brief else (330, 480)
+    """稿子要寫幾個字（下限、上限）。資料少或來不及做長的（`brief`）時寫短版。
+
+    照 1.0 倍語速實測的每秒 4.6 字（含標點與停頓）換算；改語速時要一起改。
+    """
+    return (140, 205) if _is_thin(ctx) or brief else (280, 410)
 
 
 def build_script_request(

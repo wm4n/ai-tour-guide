@@ -363,7 +363,8 @@ class _Notes extends ConsumerWidget {
             note('剛才 App 被關掉了，已經接著同一趟。不走了就按「結束」。', id: 'tour-resumed'),
           if (tour.voiceChanging) note('這段播完就換，下一段準備中…', id: 'voice-changing'),
           if (asking && qa.mode != null) note(_modeLabel(qa.mode!)),
-          if (asking && qa.searchingWeb) note('正在上網查…', id: 'qa-searching'),
+          if (qa.phase == QaPhase.asking && qa.searchingWeb)
+            note('正在上網查…', id: 'qa-searching'),
           if (qa.quotaExhausted)
             note('Claude 額度用完了，這題先不回答', id: 'qa-quota', color: error),
           if (qa.error != null) note(qa.error!, id: 'qa-error', color: error),

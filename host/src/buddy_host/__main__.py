@@ -31,6 +31,7 @@ logger = logging.getLogger("buddy_host.main")  # 以 python -m 執行時 __name_
 PERSONA = Path(__file__).resolve().parents[2] / "config" / "buddy.md"
 DAY = 24 * 3600
 QA_LATENCY_LOG = "qa-latency.jsonl"
+QA_HISTORY = "qa-history.jsonl"
 # 閒置連線要比 App 留得久（dart:io HttpClient 閒置 15 秒才關），讓 App 先關。uvicorn 預設 5 秒
 # 正好撞上 App 每 5 秒的輪詢：App 拿剛被主機關掉的連線送出，就會斷線
 KEEP_ALIVE_SECONDS = 30
@@ -61,6 +62,7 @@ def build_real_services(max_llm_calls: int, config: HostConfig, journey: Journey
     from buddy_host.places.fetch import RetryingHttp
     from buddy_host.places.overpass import OverpassClient
     from buddy_host.places.wikipedia import WikipediaClient
+    from buddy_host.qa.history import QaHistory
     from buddy_host.qa.service import QaService
     from buddy_host.speech.engines import WhisperRecognizer, create_synthesizer
     from buddy_host.speech.pipeline import PipelineConfig, SpeechPipeline
@@ -104,7 +106,9 @@ def build_real_services(max_llm_calls: int, config: HostConfig, journey: Journey
             journey=journey,
             latency_log=UsageLog(home / QA_LATENCY_LOG),
             photos=open_photo_store(),
+            history=QaHistory(home / QA_HISTORY),
         )
+        service.purge_expired()
         service.clear_stored_audio()  # 上次執行留下的答案音檔
         return service
 

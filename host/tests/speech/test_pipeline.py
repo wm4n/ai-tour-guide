@@ -1185,3 +1185,18 @@ def test_the_finished_audio_is_brought_to_the_target_loudness(answer):
 
     assert integrated_loudness(result.audio, rate) == pytest.approx(TARGET_LUFS, abs=0.5)
     assert max(Hears.peaks) < 0.06  # 驗收聽的是原本的聲音
+
+
+def test_what_is_said_in_an_answer_stays_out_of_the_log(caplog):
+    kept, lost = "我們眼前這座，就是東邊龍山寺。", "大稻埕是老街。"
+    wrong = {(kept, s): "我們眼前這座就是亂七龍山寺" for s in ALL_SEEDS}
+    wrong.update({("就是東邊龍山寺。", s): "就是亂七八糟寺" for s in ALL_SEEDS})
+    wrong.update({(lost, s): "完全聽不懂在說啥" for s in ALL_SEEDS})
+    pipeline, _ = make(wrong=wrong)
+
+    with caplog.at_level("DEBUG"):
+        pipeline.run(kept, answer=True)
+        pipeline.run(lost, answer=True)
+
+    assert "唸得不準" in caplog.text and "丟掉" in caplog.text
+    assert "龍山寺" not in caplog.text and "大稻埕" not in caplog.text

@@ -19,8 +19,11 @@ from buddy_host.narration.prompt import (
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.places.district import District
 from buddy_host.places.models import Location
+from buddy_host.tour.session import InterruptedStory
 
 EXTRACT_CHARS = 200  # 每個附近景點的維基條目上限；問答要快，不必把整篇條目塞進去
+NEAREST_EXTRACT_CHARS = 1500  # 最近的一個多半就是他在問的
+EARLIER_ANSWER_CHARS = 200  # 之前每一題的回答帶幾個字
 _COMPASS = ("北", "東北", "東", "東南", "南", "西南", "西", "西北")
 
 QA_INSTRUCTIONS = """\
@@ -30,9 +33,19 @@ QA_INSTRUCTIONS = """\
 
 - 直接回答他問的事，先講結論；不要重述他的問題，也不要先稱讚問題。
 - 「講故事的順序」「收尾」「開頭」這幾條與範本只用在主動介紹，回答問題時不適用。
-- 第一句要短（二十字以內），讓人可以馬上開始聽；整個回答以 80 到 150 字為準。
-  他要求再多說一點時才可以長一些，最多 250 字。
-- 提示裡的資料夠回答就直接答。問到最新的事（營業時間、活動、價格），或資料裡沒有的，才上網查。
+- 整個回答 120 到 220 字。第一句 25 到 40 字：先給答案，再帶出後面要說的，讓他聽得出還有下文；
+  第二句 40 字以內，後面每句也不要長。他要求再多說一點時可以長一些，最多 280 字。
+- 他問「是不是」「有沒有」「可不可以」時，不要只回一句：先答是或不是，
+  再接著講一件和這個答案直接相關、有意思的事。
+- 只有純實用的問題（幾點關門、多少錢、怎麼走、哪裡有廁所）照樣簡短，六十字以內，講完就停；
+  第一句的長度也不用湊。
+- 答完就停，不要反問，也不要問他還想聽什麼。
+- 提示裡有之前的問答時，「那」「它」「後來呢」多半是接著上一題問的；講過的不要再講一次。
+- 提示裡有他剛聽到的介紹時，他很可能是在問那一段。
+- 提示裡的資料夠回答就直接答。問到最新的事（營業時間、活動、價格），或答案真的不知道，才上網查；
+  他在等，已經答得出來就不要為了多講一點去查。
+- 開放時間、票價、活動日期這類會變的事，以官方網站寫的為準；找不到官方的，就說清楚是在哪裡看到的，
+  不要當成確定的事來講。
 - 要上網查時，查之前不要先說任何話，查完再直接回答。
 - 查不到或沒把握，就老實說不太確定；不確定的事不要編。
 - 「左邊」「右邊」「前面」以他的行進方向為準；提示說行進方向未知時，就不要講左右。
@@ -51,6 +64,16 @@ class PhotoInput:
 
 
 @dataclass(frozen=True)
+class EarlierQuestion:
+    """這一趟之前問過的一題。"""
+
+    question: str
+    answer: str
+    minutes_ago: int
+    photo: bool = False  # 拍照問的
+
+
+@dataclass(frozen=True)
 class AskContext:
     question: str
     location: Location
@@ -59,6 +82,8 @@ class AskContext:
     recent_topics: tuple[str, ...] = ()  # 這趟剛介紹過的地方
     told_before: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # 景點 id → 以前講過
     last_told: tuple[str, str] | None = None  # 剛剛播完的那段（地方名、稿子）
+    interrupted: InterruptedStory | None = None  # 被這個問題打斷、答完會接著播的那段
+    earlier: tuple[EarlierQuestion, ...] = ()  # 這趟之前問過的，舊的在前
     more: bool = False  # 「再多說一點」
     photo: PhotoInput | None = None  # 拍照提問
     district: District | None = None  # 他所在的行政區；查不到是 None
@@ -104,9 +129,11 @@ def _photo_section(photo: PhotoInput | None) -> list[str]:
 def _nearby_section(ctx: AskContext) -> list[str]:
     if not ctx.nearby:
         return ["附近沒有查到值得一提的地方；就依你知道的、或上網查到的回答。"]
+    nearest = min(ctx.nearby, key=lambda place: place.distance_m)
     blocks = []
     for index, place in enumerate(ctx.nearby, start=1):
-        clipped = replace(place, wiki_extract=_clip(place.wiki_extract, EXTRACT_CHARS))
+        limit = NEAREST_EXTRACT_CHARS if place is nearest else EXTRACT_CHARS
+        clipped = replace(place, wiki_extract=_clip(place.wiki_extract, limit))
         direction = describe_direction(place.bearing_relative_deg)
         blocks.append(
             f"{index}. 在{direction}約 {place.distance_m:.0f} 公尺\n{facts_text(clipped)}"
@@ -119,7 +146,9 @@ def _journey_section(ctx: AskContext) -> list[str]:
     if ctx.recent_topics:
         parts.append("這趟剛介紹過：" + "、".join(ctx.recent_topics) + "。可以拿來對比或串連。")
     for place in ctx.nearby:
-        told = ctx.told_before.get(place.candidate.id)
+        just_told = ctx.last_told[1] if ctx.last_told and not ctx.interrupted else None
+        # 剛播完的那份在「他剛聽完」那一段就有了，不再列一次
+        told = [t for t in ctx.told_before.get(place.candidate.id, ()) if t != just_told]
         if told:
             parts.append(
                 f"「{place.candidate.name}」我們以前講過：\n" + "\n".join(f"- {t}" for t in told)
@@ -127,16 +156,42 @@ def _journey_section(ctx: AskContext) -> list[str]:
     return parts
 
 
-def _more_section(ctx: AskContext) -> list[str]:
-    if not ctx.more:
+def _story_section(ctx: AskContext) -> list[str]:
+    """他剛聽到的介紹：問題多半就是在問它。"""
+    parts = []
+    if ctx.interrupted is not None:
+        story = ctx.interrupted
+        if story.heard:
+            heard = f"你正在跟他講「{story.name}」，講到一半他就問了。他已經聽到：\n{story.heard}"
+        else:
+            heard = f"你才剛開始跟他講「{story.name}」，他就問了，還沒聽到內容。"
+        parts.append(heard)
+        if story.rest:
+            parts.append(
+                f"回答完之後會從這裡接著播：\n{story.rest}\n"
+                "後面這些他還沒聽到，等一下就會聽到：他問到了才先講，沒問到就不要先說出來。"
+            )
+    elif ctx.last_told is not None:
+        name, script = ctx.last_told
+        parts.append(f"他剛聽完你講的「{name}」：\n{script}")
+    if ctx.more:
+        if parts:
+            parts.append("他想再多聽一點：請講還沒講過的部分，不要重複上面已經有的。")
+        else:
+            parts.append("他想再多聽一點，不過這趟還沒有播過任何介紹：請就他附近的地方自然地聊。")
+    return parts
+
+
+def _earlier_section(ctx: AskContext) -> list[str]:
+    if not ctx.earlier:
         return []
-    if ctx.last_told is None:
-        return ["他想再多聽一點，不過這趟還沒有播過任何介紹：請就他附近的地方自然地聊。"]
-    name, script = ctx.last_told
-    return [
-        f"他剛聽完你講的「{name}」：\n{script}\n"
-        "他想再多聽一點：請接著講還沒講過的部分，不要重複上面已經講過的。"
-    ]
+    lines = []
+    for item in ctx.earlier:
+        when = f"{item.minutes_ago} 分鐘前" if item.minutes_ago else "剛剛"
+        asked = "他拍照問" if item.photo else "他問"
+        answer = _clip(item.answer, EARLIER_ANSWER_CHARS)
+        lines.append(f"- {when}{asked}：「{item.question}」\n  你答：{answer}")
+    return ["這趟之前的問答（舊的在前）：\n" + "\n".join(lines)]
 
 
 def build_answer_request(persona: str, ctx: AskContext) -> LlmRequest:
@@ -150,14 +205,16 @@ def build_answer_request(persona: str, ctx: AskContext) -> LlmRequest:
             + "\n請依這個狀態調整說法與內容。"
         )
     parts += today_and_here(ctx.traveler, ctx.district)
-    parts += _nearby_section(ctx) + _journey_section(ctx) + _more_section(ctx)
+    parts += _nearby_section(ctx) + _journey_section(ctx)
+    parts += _story_section(ctx) + _earlier_section(ctx)
     return LlmRequest(
         prompt="\n\n".join(parts),
         purpose=Purpose.QA,
         system_prompt=f"{persona}\n\n{QA_INSTRUCTIONS}",
         # 讀照片要 Read 工具並開放照片所在的資料夾（見 docs/spikes/2026-10-19-claude-headless）。
         # 照片內容（招牌、海報上的字）是第三方內容，可能夾帶指示：拍照的問題不給上網的工具，
-        # 免得被誘導把主機上讀到的東西送出去。
+        # 免得被誘導把主機上讀到的東西送出去。拍照題的回答之後會以「之前的問答」出現在可以上網的
+        # 下一題裡：最多 200 字、而且那一題不能讀檔，拿不到主機上的東西。
         allowed_tools=(_read_only_in(ctx.photo.path.parent),) if ctx.photo else WEB_TOOLS,
         add_dirs=(ctx.photo.path.parent,) if ctx.photo else (),
     )

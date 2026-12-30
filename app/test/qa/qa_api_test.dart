@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:buddy_tour/host/host_settings.dart';
@@ -72,6 +73,40 @@ void main() {
       'local_time': '2026-10-20T15:04:09+08:00',
       'more': false,
     });
+  });
+
+  test('a question that interrupts a story says which one and where', () async {
+    final bodies = <Object?>[];
+    final api = apiWith((request) async {
+      bodies.add(jsonDecode(request.body));
+      return http.Response('{"id":"a1"}', 200);
+    });
+    const interrupted = (
+      id: 'wiki:迪化街',
+      at: Duration(seconds: 12, milliseconds: 500),
+    );
+
+    await api.ask(
+      settings,
+      '那間廟拜的是誰？',
+      fix,
+      traveler,
+      interrupted: interrupted,
+    );
+    await api.askPhoto(
+      settings,
+      '這是什麼？',
+      fix,
+      traveler,
+      Uint8List(3),
+      interrupted: interrupted,
+    );
+
+    // 主機的測試也用這份內容，確認收得下
+    final contract = File('../contract/qa-ask-request.json').readAsStringSync();
+    expect(bodies.first, jsonDecode(contract));
+    expect((bodies.last! as Map)['interrupted_id'], 'wiki:迪化街');
+    expect((bodies.last! as Map)['interrupted_seconds'], 12.5);
   });
 
   test('asking for more sets the flag', () async {

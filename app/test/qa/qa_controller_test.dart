@@ -884,6 +884,39 @@ void main() {
   });
 
   group('with the tour', () {
+    test('the host is told which story the question interrupted', () async {
+      final h = await makeQaHarness();
+      h.qaApi.answers = [poll(status: AnswerStatus.done)];
+      await h.ask(); // 還沒有介紹在播
+      h.tourApi.queue([
+        const NarrationInfo(
+          seq: 1,
+          id: 'A',
+          name: '景點A',
+          lat: placeLat,
+          lon: placeLon,
+          audioSeconds: 30,
+          unitStarts: [0, 1.5, 4],
+        ),
+      ]);
+      h.location.controller.add(nearFix());
+      await h.settle();
+      await h.tour.tick();
+      await h.settle();
+      expect(h.narrationPlayer.played, ['A']);
+
+      h.narrationPlayer.positionNow = const Duration(seconds: 3);
+      await h.ask();
+      await h.qa.askWithPhoto();
+      await h.settle();
+
+      // 從被打斷那一句的開頭接著播，所以他聽過的是到那裡為止
+      const interrupted = (id: 'A', at: Duration(milliseconds: 1500));
+      expect(h.qaApi.interrupted.first, isNull);
+      expect(h.qaApi.interrupted.sublist(1), everyElement(interrupted));
+      expect(h.qaApi.interrupted, hasLength(3));
+    });
+
     test('a narration that is ready waits until the answer is done', () async {
       final h = await makeQaHarness();
       h.tourApi.queue([info('A')]);

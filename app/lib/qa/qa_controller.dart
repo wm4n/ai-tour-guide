@@ -299,6 +299,7 @@ class QaController extends Notifier<QaState> {
             position,
             ref.read(travelerProvider),
             more: isMoreRequest(heard),
+            interrupted: ref.read(tourProvider.notifier).interruptedNarration,
           ),
     );
   }
@@ -348,6 +349,7 @@ class QaController extends Notifier<QaState> {
             ref.read(travelerProvider),
             photo!,
             compassHeading: compass,
+            interrupted: ref.read(tourProvider.notifier).interruptedNarration,
           ),
     );
   }

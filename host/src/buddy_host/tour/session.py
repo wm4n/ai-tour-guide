@@ -25,6 +25,7 @@ import asyncio
 import dataclasses
 import logging
 import math
+import re
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -52,6 +53,8 @@ from buddy_host.speech.units import unit_starts
 from buddy_host.tour.journey import JourneyMemory, Trip
 
 logger = logging.getLogger(__name__)
+
+_SENTENCE_END_RE = re.compile(r"[。！？]+[」』）)”\"]*|\n+")
 
 DEFAULT_REPREPARE_DISTANCE_M = 250.0
 DEFAULT_RETRY_AFTER_FAILURE_S = 60.0
@@ -158,6 +161,26 @@ def _recap_of(trip: Trip) -> TourRecap:
 class StartOutcome:
     resumed: bool  # 接續了上一趟（重開 App 時距離上次活動不到 2 小時）
     abandoned: TourRecap | None  # 上一趟沒按結束就被丟下了：呼叫端替它寫用量報告
+
+
+@dataclass(frozen=True)
+class InterruptedStory:
+    """被問題打斷的介紹：他聽過的，和答完會接著播的。"""
+
+    name: str
+    heard: str
+    rest: str
+
+
+def split_story(script: str, fraction: float) -> tuple[str, str]:
+    """播到 `fraction`（0～1）時聽過的與還沒播的，切在最近的句子交界。
+
+    音檔只知道各句的起點時間，不知道是哪一句：語速很平均，用字數比例找最近的交界就夠準。
+    """
+    ends = [0, *(match.end() for match in _SENTENCE_END_RE.finditer(script)), len(script)]
+    target = len(script) * min(1.0, max(0.0, fraction))
+    cut = min(ends, key=lambda end: abs(end - target))
+    return script[:cut].strip(), script[cut:].strip()
 
 
 @dataclass(frozen=True)
@@ -326,6 +349,13 @@ class TourSession:
         told_at = self._wall_clock() - seconds_ago
         self._journey.record_told(told_at, item.candidate_id, item.name, item.script)
         return True
+
+    def interrupted_story(self, narration_id: str, seconds: float) -> InterruptedStory | None:
+        """App 說這段播到 `seconds` 秒被打斷；不認得的（主機重啟過）是 None。"""
+        item = self._published.get(narration_id)
+        if item is None or item.audio_seconds <= 0:
+            return None
+        return InterruptedStory(item.name, *split_story(item.script, seconds / item.audio_seconds))
 
     def change_voice(self, voice_key: str, *, playing_id: str | None = None) -> None:
         """之後的介紹改用這個聲音；連續切換以最後一次為準。

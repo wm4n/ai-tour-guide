@@ -138,6 +138,10 @@ else:
     )
     reply = "你好，這是串流回覆。"
 
+if mode == "error_midway":
+    emit({"type": "result", "subtype": "error_during_execution", "is_error": True})
+    sys.exit(1)
+
 emit(
     {
         "type": "result",

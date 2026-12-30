@@ -104,6 +104,7 @@ typedef AskedPhoto = ({
 class FakeQaApi implements QaApi {
   final asked = <AskedQuestion>[];
   final askedPhotos = <AskedPhoto>[];
+  final interrupted = <InterruptedAt?>[]; // 每一題（含拍照）帶上的被打斷的介紹
   Object? askError;
   Completer<void>? askGate;
   var answers = <AnswerPoll>[poll()]; // 依序回傳；剩最後一個時一直回它
@@ -124,10 +125,12 @@ class FakeQaApi implements QaApi {
     PositionFix fix,
     TravelerState traveler, {
     bool more = false,
+    InterruptedAt? interrupted,
   }) async {
     await askGate?.future;
     if (askError != null) throw askError!;
     asked.add((question: question, more: more, fix: fix, traveler: traveler));
+    this.interrupted.add(interrupted);
     return 'a${asked.length}';
   }
 
@@ -139,6 +142,7 @@ class FakeQaApi implements QaApi {
     TravelerState traveler,
     Uint8List image, {
     double? compassHeading,
+    InterruptedAt? interrupted,
   }) async {
     await askGate?.future;
     if (askError != null) throw askError!;
@@ -148,6 +152,7 @@ class FakeQaApi implements QaApi {
       compassHeading: compassHeading,
       fix: fix,
     ));
+    this.interrupted.add(interrupted);
     return 'p${askedPhotos.length}';
   }
 

@@ -200,7 +200,7 @@ class SpeechPipeline:
             with unit_guard() if unit_guard else nullcontext():
                 chunk = self._speak(chunk_text, opening=index == 1, answer=answer)
             chunks.append(chunk)
-            _log_imperfect(chunk)
+            _log_imperfect(chunk, answer=answer)
             if self._progress:
                 self._progress(index, len(planned), chunk)
             if chunk.audio is not None:
@@ -413,9 +413,20 @@ def _starts_like(heard: str, expected: list[tuple[str, str]]) -> bool:
     return len(heard) >= len(expected) and all(map(sounds_same, expected, heard))
 
 
-def _log_imperfect(chunk: ChunkResult) -> None:
-    """丟掉的句子、與收下但唸得不準的句子都留紀錄：新的唸錯地名要靠這個找出來。"""
-    if chunk.status == "skipped":
+def _log_imperfect(chunk: ChunkResult, *, answer: bool = False) -> None:
+    """丟掉的句子、與收下但唸得不準的句子都留紀錄：新的唸錯地名要靠這個找出來。
+
+    回答使用者問題的（`answer`）只記發生了什麼：問答的原文不進日誌。
+    """
+    if answer:
+        if chunk.status == "skipped":
+            logger.warning("回答有一句合成一直不過，丟掉了")
+        elif chunk.status == "approx":
+            logger.info("回答有一句唸得不準但收下")
+        elif chunk.status == "split":
+            for piece in chunk.pieces:
+                _log_imperfect(piece, answer=True)
+    elif chunk.status == "skipped":
         logger.warning("合成一直不過，丟掉這一句：%s", chunk.text)
     elif chunk.status == "approx":
         heard = chunk.kept.hypothesis if chunk.kept else ""

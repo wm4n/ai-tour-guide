@@ -9,10 +9,12 @@ from buddy_host.places.models import Candidate, Location
 from buddy_host.qa.prompt import (
     QA_INSTRUCTIONS,
     AskContext,
+    EarlierQuestion,
     PhotoInput,
     build_answer_request,
     describe_compass,
 )
+from buddy_host.tour.session import InterruptedStory
 
 PERSONA = "你是小花。"
 HERE = Location(25.056, 121.51, heading_deg=200.0)
@@ -83,7 +85,7 @@ def test_traveler_state_is_included_when_known():
 
 
 def test_nearby_places_carry_distance_direction_and_a_clipped_summary():
-    long_extract = "很長的摘要。" * 100
+    long_extract = "很長的摘要。" * 400
     nearby = (place(extract=long_extract, distance_m=120, bearing_relative_deg=0),)
 
     prompt = build(nearby=nearby).prompt
@@ -110,10 +112,85 @@ def test_the_journey_summary_comes_along():
     assert "無關" not in prompt  # 只帶附近景點的
 
 
-def test_a_plain_question_does_not_mention_the_last_narration():
+def test_a_plain_question_can_be_about_what_was_just_told():
     prompt = build(last_told=("迪化街", "迪化街的稿子")).prompt
 
-    assert "迪化街的稿子" not in prompt
+    assert "剛聽完" in prompt and "迪化街的稿子" in prompt
+    assert "多聽一點" not in prompt  # 他只是問問題
+
+
+def test_a_question_that_interrupts_a_story_says_what_he_heard_and_what_is_still_to_come():
+    story = InterruptedStory("迪化街", heard="前半段。", rest="後半段。")
+
+    prompt = build(interrupted=story, last_told=("永樂市場", "更早的稿子")).prompt
+
+    assert "「迪化街」" in prompt
+    assert prompt.index("前半段。") < prompt.index("後半段。")
+    assert "接著播" in prompt
+    assert "更早的稿子" not in prompt  # 他問的不是更早那一段
+
+
+def test_a_story_interrupted_at_its_very_start_has_nothing_heard_yet():
+    prompt = build(interrupted=InterruptedStory("迪化街", heard="", rest="整段。")).prompt
+
+    assert "才剛開始" in prompt and "整段。" in prompt
+
+
+def test_asking_for_more_in_the_middle_of_a_story_leaves_the_rest_for_the_story():
+    story = InterruptedStory("迪化街", heard="前半段。", rest="後半段。")
+
+    prompt = build(question="再多說一點", more=True, interrupted=story).prompt
+
+    assert "多聽一點" in prompt and "還沒有播過" not in prompt
+
+
+def test_earlier_questions_of_the_trip_come_along_clipped():
+    earlier = (
+        EarlierQuestion("這間廟拜誰？", "拜城隍爺。" + "很長的回答" * 100, minutes_ago=6),
+        EarlierQuestion("可以求姻緣嗎？", "可以。", minutes_ago=0),
+    )
+
+    prompt = build(question="那後來呢？", earlier=earlier).prompt
+
+    assert prompt.index("這間廟拜誰？") < prompt.index("可以求姻緣嗎？")
+    assert "6 分鐘前" in prompt and "剛剛" in prompt
+    assert "很長的回答" * 10 in prompt and "很長的回答" * 50 not in prompt
+
+
+def test_an_earlier_photo_question_says_it_was_about_a_photo():
+    earlier = (EarlierQuestion("這是什麼？", "一座石獅。", minutes_ago=2, photo=True),)
+
+    assert "拍照問" in build(question="它幾歲了？", earlier=earlier).prompt
+
+
+def test_the_story_he_just_heard_is_not_repeated_as_something_told_before():
+    told = {"wiki:霞海城隍廟": ("上次的稿子", "剛播完的稿子")}
+
+    prompt = build(
+        nearby=(place(),), told_before=told, last_told=("霞海城隍廟", "剛播完的稿子")
+    ).prompt
+
+    assert prompt.count("剛播完的稿子") == 1 and "上次的稿子" in prompt
+
+
+def test_the_nearest_place_gets_a_longer_summary_than_the_others():
+    long_extract = "字" * 3000
+    nearby = (
+        place("遠的廟", extract=long_extract, distance_m=300),
+        place("近的廟", extract=long_extract, distance_m=20, bearing_relative_deg=None),
+    )
+
+    far, near = build(nearby=nearby).prompt.split("近的廟")
+
+    assert far.count("字") < 250
+    assert 1400 < near.count("字") < 1600
+
+
+def test_the_instructions_ask_for_more_than_a_bare_yes_or_no():
+    assert "是不是" in QA_INSTRUCTIONS and "120 到 220 字" in QA_INSTRUCTIONS
+    assert "六十字以內" in QA_INSTRUCTIONS  # 純實用的問題照樣簡短
+    assert "官方網站" in QA_INSTRUCTIONS
+    assert "不要為了多講一點去查" in QA_INSTRUCTIONS  # 上網一次要多等十幾秒
 
 
 def test_asking_for_more_hands_over_what_was_just_told():

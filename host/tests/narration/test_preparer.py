@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import json
 import shutil
 import threading
@@ -1322,3 +1323,27 @@ async def test_the_place_with_a_story_is_chosen_over_nearer_ones_with_none(tmp_p
 
     assert [p.name for p in prepared] == ["有故事的廟"]
     assert "發生過一件怪事" in parts["llm"].requests[0].prompt
+
+
+async def test_one_place_can_be_asked_for(tmp_path):
+    preparer, _ = make(tmp_path, [osm("A", 100), osm("B", 150)])
+
+    assert len(await preparer.prepare(HERE, limit=1)) == 1
+
+
+async def test_after_a_slow_synthesis_the_next_script_is_brief(tmp_path):
+    class Slow(FakeSpeech):
+        def run(self, text):
+            took = 7.0 if not self.texts else 3.0  # 做出 3 秒的聲音
+            return dataclasses.replace(super().run(text), wall_seconds=took)
+
+    facts = {name: "很久以前，這裡發生過一件怪事。" * 30 for name in "ABC"}
+    cands = [osm(name, 100 + i, wiki_title=name) for i, name in enumerate("ABC")]
+    preparer, parts = make(tmp_path, cands, FakeWiki(summaries=facts), speech=Slow(), limit=1)
+
+    done = set()
+    for _ in range(3):
+        [made] = await preparer.prepare(HERE, exclude_ids=done)
+        done.add(made.candidate_id)
+
+    assert ["480" in r.prompt for r in parts["llm"].requests] == [True, False, True]

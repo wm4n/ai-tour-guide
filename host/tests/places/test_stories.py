@@ -46,14 +46,24 @@ async def test_nothing_found_is_none():
     assert await find_article(Wiki(None, "完全無關"), place()) is None
 
 
-async def test_a_failing_lookup_keeps_the_place_without_a_text():
+async def test_a_failed_lookup_is_told_apart_from_having_no_article():
     class Broken(Wiki):
         async def article(self, title):
-            raise RuntimeError("維基掛了")
+            if title == "壞掉":
+                raise RuntimeError("太多請求")
+            return None
 
-    item = Ranked(place(wiki_title="迪化街"), 1.0, 100, 0)
+    items = [Ranked(place(t, wiki_title=t), 1.0, 100, 0) for t in ("壞掉", "沒有條目")]
 
-    [result] = await with_articles(Broken(None), [item])
+    found, failures = await with_articles(Broken(None), items)
 
-    assert result.candidate.wiki_extract is None
-    assert result.score == 1.0
+    assert [item.candidate.name for item in found] == ["壞掉", "沒有條目"]
+    assert list(failures) == ["osm:node:壞掉"]
+
+
+async def test_the_title_that_was_found_is_kept():
+    article = WikiArticle("福德宮", "廟。", 25.0, 121.5)
+
+    [item], _ = await with_articles(Wiki(article, "福德宮"), [Ranked(place(), 1.0, 100, 0)])
+
+    assert (item.candidate.wiki_title, item.candidate.wiki_extract) == ("福德宮", "廟。")

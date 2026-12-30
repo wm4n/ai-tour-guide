@@ -176,7 +176,9 @@ def test_a_historic_post_office_is_still_a_place_to_visit():
     listed = at("老郵局", 50, tags={**office, "historic": "building"})
     written_about = at("有條目的郵局", 60, tags={**office, "wikidata": "Q1"}, wiki=True)
 
-    assert len(rank([listed, written_about], HERE, limit=9)) == 2
+    protected = at("古蹟郵局", 70, tags={**office, "heritage": "4"})
+
+    assert len(rank([listed, written_about, protected], HERE, limit=9)) == 3
 
 
 def test_stations_districts_and_roads_known_only_from_wikipedia_are_skipped():
@@ -185,6 +187,7 @@ def test_stations_districts_and_roads_known_only_from_wikipedia_are_skipped():
 
     skipped = [wiki_only(n, 50) for n in ("某某站", "某某里", "某某區", "某某路", "某某路一段")]
     kept = [wiki_only(n, 60) for n in ("某某街", "某某文化園區", "某某歷史街區", "某某公園")]
+    kept += [wiki_only(n, 70) for n in ("某某森林遊樂區", "某某保留區", "某某溫泉區", "某某鐵路")]
 
     assert set(names(rank([*skipped, *kept], HERE, limit=9))) == {c.name for c in kept}
 

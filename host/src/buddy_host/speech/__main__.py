@@ -51,7 +51,7 @@ def main() -> None:
         print(f"[{index}/{total}] {sentence.status} ({tries}) {sentence.text[:20]}", flush=True)
 
     result = SpeechPipeline(synthesizer, recognizer, config, progress=show).run(
-        text, cap_pauses=args.answer
+        text, answer=args.answer
     )
     wav_path, log_path = write_outputs(result, args.out_dir, args.name)
 

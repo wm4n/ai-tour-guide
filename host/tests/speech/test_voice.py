@@ -148,6 +148,8 @@ def test_settings_file_may_name_and_describe_the_voice(tmp_path: Path):
     [
         ("display_name = ''\n", "display_name"),
         ("display_name = 3\n", "display_name"),
+        ("character = ''\n", "character"),
+        ("character = 3\n", "character"),
         ("description = ['a']\n", "description"),
     ],
 )

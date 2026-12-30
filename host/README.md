@@ -88,12 +88,14 @@ speed = 1.0                      # 語速倍率（0.5～2.0），主動介紹與
 answer_max_pause_seconds = 0.45  # 只有回答問題時，超過這個長度的停頓縮到這個長度
 display_name = "示範女聲"              # App 上顯示的名稱（預設為資料夾名）
 description = "女聲・溫暖"          # App 上的簡短描述
+character = "curls"              # App 主畫面的人物：shades（墨鏡）或 curls（捲髮眼鏡）；沒寫用 shades
 ```
 
 - **App 的聲音清單**：只列出有 `voice.toml` 的資料夾（篩選時留下的候選不列）。
-  `GET /v1/voices` 回傳每個聲音的 `name`（資料夾名）、`display_name`、`description`、
+  `GET /v1/voices` 回傳每個聲音的 `name`（資料夾名）、`display_name`、`description`、`character`、
   `key`（聲音鍵）、`phrases_ready`（目前語速的固定短句是否都已產生），以及目前使用中的 `current`；
-  每次請求都重讀硬碟，改了名稱、描述、語速不必重啟。`voice.toml` 寫壞的聲音只略過那一個。
+  每次請求都重讀硬碟，改了名稱、描述、語速不必重啟。`voice.toml` 寫壞的聲音只略過那一個
+  （不認得的欄位也算寫壞：`character` 要先更新主機程式再加）。
   `GET /v1/voices/{name}/phrases/{number}` 下載某聲音目前語速的某句短句（不存在回 404）。
   `current` 是 App 最後選的聲音（見下方「換聲音」）。都需要 `X-Buddy-Token`。
 

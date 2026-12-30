@@ -59,6 +59,7 @@ class VoiceSettings:
     answer_max_pause_seconds: float | None = None
     display_name: str | None = None
     description: str = ""
+    character: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,7 @@ class VoiceProfile:
     name: str
     display_name: str
     description: str
+    character: str | None  # App 主畫面上的人物；App 不認得或沒寫就用預設的那位
     key: str
 
 
@@ -118,6 +120,7 @@ def list_voices(voices_dir: Path, engine: str) -> list[VoiceProfile]:
                 name=folder.name,
                 display_name=settings.display_name or folder.name,
                 description=settings.description,
+                character=settings.character,
                 key=voice_key(folder.name, settings.speed, engine),
             )
         )
@@ -161,7 +164,8 @@ def _load_settings(path: Path) -> VoiceSettings:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as error:
         raise VoiceError(f"{path} 格式錯誤：{error}") from error
-    unknown = set(raw) - {"speed", "answer_max_pause_seconds", "display_name", "description"}
+    known = {"speed", "answer_max_pause_seconds", "display_name", "description", "character"}
+    unknown = set(raw) - known
     if unknown:
         raise VoiceError(f"{path} 有不認得的設定：{', '.join(sorted(unknown))}")
 
@@ -176,9 +180,8 @@ def _load_settings(path: Path) -> VoiceSettings:
             f"{path} 的 answer_max_pause_seconds 要是大於 0 的秒數，收到 {max_pause!r}"
         )
 
-    display_name = raw.get("display_name")
-    if display_name is not None and (not isinstance(display_name, str) or not display_name.strip()):
-        raise VoiceError(f"{path} 的 display_name 要是非空的文字，收到 {display_name!r}")
+    display_name = _optional_text(raw, "display_name", path)
+    character = _optional_text(raw, "character", path)
 
     description = raw.get("description", "")
     if not isinstance(description, str):
@@ -187,9 +190,19 @@ def _load_settings(path: Path) -> VoiceSettings:
     return VoiceSettings(
         float(speed),
         None if max_pause is None else float(max_pause),
-        None if display_name is None else display_name.strip(),
+        display_name,
         description.strip(),
+        character,
     )
+
+
+def _optional_text(raw: dict, key: str, path: Path) -> str | None:
+    value = raw.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise VoiceError(f"{path} 的 {key} 要是非空的文字，收到 {value!r}")
+    return value.strip()
 
 
 def _is_number(value: object) -> bool:

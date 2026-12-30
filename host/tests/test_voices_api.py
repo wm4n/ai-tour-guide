@@ -15,7 +15,9 @@ from buddy_host.tour.journey import JourneyMemory
 
 TOKEN = {"X-Buddy-Token": "s3cret"}
 CONTRACT = Path(__file__).parents[2] / "contract"
-F2_TOML = "speed = 1.2\ndisplay_name = '示範女聲'\ndescription = '女聲・溫暖'\n"
+F2_TOML = (
+    "speed = 1.2\ndisplay_name = '示範女聲'\ndescription = '女聲・溫暖'\ncharacter = 'curls'\n"
+)
 M1_TOML = "speed = 1.2\ndisplay_name = '示範男聲'\ndescription = '男聲・沉穩'\n"
 
 
@@ -74,6 +76,7 @@ def test_lists_the_voices_with_phrases_readiness_and_the_current_voice(tmp_path)
                 "name": "F2",
                 "display_name": "示範女聲",
                 "description": "女聲・溫暖",
+                "character": "curls",
                 "key": "F2@1.2",
                 "phrases_ready": True,
             },
@@ -81,6 +84,7 @@ def test_lists_the_voices_with_phrases_readiness_and_the_current_voice(tmp_path)
                 "name": "M1",
                 "display_name": "M1",
                 "description": "",
+                "character": None,
                 "key": "M1@1.2",
                 "phrases_ready": False,
             },

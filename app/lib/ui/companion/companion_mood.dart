@@ -2,8 +2,8 @@ import '../../host/host_client.dart';
 import '../../qa/qa_controller.dart';
 import '../../tour/tour_controller.dart';
 
-/// 石虎現在的樣子；對照表見 docs/superpowers/specs/2026-12-30-second-outing-feedback-design.md（F）。
-enum CatMood {
+/// 陪你走的人現在的樣子；見 docs/superpowers/specs/2026-12-30-second-outing-feedback-design.md。
+enum CompanionMood {
   ready, // 可以出發
   asleep, // 連不上主機
   waiting, // 旅程中，還沒開口
@@ -16,42 +16,46 @@ enum CatMood {
   sorry, // 出錯、額度用完
 }
 
-CatMood catMood(ConnectionStatus status, TourState tour, QaState qa) {
+CompanionMood companionMood(
+  ConnectionStatus status,
+  TourState tour,
+  QaState qa,
+) {
   if (!tour.active) {
-    if (tour.error != null) return CatMood.sorry;
+    if (tour.error != null) return CompanionMood.sorry;
     return status == ConnectionStatus.connected
-        ? CatMood.ready
-        : CatMood.asleep;
+        ? CompanionMood.ready
+        : CompanionMood.asleep;
   }
   switch (qa.phase) {
     case QaPhase.listening:
-      return CatMood.listening;
+      return CompanionMood.listening;
     case QaPhase.photographing:
-      return CatMood.winking;
+      return CompanionMood.winking;
     case QaPhase.asking:
-      return CatMood.thinking;
+      return CompanionMood.thinking;
     case QaPhase.answering:
       // 耳機斷了或通話中：答案在等，沒有真的在講
       return tour.headphonesLost || tour.audioInterrupted
-          ? CatMood.resting
-          : CatMood.answering;
+          ? CompanionMood.resting
+          : CompanionMood.answering;
     case QaPhase.idle:
       break;
   }
   if (tour.paused || tour.headphonesLost || tour.audioInterrupted) {
-    return CatMood.resting;
+    return CompanionMood.resting;
   }
-  if (tour.nowPlaying != null) return CatMood.telling;
+  if (tour.nowPlaying != null) return CompanionMood.telling;
   if (tour.error != null ||
       tour.stoppedReason != null ||
       qa.error != null ||
       qa.quotaExhausted) {
-    return CatMood.sorry;
+    return CompanionMood.sorry;
   }
-  return CatMood.waiting;
+  return CompanionMood.waiting;
 }
 
-/// 臉後面的天色。
+/// 人物後面的天色。
 enum Sky { day, dusk, night }
 
 Sky skyAt(DateTime time) {

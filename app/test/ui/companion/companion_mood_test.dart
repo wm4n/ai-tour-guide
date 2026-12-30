@@ -1,19 +1,19 @@
 import 'package:buddy_tour/host/host_client.dart';
 import 'package:buddy_tour/qa/qa_controller.dart';
 import 'package:buddy_tour/tour/tour_controller.dart';
-import 'package:buddy_tour/ui/cat/cat_mood.dart';
+import 'package:buddy_tour/ui/companion/companion_mood.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  CatMood mood({
+  CompanionMood mood({
     ConnectionStatus status = ConnectionStatus.connected,
     TourState tour = const TourState(active: true),
     QaState qa = const QaState(),
-  }) => catMood(status, tour, qa);
+  }) => companionMood(status, tour, qa);
 
-  test('before a tour the cat is up only when the host is there', () {
+  test('before a tour the companion is up only when the host is there', () {
     const idle = TourState();
-    expect(mood(tour: idle), CatMood.ready);
+    expect(mood(tour: idle), CompanionMood.ready);
     for (final status in [
       ConnectionStatus.unreachable,
       ConnectionStatus.unauthorized,
@@ -22,18 +22,18 @@ void main() {
     ]) {
       expect(
         mood(tour: idle, status: status),
-        CatMood.asleep,
+        CompanionMood.asleep,
         reason: '$status',
       );
     }
-    expect(mood(tour: const TourState(error: '主機沒有回應')), CatMood.sorry);
+    expect(mood(tour: const TourState(error: '主機沒有回應')), CompanionMood.sorry);
   });
 
   test('during a tour it looks around, and talks when a story plays', () {
-    expect(mood(), CatMood.waiting);
+    expect(mood(), CompanionMood.waiting);
     expect(
       mood(tour: const TourState(active: true, nowPlaying: '龍山寺')),
-      CatMood.telling,
+      CompanionMood.telling,
     );
   });
 
@@ -43,7 +43,7 @@ void main() {
       TourState(active: true, nowPlaying: '龍山寺', headphonesLost: true),
       TourState(active: true, nowPlaying: '龍山寺', audioInterrupted: true),
     ]) {
-      expect(mood(tour: tour), CatMood.resting);
+      expect(mood(tour: tour), CompanionMood.resting);
     }
   });
 
@@ -52,10 +52,10 @@ void main() {
     () {
       const tour = TourState(active: true, nowPlaying: '龍山寺', paused: true);
       for (final (phase, expected) in [
-        (QaPhase.listening, CatMood.listening),
-        (QaPhase.photographing, CatMood.winking),
-        (QaPhase.asking, CatMood.thinking),
-        (QaPhase.answering, CatMood.answering),
+        (QaPhase.listening, CompanionMood.listening),
+        (QaPhase.photographing, CompanionMood.winking),
+        (QaPhase.asking, CompanionMood.thinking),
+        (QaPhase.answering, CompanionMood.answering),
       ]) {
         expect(
           mood(
@@ -74,7 +74,7 @@ void main() {
         tour: const TourState(active: true, headphonesLost: true),
         qa: const QaState(phase: QaPhase.answering),
       ),
-      CatMood.resting,
+      CompanionMood.resting,
     );
   });
 
@@ -83,18 +83,18 @@ void main() {
       QaState(error: '沒聽清楚，再說一次'),
       QaState(quotaExhausted: true),
     ]) {
-      expect(mood(qa: qa), CatMood.sorry);
+      expect(mood(qa: qa), CompanionMood.sorry);
       expect(
         mood(
           tour: const TourState(active: true, nowPlaying: '龍山寺'),
           qa: qa,
         ),
-        CatMood.telling,
+        CompanionMood.telling,
       );
     }
     expect(
       mood(tour: const TourState(active: true, stoppedReason: 'quota')),
-      CatMood.sorry,
+      CompanionMood.sorry,
     );
   });
 

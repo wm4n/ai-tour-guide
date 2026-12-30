@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 // ignore: deprecated_member_use, 之後改用 material_ui（#72）
 import 'package:flutter/material.dart';
@@ -15,8 +16,11 @@ import '../tour/tour_api.dart';
 import '../tour/tour_controller.dart';
 import '../tour/traveler_state.dart';
 import '../voice/voice_controller.dart';
-import 'cat/cat_face.dart';
-import 'cat/cat_mood.dart';
+import 'companion/character.dart';
+import 'companion/companion_mood.dart';
+import 'companion/companion_view.dart';
+import 'companion/scene.dart';
+import 'panel_colors.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -84,171 +88,181 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final tour = ref.watch(tourProvider);
     final qa = ref.watch(qaProvider);
     final sky = skyAt(ref.watch(clockProvider)());
+    final character = CompanionCharacter.named(
+      ref.watch(voiceProvider.select((voices) => voices.current?.character)),
+    );
     final top = MediaQuery.paddingOf(context).top;
-    // 出發前嘴巴不會張開，選項可以往上貼近一點
-    final overlap = tour.active ? 0.0 : 36.0;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: sky == Sky.night
-          ? SystemUiOverlayStyle.light
-          : SystemUiOverlayStyle.dark,
+      value: sky == Sky.day
+          ? SystemUiOverlayStyle.dark
+          : SystemUiOverlayStyle.light,
       child: Scaffold(
-        backgroundColor: CatColors.white,
+        backgroundColor: PanelColors.background,
         body: LayoutBuilder(
-          builder: (context, screen) => Column(
-            children: [
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, area) {
-                    final layout = CatLayout.fit(
-                      area.biggest,
-                      top: top,
-                      overlap: overlap,
-                    );
-                    return Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        Positioned.fill(
-                          child: CatFace(
-                            mood: catMood(status, tour, qa),
-                            angle: tour.placeAngle,
-                            sky: sky,
-                            layout: layout,
-                          ),
-                        ),
-                        Positioned(
-                          top: top,
-                          left: 0,
-                          right: 0,
-                          child: _BetweenEars(
-                            color: CatColors.onSky(sky),
-                            connected: status == ConnectionStatus.connected,
-                          ),
-                        ),
-                        Positioned.fromRect(
-                          rect: layout.nose,
-                          child: tour.active
-                              ? AskButton(label: layout.noseLabel.size)
-                              : _StartButton(
-                                  label: layout.noseLabel.size,
-                                  enabled: status == ConnectionStatus.connected,
-                                ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-              ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: screen.maxHeight / 2),
-                child: SingleChildScrollView(
-                  child: SafeArea(
-                    top: false,
-                    minimum: const EdgeInsets.only(bottom: 16),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
+          builder: (context, screen) {
+            final text = _Headline.height * (screen.maxWidth / 390);
+            return Column(
+              children: [
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, stage) {
+                      final chin = CompanionLayout.fit(
+                        stage.biggest,
+                        clearTop: top + text,
+                        onLeft: false,
+                      ).head.bottom;
+                      return Stack(
                         children: [
-                          if (tour.active) const _TourStatus(),
-                          _Notes(status: status),
+                          Positioned.fill(
+                            child: CompanionView(
+                              character: character,
+                              mood: companionMood(status, tour, qa),
+                              place: tour.nowPlaying,
+                              angle: tour.placeAngle,
+                              sky: sky,
+                              clearTop: top + text,
+                            ),
+                          ),
+                          Positioned(
+                            top: top,
+                            left: 20,
+                            right: 8,
+                            height: text,
+                            child: _Headline(
+                              status: status,
+                              color: SceneColors.at(sky).text,
+                            ),
+                          ),
+                          // 旅程中的提醒蓋在人物的衣服上：出現、消失時人物不會跳
                           if (tour.active)
-                            const _TourControls()
-                          else ...[
-                            if (tour.summary != null) ...[
-                              TourSummaryCard(summary: tour.summary!),
-                              const SizedBox(height: 12),
-                            ],
-                            const TravelerPicker(),
-                          ],
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxHeight: math.min(
+                                    screen.maxHeight * 0.2,
+                                    stage.maxHeight - chin - 6, // 不蓋到臉
+                                  ),
+                                ),
+                                child: ColoredBox(
+                                  color: PanelColors.background,
+                                  child: SingleChildScrollView(
+                                    child: _Notes(status: status),
+                                  ),
+                                ),
+                              ),
+                            ),
                         ],
-                      ),
-                    ),
+                      );
+                    },
                   ),
                 ),
-              ),
-            ],
-          ),
+                _Panel(status: status, height: screen.maxHeight),
+              ],
+            );
+          },
         ),
       ),
     );
   }
 }
 
-/// 兩耳之間：設定，以及主機連上了沒。
-class _BetweenEars extends StatelessWidget {
-  const _BetweenEars({required this.color, required this.connected});
+/// 下面的深色區：出發前的選項、大按鈕、小按鈕。
+class _Panel extends ConsumerWidget {
+  const _Panel({required this.status, required this.height});
 
-  final Color color;
-  final bool connected;
+  final ConnectionStatus status;
+
+  /// 整個畫面的高度。
+  final double height;
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      IconButton(
-        key: const Key('open-settings'),
-        icon: const Icon(Icons.settings),
-        color: color,
-        tooltip: '設定',
-        onPressed: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
-      ),
-      if (connected)
-        MediaQuery.withClampedTextScaling(
-          maxScaleFactor: 1.2, // 兩耳之間只有這麼寬
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.check_circle, size: 16, color: color),
-              const SizedBox(width: 4),
-              Text(
-                HomeScreen.statusLabel(ConnectionStatus.connected),
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: color,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tour = ref.watch(tourProvider);
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.only(bottom: 16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!tour.active)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: height * 0.36),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _Notes(status: status),
+                      if (status != ConnectionStatus.connected ||
+                          tour.error != null)
+                        const SizedBox(height: 12),
+                      if (tour.summary != null) ...[
+                        TourSummaryCard(summary: tour.summary!),
+                        const SizedBox(height: 12),
+                      ],
+                      const TravelerPicker(),
+                      const SizedBox(height: 12),
+                    ],
+                  ),
                 ),
               ),
-            ],
-          ),
+            if (tour.active) ...[
+              const AskButton(),
+              const SizedBox(height: 12),
+              const _TourControls(),
+            ] else
+              _StartButton(enabled: status == ConnectionStatus.connected),
+          ],
         ),
-    ],
-  );
+      ),
+    );
+  }
 }
 
-/// 鼻子上的字：放大字級也不超出鼻子。
-class _NoseLabel extends StatelessWidget {
-  const _NoseLabel(this.text, {required this.size, this.faded = false});
+/// 大按鈕上的字：放大字級也不超出按鈕。
+class _BigLabel extends StatelessWidget {
+  const _BigLabel(this.text, {this.icon});
+
+  static const double height = 84;
 
   final String text;
-  final Size size;
-  final bool faded;
+  final IconData? icon;
 
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: const Alignment(0, -0.3), // 鼻子下面是尖的，字放在偏上的寬處
-    child: SizedBox.fromSize(
-      size: size,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Text(
-          text,
-          style: TextStyle(
-            fontSize: 28,
-            fontWeight: FontWeight.w700,
-            color: CatColors.dark.withValues(alpha: faded ? 0.45 : 1),
+  Widget build(BuildContext context) => FittedBox(
+    fit: BoxFit.scaleDown,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 32, color: PanelColors.onAccent),
+            const SizedBox(width: 10),
+          ],
+          Text(
+            text,
+            style: const TextStyle(
+              fontSize: 30,
+              fontWeight: FontWeight.w800,
+              color: PanelColors.onAccent,
+            ),
           ),
-        ),
+        ],
       ),
     ),
   );
 }
 
 class _StartButton extends ConsumerWidget {
-  const _StartButton({required this.label, required this.enabled});
+  const _StartButton({required this.enabled});
 
-  final Size label;
   final bool enabled;
 
   @override
@@ -256,49 +270,128 @@ class _StartButton extends ConsumerWidget {
     key: const Key('tour-toggle'),
     style: TextButton.styleFrom(
       padding: EdgeInsets.zero,
-      foregroundColor: CatColors.dark,
-      shape: const OvalBorder(),
+      fixedSize: const Size.fromHeight(_BigLabel.height),
+      backgroundColor: PanelColors.accent,
+      disabledBackgroundColor: PanelColors.accent.withValues(alpha: 0.45),
+      foregroundColor: PanelColors.onAccent,
+      shape: const StadiumBorder(),
     ),
     onPressed: enabled ? ref.read(tourProvider.notifier).start : null,
-    child: _NoseLabel('出發', size: label, faded: !enabled),
+    child: const _BigLabel('出發'),
   );
 }
 
-/// 下巴上的大字：正在介紹什麼、聽到什麼問題，或為什麼安靜。
-class _TourStatus extends ConsumerWidget {
-  const _TourStatus();
+/// 天空上的大字：正在介紹什麼、聽到什麼問題，或為什麼安靜；右上角是設定。
+class _Headline extends ConsumerWidget {
+  const _Headline({required this.status, required this.color});
 
-  static String _text(TourState tour, QaState qa) {
-    if (qa.phase == QaPhase.listening) return '放開就送出';
+  /// 390 寬的手機上留給它的高度，人物從這下面開始。
+  static const double height = 124;
+
+  final ConnectionStatus status;
+  final Color color;
+
+  /// 大字，以及底下的小字。
+  static (String, String?) _text(
+    ConnectionStatus status,
+    TourState tour,
+    QaState qa,
+  ) {
+    if (!tour.active) {
+      final label = HomeScreen.statusLabel(status);
+      return switch (status) {
+        ConnectionStatus.connected => ('今天去哪走走？', label),
+        ConnectionStatus.checking => (label, null),
+        _ => ('先連上主機', null), // 原因寫在提醒裡
+      };
+    }
+    if (qa.phase == QaPhase.listening) return ('放開就送出', null);
     // 答案也會跟著停，要先說為什麼沒聲音
-    if (tour.headphonesLost) return '耳機斷線，已暫停';
-    if (tour.audioInterrupted) return '聲音被來電或其他 App 打斷，等結束後接著講';
-    if (qa.phase != QaPhase.idle && qa.question != null) return qa.question!;
-    if (tour.paused) return '主動介紹已暫停';
+    if (tour.headphonesLost) return ('耳機斷線，已暫停', null);
+    if (tour.audioInterrupted) return ('聲音被來電或其他 App 打斷，等結束後接著講', null);
+    if (qa.phase != QaPhase.idle && qa.question != null) {
+      return (qa.question!, null);
+    }
+    if (tour.paused) return ('主動介紹已暫停', null);
     final place = tour.nowPlaying;
-    if (place == null) return '陪你走，有好內容再開口';
+    if (place == null) return ('陪你走', '有好內容再開口');
     final angle = tour.placeAngle;
-    return angle == null ? place : '${sideName(angle)}，$place';
+    return (place, angle == null ? null : '在你${sideName(angle)}');
   }
+
+  /// 短的一眼看得到，長的不要佔太多行。
+  static double _size(String text) => switch (text.length) {
+    <= 5 => 52,
+    <= 7 => 38,
+    <= 16 => 30,
+    _ => 23,
+  };
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final text = _text(ref.watch(tourProvider), ref.watch(qaProvider));
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Text(
-        text,
-        key: const Key('tour-status'),
-        textAlign: TextAlign.center,
-        maxLines: 3,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          fontSize: text.length <= 9 ? 32 : 22, // 短的一眼看得到，長的不要佔太多行
-          height: 1.3,
-          fontWeight: FontWeight.w700,
-          color: CatColors.dark,
+    final (title, detail) = _text(
+      status,
+      ref.watch(tourProvider),
+      ref.watch(qaProvider),
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          // 已經是大字：再放大就會折行，反而要整塊縮小才放得下
+          child: MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.1,
+            child: MergeSemantics(
+              // 高度固定：名稱很長時整塊縮小，不蓋到人物
+              child: LayoutBuilder(
+                builder: (context, area) => FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    key: const Key('tour-status'),
+                    width: area.maxWidth,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: _size(title),
+                            height: 1.2,
+                            fontWeight: FontWeight.w900,
+                            color: color,
+                          ),
+                        ),
+                        if (detail != null)
+                          Text(
+                            detail,
+                            style: TextStyle(
+                              fontSize: 21,
+                              fontWeight: FontWeight.w600,
+                              color: color,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
-      ),
+        IconButton(
+          key: const Key('open-settings'),
+          icon: const Icon(Icons.settings),
+          iconSize: 28,
+          color: color,
+          tooltip: '設定',
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -319,19 +412,27 @@ class _Notes extends ConsumerWidget {
     final tour = ref.watch(tourProvider);
     final qa = ref.watch(qaProvider);
     final asking = qa.phase != QaPhase.idle;
-    final error = Theme.of(context).colorScheme.error;
+    final checking = status == ConnectionStatus.checking;
+    const error = PanelColors.warning;
     Widget note(String text, {String? id, Color? color}) => Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
       child: Text(
         text,
         key: id == null ? null : Key(id),
         textAlign: TextAlign.center,
-        style: TextStyle(fontSize: 15, color: color ?? CatColors.dark),
+        style: TextStyle(fontSize: 15, color: color ?? PanelColors.text),
       ),
     );
     return Column(
       children: [
-        if (status != ConnectionStatus.connected)
+        // 剛發生的排最前面：位置有限，後面的要捲動才看得到
+        if (tour.active && qa.quotaExhausted)
+          note('Claude 額度用完了，這題先不回答', id: 'qa-quota', color: error),
+        if (tour.active && qa.error != null)
+          note(qa.error!, id: 'qa-error', color: error),
+        if (tour.error != null)
+          note(tour.error!, id: 'tour-error', color: error),
+        if (status != ConnectionStatus.connected && !(checking && !tour.active))
           note(HomeScreen.statusLabel(status)),
         if (tour.active && !tour.locationAccess.keepsWorkingWhenLocked)
           note(
@@ -360,12 +461,7 @@ class _Notes extends ConsumerWidget {
           if (asking && qa.mode != null) note(_modeLabel(qa.mode!)),
           if (qa.phase == QaPhase.asking && qa.searchingWeb)
             note('正在上網查…', id: 'qa-searching'),
-          if (qa.quotaExhausted)
-            note('Claude 額度用完了，這題先不回答', id: 'qa-quota', color: error),
-          if (qa.error != null) note(qa.error!, id: 'qa-error', color: error),
         ],
-        if (tour.error != null)
-          note(tour.error!, id: 'tour-error', color: error),
       ],
     );
   }
@@ -376,9 +472,10 @@ ButtonStyle _pillStyle({bool selected = false}) => OutlinedButton.styleFrom(
   padding: const EdgeInsets.symmetric(horizontal: 6),
   side: BorderSide.none,
   shape: const StadiumBorder(),
-  backgroundColor: selected ? CatColors.dark : CatColors.pill,
-  foregroundColor: selected ? CatColors.white : CatColors.dark,
-  disabledBackgroundColor: CatColors.pill.withValues(alpha: 0.5),
+  backgroundColor: selected ? PanelColors.text : PanelColors.pill,
+  foregroundColor: selected ? PanelColors.background : PanelColors.text,
+  disabledBackgroundColor: PanelColors.pill.withValues(alpha: 0.5),
+  disabledForegroundColor: PanelColors.text.withValues(alpha: 0.4),
   textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
 );
 
@@ -536,42 +633,45 @@ class TourSummaryCard extends StatelessWidget {
       key: const Key('tour-summary'),
       margin: EdgeInsets.zero,
       elevation: 0,
-      color: CatColors.pill,
+      color: PanelColors.pill,
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('這一趟', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text('${summary.narrations} 段介紹，走了約 $minutes 分鐘'),
-            Text('呼叫 Claude ${summary.calls} 次'),
-            for (final entry in summary.utilization.entries)
-              Text(
-                '${_windowNames[entry.key] ?? entry.key}額度 '
-                '${_percent(entry.value.last)}'
-                '（本趟 ${_change(entry.value.change)}）',
+        child: DefaultTextStyle.merge(
+          style: const TextStyle(color: PanelColors.text),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '這一趟',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
               ),
-            if (summary.hitLimit)
-              Text(
-                '這趟撞到額度上限了',
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-          ],
+              const SizedBox(height: 8),
+              Text('${summary.narrations} 段介紹，走了約 $minutes 分鐘'),
+              Text('呼叫 Claude ${summary.calls} 次'),
+              for (final entry in summary.utilization.entries)
+                Text(
+                  '${_windowNames[entry.key] ?? entry.key}額度 '
+                  '${_percent(entry.value.last)}'
+                  '（本趟 ${_change(entry.value.change)}）',
+                ),
+              if (summary.hitLimit)
+                const Text(
+                  '這趟撞到額度上限了',
+                  style: TextStyle(color: PanelColors.warning),
+                ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// 鼻子＝按住說話發問（設計文件第 8 節）：按下開始聽，放開就送出並等答案；答案以語音播出。
+/// 按住說話發問（設計文件第 8 節）：按下開始聽，放開就送出並等答案；答案以語音播出。
 ///
 /// 用 [Listener] 而不是長按手勢：一按下就要開麥克風，不等長按的判定時間。
 class AskButton extends ConsumerWidget {
-  const AskButton({super.key, required this.label});
-
-  /// 字可以用的範圍。
-  final Size label;
+  const AskButton({super.key});
 
   static String _label(QaPhase phase) => switch (phase) {
     QaPhase.idle => '按住說話',
@@ -600,7 +700,27 @@ class AskButton extends ConsumerWidget {
             controller.cancel();
           }
         },
-        child: _NoseLabel(_label(phase), size: label),
+        child: DecoratedBox(
+          decoration: ShapeDecoration(
+            shape: const StadiumBorder(),
+            color: phase == QaPhase.listening
+                ? PanelColors.listening
+                : PanelColors.accent,
+          ),
+          child: SizedBox(
+            height: _BigLabel.height,
+            width: double.infinity,
+            child: Center(
+              child: _BigLabel(
+                _label(phase),
+                icon: switch (phase) {
+                  QaPhase.idle || QaPhase.listening => Icons.mic,
+                  _ => null,
+                },
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

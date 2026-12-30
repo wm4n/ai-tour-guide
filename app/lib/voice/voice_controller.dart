@@ -29,7 +29,13 @@ final voiceProvider = NotifierProvider<VoiceController, VoiceState>(
 );
 
 /// [key] 是聲音鍵，用來找手機裡的短句；不知道（主機清單上沒有這個聲音）時是 null。
-typedef CurrentVoice = ({String name, String displayName, String? key});
+/// [character] 是主畫面上的人物，沒設定時是 null。
+typedef CurrentVoice = ({
+  String name,
+  String displayName,
+  String? key,
+  String? character,
+});
 
 class VoiceState {
   const VoiceState({
@@ -89,6 +95,7 @@ class VoiceController extends Notifier<VoiceState> {
   static const _namePref = 'voice.current.name';
   static const _displayNamePref = 'voice.current.display_name';
   static const _voiceKeyPref = 'voice.current.key';
+  static const _characterPref = 'voice.current.character';
 
   int _refreshes = 0;
   int _previews = 0;
@@ -120,6 +127,7 @@ class VoiceController extends Notifier<VoiceState> {
       name: name,
       displayName: prefs.getString(_displayNamePref) ?? name,
       key: prefs.getString(_voiceKeyPref),
+      character: prefs.getString(_characterPref),
     );
   }
 
@@ -127,16 +135,19 @@ class VoiceController extends Notifier<VoiceState> {
     final prefs = ref.read(sharedPreferencesProvider);
     await prefs.setString(_namePref, voice.name);
     await prefs.setString(_displayNamePref, voice.displayName);
-    final key = voice.key;
-    await (key == null
-        ? prefs.remove(_voiceKeyPref)
-        : prefs.setString(_voiceKeyPref, key));
+    for (final (pref, value) in [
+      (_voiceKeyPref, voice.key),
+      (_characterPref, voice.character),
+    ]) {
+      await (value == null ? prefs.remove(pref) : prefs.setString(pref, value));
+    }
   }
 
   static CurrentVoice _currentOf(VoiceCatalog catalog) => (
     name: catalog.current,
     displayName: catalog.currentVoice?.displayName ?? catalog.current,
     key: catalog.currentVoice?.key,
+    character: catalog.currentVoice?.character,
   );
 
   Future<void> refresh() async {

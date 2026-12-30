@@ -1083,6 +1083,54 @@ def test_an_answer_accepts_the_first_nearly_right_version():
     assert result.audio_seconds > 0
 
 
+THREE_SENTENCES = "右手邊有個公園。廟口老街在它後面。走過去很近。"
+
+
+def bad_name(text):
+    return text.replace("廟口老街在它後面", "其他的事我真的完全都不知道")
+
+
+def test_an_answer_of_several_sentences_keeps_the_good_ones_when_one_never_comes_out():
+    wrong = {
+        (text, seed): bad_name(text)
+        for text in (THREE_SENTENCES, "廟口老街在它後面。")
+        for seed in PipelineConfig().seeds
+    }
+    pipeline, synth = make(wrong=wrong, chunk_chars=60)
+
+    [chunk] = pipeline.run(THREE_SENTENCES, answer=True).chunks
+
+    assert [p.text for p in chunk.pieces if p.audio is not None] == [
+        "右手邊有個公園。",
+        "走過去很近。",
+    ]
+    assert len(synth.calls) == 3 + 1 + 3 + 1  # 每一份都最多試三次
+
+
+@pytest.mark.parametrize(
+    ("right", "wrong"),
+    [("九點", "六點"), ("往左邊", "往右邊"), ("不能拍照", "能拍照")],
+)
+def test_an_answer_with_a_wrong_number_or_direction_is_tried_again(right, wrong):
+    text = f"我記得這裡是{right}，你可以先過去看看。"
+    pipeline, synth = make(wrong={(text, 1234): text.replace(right, wrong)})
+
+    [chunk] = pipeline.run(text, answer=True).chunks
+
+    assert chunk.status == "ok"
+    assert len(synth.calls) == 2
+
+
+def test_an_answer_that_is_too_far_off_is_tried_again():
+    text = "右手邊就有一個公園。"
+    pipeline, synth = make(wrong={(text, 1234): "右手邊就有甲乙丙。"})  # 錯了約三成
+
+    [chunk] = pipeline.run(text, answer=True).chunks
+
+    assert chunk.status == "ok"
+    assert len(synth.calls) == 2
+
+
 def test_an_answer_gives_up_after_a_few_tries_and_never_splits():
     pipeline = misreading("完全聽不懂在說些什麼東西呢")
 

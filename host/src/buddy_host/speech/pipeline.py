@@ -18,6 +18,7 @@ import numpy as np
 from buddy_host.files import replacing
 from buddy_host.speech.cer import cer as compute_cer
 from buddy_host.speech.cer import expected_sounds, normalize, sounds_same
+from buddy_host.speech.loudness import make_loud
 from buddy_host.speech.onset import trim_lead
 from buddy_host.speech.pauses import cap_pauses as shorten_pauses
 from buddy_host.speech.preroll import WordTiming, analyze_preroll
@@ -204,6 +205,7 @@ class SpeechPipeline:
         max_pause = self._config.answer_max_pause_seconds
         if answer and max_pause is not None:
             audio = shorten_pauses(audio, self._synth.sample_rate, max_pause)
+        audio = make_loud(audio, self._synth.sample_rate)
         return SpeechResult(audio, self._synth.sample_rate, chunks, self._clock() - started)
 
     def _silence(self, seconds: float) -> np.ndarray:

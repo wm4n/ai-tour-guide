@@ -56,7 +56,7 @@ async def test_a_web_search_in_the_stream_reaches_the_answer_and_the_call_is_log
         True,
     )
     [entry] = UsageLog(tmp_path / "usage.jsonl").read_all()
-    assert entry["purpose"] == "qa" and entry["model_requested"] == "sonnet"
+    assert entry["purpose"] == "qa" and entry["model_requested"] == "claude-sonnet-5-6"
 
 
 async def test_a_quota_rejection_from_claude_fails_the_answer(service, monkeypatch):

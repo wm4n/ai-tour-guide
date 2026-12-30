@@ -4,8 +4,13 @@ import 'package:flutter_test/flutter_test.dart';
 final t0 = DateTime(2026, 10, 20, 15, 0);
 
 // 25.0 / 121.5 往北每 0.0001 度約 11.1 公尺
-PositionFix at(double metersNorth, {DateTime? time}) =>
-    PositionFix(lat: 25.0 + metersNorth / 111195, lon: 121.5, time: time ?? t0);
+PositionFix at(double metersNorth, {DateTime? time, double? heading}) =>
+    PositionFix(
+      lat: 25.0 + metersNorth / 111195,
+      lon: 121.5,
+      time: time ?? t0,
+      heading: heading,
+    );
 
 QueuedNarration queued(
   String id, {
@@ -158,6 +163,101 @@ void main() {
       ]);
       expect(result?.info.id, 'fresh');
     });
+  });
+
+  group('driving', () {
+    const driving = PlaybackPolicy.driving();
+    const north = 0.0;
+
+    /// 往 [heading] 開、景點在北邊 [metersNorth] 公尺（負的是南邊）時播不播。
+    bool plays(double metersNorth, {double? heading = north}) =>
+        decide(driving, [
+          queued('A', metersNorth: metersNorth),
+        ], position: at(0, heading: heading)) !=
+        null;
+
+    test('plays up to 500 m ahead', () {
+      expect([plays(499), plays(501)], [true, false]);
+    });
+
+    test('plays up to 300 m behind', () {
+      expect([plays(-299), plays(-301)], [true, false]);
+    });
+
+    test('what is ahead follows the heading, also across north', () {
+      expect(plays(450, heading: 180), isFalse);
+      expect(plays(-450, heading: 180), isTrue);
+      expect(plays(450, heading: 350), isTrue);
+      expect([plays(450, heading: 85), plays(450, heading: 95)], [true, false]);
+      expect(
+        [plays(450, heading: 275), plays(450, heading: 265)],
+        [true, false],
+      );
+    });
+
+    test('without a heading 300 m counts in every direction', () {
+      expect(
+        [
+          for (final meters in [299.0, 301.0, -299.0, -301.0])
+            plays(meters, heading: null),
+        ],
+        [true, false, true, false],
+      );
+    });
+
+    String? first(List<double> places, {double? heading = north}) => decide(
+      driving,
+      [for (final m in places) queued('$m', metersNorth: m)],
+      position: at(0, heading: heading),
+    )?.info.id;
+
+    test('a place ahead goes before a nearer one behind', () {
+      expect(first([-50, 400]), '400.0');
+      expect(first([400, -50]), '400.0');
+    });
+
+    test('in the same direction the nearest goes first', () {
+      expect(first([400, 200, 300]), '200.0');
+      expect(first([-250, -100, -200]), '-100.0');
+    });
+
+    test('without a heading the nearest goes first', () {
+      expect(first([-50, 200], heading: null), '-50.0');
+    });
+
+    test('put away beyond 1500 m, taken out again within 1200 m', () {
+      bool tooFar(double m) => driving.isTooFar(queued('A').info, at(m));
+      bool back(double m) => driving.isBack(queued('A').info, at(m));
+
+      expect([tooFar(1499), tooFar(1501)], [false, true]);
+      expect([back(1199), back(1201)], [true, false]);
+    });
+
+    test('waits 1 minute after the last one finished', () {
+      QueuedNarration? after(int seconds) => decide(
+        driving,
+        [queued('A')],
+        now: t0.add(Duration(seconds: seconds)),
+        lastFinishedAt: t0,
+      );
+
+      expect([after(59), after(60)?.info.id], [null, 'A']);
+    });
+  });
+
+  test('walking does not care about the heading', () {
+    final result = decide(policy, [
+      queued('ahead', metersNorth: 140),
+      queued('behind', metersNorth: -30, seq: 2),
+    ], position: at(0, heading: 0));
+
+    expect(result?.info.id, 'behind');
+    expect(
+      decide(policy, [
+        queued('A', metersNorth: 151),
+      ], position: at(0, heading: 0)),
+      isNull,
+    );
   });
 
   test('without a position nothing is played', () {

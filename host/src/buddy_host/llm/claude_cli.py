@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from buddy_host.llm.models import (
+    EFFORT,
     ForbiddenModelError,
     LlmRequest,
     LlmResult,
@@ -29,7 +30,7 @@ from buddy_host.llm.usage_log import UsageLog
 logger = logging.getLogger(__name__)
 
 TOKEN_FILENAME = "claude-token"
-_STRIPPED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_USE_")
+_STRIPPED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_EFFORT_LEVEL")
 _STDOUT_LIMIT = 16 * 1024 * 1024
 
 
@@ -217,6 +218,7 @@ class ClaudeCliClient:
             "--include-partial-messages",
             "--no-session-persistence",
             "--model", model,
+            "--effort", EFFORT,
             "--setting-sources", self._s.setting_sources,
             "--disable-slash-commands",
             "--strict-mcp-config",

@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from buddy_host.llm.models import (
+    EFFORT,
     ForbiddenModelError,
     LlmRequest,
     LlmResult,
@@ -217,6 +218,7 @@ class ClaudeCliClient:
             "--include-partial-messages",
             "--no-session-persistence",
             "--model", model,
+            "--effort", EFFORT,
             "--setting-sources", self._s.setting_sources,
             "--disable-slash-commands",
             "--strict-mcp-config",

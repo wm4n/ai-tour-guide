@@ -84,6 +84,7 @@ async def test_arguments_are_headless_fresh_and_never_bare(home, record):
     assert argv[0] == "-p"
     assert argv[argv.index("--output-format") + 1] == "stream-json"
     assert argv[argv.index("--model") + 1] == "haiku"
+    assert argv[argv.index("--effort") + 1] == "medium"
     assert "--no-session-persistence" in argv
     assert "--include-partial-messages" in argv
     for forbidden in ("--bare", "--resume", "-r", "--continue", "-c", "--session-id"):
@@ -148,7 +149,7 @@ async def test_every_call_writes_a_usage_record(home, record):
 
     [entry] = UsageLog(home / "usage.jsonl").read_all()
     assert entry["purpose"] == "qa"
-    assert entry["model_requested"] == "sonnet"
+    assert entry["model_requested"] == "claude-sonnet-5-6"
     assert entry["modelUsage"]["claude-sonnet-5-5"]["outputTokens"] == 34
     assert entry["rate_limit_events"][0]["status"] == "allowed"
     assert entry["rate_limit_events"][0]["resetsAt"] == 1760900000

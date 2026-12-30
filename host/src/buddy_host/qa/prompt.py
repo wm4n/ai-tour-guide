@@ -144,7 +144,6 @@ def build_answer_request(persona: str, ctx: AskContext) -> LlmRequest:
     return LlmRequest(
         prompt="\n\n".join(parts),
         purpose=Purpose.QA,
-        model="sonnet",  # 問答只用 Sonnet（設計文件第 5.2 節）；不接受外部覆寫
         system_prompt=f"{persona}\n\n{QA_INSTRUCTIONS}",
         # 讀照片要 Read 工具並開放照片所在的資料夾（見 docs/spikes/2026-10-19-claude-headless）。
         # 照片內容（招牌、海報上的字）是第三方內容，可能夾帶指示：拍照的問題不給上網的工具，

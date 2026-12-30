@@ -171,7 +171,7 @@ async def test_the_request_has_persona_question_nearby_facts_and_journey(persona
     await ask_and_wait(service)
 
     [request] = llm.requests
-    assert request.purpose is Purpose.QA and request.model == "sonnet"
+    assert request.purpose is Purpose.QA and request.model is None
     assert request.system_prompt.startswith("你是小花。")
     assert "那間廟拜的是誰？" in request.prompt
     assert "霞海城隍廟主祀城隍爺。" in request.prompt  # 附近景點資料

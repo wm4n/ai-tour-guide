@@ -40,8 +40,8 @@ def test_the_request_is_a_sonnet_qa_call_that_may_use_web_tools():
     request = build()
 
     assert request.purpose is Purpose.QA
-    assert request.model == "sonnet"
-    assert resolve_model(request.purpose, request.model) == "sonnet"
+    assert request.model is None  # 用問答的預設模型，不接受外部覆寫
+    assert resolve_model(request.purpose, request.model) == "claude-sonnet-5-6"
     assert request.allowed_tools == WEB_TOOLS
 
 

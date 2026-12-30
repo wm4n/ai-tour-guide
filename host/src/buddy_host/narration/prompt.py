@@ -82,6 +82,15 @@ def today_and_here(traveler: TravelerContext | None, district: District | None) 
     return parts
 
 
+def _is_thin(ctx: ScriptContext) -> bool:
+    return not ctx.wiki_extract or len(ctx.wiki_extract) < THIN_FACTS_CHARS
+
+
+def script_chars(ctx: ScriptContext, brief: bool) -> tuple[int, int]:
+    """稿子要寫幾個字（下限、上限）。資料少或來不及做長的（`brief`）時寫短版。"""
+    return (150, 230) if _is_thin(ctx) or brief else (330, 480)
+
+
 def build_script_request(
     persona: str,
     ctx: ScriptContext,
@@ -94,12 +103,13 @@ def build_script_request(
 ) -> LlmRequest:
     """`opening`：這一段要怎麼開頭；`recent_lines`：這趟最近幾段的第一句與最後一句，避免又寫成一樣；
     `brief`：來不及做長的，寫短版。"""
-    thin = not ctx.wiki_extract or len(ctx.wiki_extract) < THIN_FACTS_CHARS
-    length = "30 到 45 秒（150 到 230 字）" if thin or brief else "60 到 90 秒（330 到 480 字）"
+    thin = _is_thin(ctx)
+    low, high = script_chars(ctx, brief)
+    length = f"{'30 到 45' if thin or brief else '60 到 90'} 秒（{low} 到 {high} 字）"
     parts = [
         f"我們在「{ctx.candidate.name}」附近。請為它寫一段 {length} 的口說介紹。\n"
-        "只挑一個故事，把來龍去脈講完整：誰、碰到什麼事、後來怎麼了。停在故事最有味道的地方，"
-        "最後一句還是故事的一部分。\n"
+        "只挑一個故事，把來龍去脈講完整：誰、碰到什麼事、後來怎麼了。結局一定要講出來，"
+        "再用一句話收住，讓他聽得出來講完了；不要停在懸念，最後一句不要是問句。\n"
         "播出來的時候他已經移動了，所以不要說前後左右，也不要說離多遠。",
         facts_text(ctx),
         *today_and_here(ctx.traveler, ctx.district),

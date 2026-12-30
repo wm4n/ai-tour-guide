@@ -18,8 +18,18 @@ from buddy_host.files import replacing
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
 from buddy_host.narration.freshness import only_today, says_just_now
-from buddy_host.narration.prompt import ScriptContext, build_script_request, load_persona
-from buddy_host.narration.storytelling import Storyteller, is_skip, without_nagging_end
+from buddy_host.narration.prompt import (
+    ScriptContext,
+    build_script_request,
+    load_persona,
+    script_chars,
+)
+from buddy_host.narration.storytelling import (
+    Storyteller,
+    is_skip,
+    without_nagging_end,
+    without_question_end,
+)
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.narration.wording import DEFAULT_TERMS_FILE, Finding, find_issues, load_terms
 from buddy_host.places.district import District, DistrictFinder
@@ -539,13 +549,14 @@ class AreaPreparer:
             traveler=traveler,
             district=district,
         )
+        brief = self._voice_is_slow
         request = partial(
             build_script_request,
             persona,
             context,
             opening=self._teller.next_opening(trip),
             recent_lines=self._teller.recent(trip),
-            brief=self._voice_is_slow,
+            brief=brief,
         )
         script = await self._ask(request())
         issues = find_issues(script, self._terms)
@@ -558,6 +569,9 @@ class AreaPreparer:
             logger.info("沒有故事可講，略過：%s", candidate.name)
             self._teller.no_story(candidate.id, trip)
             return "", [], None
+        script = without_nagging_end(
+            without_question_end(script, min_chars=script_chars(context, brief)[0])
+        )
         if script:
             self._teller.wrote(script, trip)
         if issues:

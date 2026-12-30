@@ -135,6 +135,28 @@ async def test_cache_hit_keeps_the_place_coordinates(tmp_path):
     assert (second[0].lat, second[0].lon) == (first[0].lat, first[0].lon)
 
 
+async def test_a_question_at_the_end_is_not_read_out(tmp_path):
+    story = "他把香火袋掛在樹上，天黑了，袋子竟然發光。" * 8 + "後來大家就在這裡蓋了廟。"
+    llm = FakeLlm(f"{story}\n\n你猜那棵樹現在在哪？")
+    preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100)], llm=llm, limit=1)
+
+    prepared = await preparer.prepare(HERE)
+
+    assert prepared[0].script == story
+    assert parts["speech"].texts == [story]
+
+
+async def test_a_nag_before_the_question_is_not_read_out_either(tmp_path):
+    story = "他把香火袋掛在樹上，天黑了，袋子竟然發光。" * 8 + "後來大家就在這裡蓋了廟。"
+    preparer, _ = make(
+        tmp_path, [osm("霞海城隍廟", 100)], llm=FakeLlm(f"{story}你慢慢開。好不好？"), limit=1
+    )
+
+    prepared = await preparer.prepare(HERE)
+
+    assert prepared[0].script == story
+
+
 async def test_prompt_gets_persona_and_wikipedia_facts(tmp_path):
     wiki = FakeWiki(summaries={"霞海城隍廟": "霞海城隍廟是大稻埕的廟宇。" * 30})
     preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100, wiki_title="霞海城隍廟")], wiki)

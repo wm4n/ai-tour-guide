@@ -1,0 +1,86 @@
+"""讓一趟的介紹不制式。
+
+每次請 Claude 寫稿都是新對話，它不知道前幾段怎麼開頭、怎麼收尾，結果每段都長得一樣。所以由主機輪流
+指定開頭、附上最近幾段的首尾句；最後一句若是叮嚀（使用者聽膩的那種）就直接刪掉。
+"""
+
+import re
+from collections import deque
+
+# 輪流用；問句只佔其中一種，不會每段都從問問題開始
+OPENINGS = (
+    "從一個畫面開始：某個時刻、某個人正在這裡做什麼。",
+    "從大家流傳的一個說法開始；資料裡沒有傳說或傳聞的話，改從當年的一個轉折開始。",
+    "從一件具體的東西開始：一塊匾、一扇門、一種氣味、一個還留著的痕跡。",
+    "從一個反差開始：以前和現在，或大家以為的和實際的。",
+    "從一個讓人想知道答案的問題開始，答案留到故事中間再揭曉。",
+)
+_RECENT = 3
+
+_SENTENCE_RE = re.compile(r"[^。！？\n]+[。！？]*[」』]?")
+# 對著他說的叮嚀；故事裡的人瞄一眼、慢慢走不算
+_NAG_RE = re.compile(
+    r"(瞄|看)[他她它]?(一眼|一下)[^，。]{0,4}就好|專心(開車|看路|走路)"
+    r"|(你|我們|今天)[^，。]{0,4}慢慢[開走騎]|眼睛[^，。]*留給[^，。]*路|路上小心|一路(順風|平安)"
+)
+
+
+def first_and_last(script: str) -> tuple[str, str]:
+    sentences = [s.strip() for s in _SENTENCE_RE.findall(script) if s.strip()]
+    return (sentences[0], sentences[-1]) if sentences else ("", "")
+
+
+def without_nagging_end(script: str) -> str:
+    kept = script.strip()
+    while True:
+        last = first_and_last(kept)[1]
+        shorter = kept[: kept.rfind(last)].rstrip() if last else ""
+        if not shorter:  # 只剩這一句了，不能整份刪光
+            return script.strip() if _NAG_RE.search(last) else kept
+        if not _NAG_RE.search(last):
+            return kept
+        kept = shorter
+
+
+def is_skip(script: str) -> bool:
+    return script.strip(" \n。「」！.") == "略過"
+
+
+class Storyteller:
+    """這一趟寫過什麼：換一趟就重來。`trip` 是這趟的出發時間；不知道是哪一趟時是 None。"""
+
+    def __init__(self):
+        self._trip: float | None = None
+        self._reset(None)
+
+    def _reset(self, trip: float | None) -> None:
+        self._trip = trip
+        self._next = int(trip or 0) % len(OPENINGS)  # 不要每一趟的第一段都是同一種開頭
+        self._lines: deque[tuple[str, str]] = deque(maxlen=_RECENT)
+        self._without_story: set[str] = set()
+
+    def _on(self, trip: float | None) -> None:
+        if trip != self._trip:
+            self._reset(trip)
+
+    def next_opening(self, trip: float | None) -> str:
+        self._on(trip)
+        opening = OPENINGS[self._next]
+        self._next = (self._next + 1) % len(OPENINGS)
+        return opening
+
+    def wrote(self, script: str, trip: float | None) -> None:
+        self._on(trip)
+        self._lines.append(first_and_last(script))
+
+    def recent(self, trip: float | None) -> tuple[tuple[str, str], ...]:
+        self._on(trip)
+        return tuple(self._lines)
+
+    def no_story(self, candidate_id: str, trip: float | None) -> None:
+        self._on(trip)
+        self._without_story.add(candidate_id)
+
+    def without_story(self, trip: float | None) -> set[str]:
+        self._on(trip)
+        return set(self._without_story)

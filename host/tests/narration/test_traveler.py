@@ -11,9 +11,9 @@ def test_nothing_known_says_nothing():
     assert TravelerContext().describe() == []
 
 
-def test_walking_invites_him_to_look_around():
+def test_walking_says_he_can_look_around():
     assert "走路" in text(mode=TravelMode.WALKING)
-    assert "看一下" in text(mode=TravelMode.WALKING)
+    assert "看得到周圍" in text(mode=TravelMode.WALKING)
 
 
 def test_driving_never_asks_him_to_stop_or_look_down():
@@ -21,6 +21,7 @@ def test_driving_never_asks_him_to_stop_or_look_down():
 
     assert "開車" in said
     assert "不要請他停下" in said
+    assert "短一點" not in said  # 開車一樣要聽到完整的故事
 
 
 def test_companions_are_named():

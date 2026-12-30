@@ -61,7 +61,7 @@ class JourneyMemory:
         resume_window_s: float = RESUME_WINDOW_S,
         max_recent: int = 5,
         told_per_place: int = 2,
-        told_chars: int = 300,
+        told_chars: int = 600,
     ):
         self._path = path
         self._resume_window_s = resume_window_s

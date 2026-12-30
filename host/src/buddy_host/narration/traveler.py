@@ -18,17 +18,15 @@ class Companions(StrEnum):
 
 
 _COMPANIONS = {
-    Companions.SOLO: "他一個人，可以用比較貼近、像說悄悄話的口吻。",
+    Companions.SOLO: "他一個人，口吻可以貼近一點。",
     Companions.COUPLE: "他們兩個人一起。",
     Companions.FAMILY: "他和家人一起。",
     Companions.FRIENDS: "他和朋友一起。",
 }
 _MODE = {
-    TravelMode.WALKING: "他正在走路，看得到周圍，可以請他看一下、想一下。",
-    TravelMode.DRIVING: (
-        "他正在開車：不要請他停下來、低頭或轉頭看，只說「等一下會經過」「路過時可以瞄一眼」，"
-        "而且講短一點。"
-    ),
+    TravelMode.WALKING: "他正在走路，看得到周圍。",
+    # 不要附例句：Claude 會每一段都照抄（2026-12-30 實機，14 份有 12 份）
+    TravelMode.DRIVING: "他正在開車：不要請他停下來、低頭或轉頭看，也不必提醒他專心。",
 }
 _CHILDREN = (
     "有小朋友同行：用簡單有趣的說法，可以出個小問題讓大家一起找；"

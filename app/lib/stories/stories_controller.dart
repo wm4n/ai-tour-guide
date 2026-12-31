@@ -105,6 +105,7 @@ class StoriesController extends Notifier<StoriesState> {
   int _settled = 0; // 主機收下幾次聽完的回報
   Completer<void>? _wake; // 等著可以出聲
   Future<void>? _reporting;
+  bool _awaitingHeadphones = false; // 耳機斷線才停的，不是使用者按的
 
   @override
   StoriesState build() {
@@ -121,7 +122,9 @@ class StoriesController extends Notifier<StoriesState> {
         .headphonesLost
         .listen((_) {
           _cancelFetch(); // 抓好了也不能自己從手機喇叭播出來
+          final playing = state.current != null && !state.paused;
           pause();
+          if (playing) _awaitingHeadphones = true;
         });
     // 來電、Siri：播放器自己會停、會接回來，這裡只讓鎖定畫面的鍵對得上
     final interruptions = ref.watch(audioInterruptionsProvider).changes.listen((
@@ -328,6 +331,7 @@ class StoriesController extends Notifier<StoriesState> {
 
   /// 這一次播放到此為止；回傳新的編號。
   int _endRun() {
+    _awaitingHeadphones = false;
     _over.complete(null);
     _over = Completer();
     return ++_run;
@@ -393,6 +397,21 @@ class StoriesController extends Notifier<StoriesState> {
     if (state.current == null) return;
     state = state.copyWith(paused: false);
     ref.read(tourProvider.notifier).userWantsSound();
+    _goOn();
+  }
+
+  /// 故事因為耳機斷線停著，等耳機接回來。
+  bool get awaitingHeadphones => _awaitingHeadphones;
+
+  /// 旅程中耳機接回來了：因為斷線才停的故事接著播。沒有旅程時照一般播放器，等使用者按播放。
+  void headphonesBack() {
+    if (state.current == null || !_awaitingHeadphones) return;
+    state = state.copyWith(paused: false);
+    _goOn();
+  }
+
+  void _goOn() {
+    _awaitingHeadphones = false;
     unawaited(ref.read(storyPlayerProvider).resume());
     _syncRemote();
     _wakeUp();

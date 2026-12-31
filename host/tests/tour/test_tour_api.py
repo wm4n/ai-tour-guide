@@ -136,6 +136,16 @@ def test_traveler_fields_are_optional(client, preparer):
     assert traveler.with_children is False
 
 
+def test_nothing_is_prepared_while_the_app_says_nobody_is_listening(client, preparer):
+    assert client.post("/v1/tour/start", json={**BODY, "listening": False}).status_code == 200
+    client.post("/v1/tour/location", json={**BODY, "listening": False})
+    client.get("/v1/tour/narrations", params={"after": 0})
+    assert preparer.calls == []
+
+    client.post("/v1/tour/location", json=BODY)  # 沒說就是在聽
+    wait_for(client, 1)
+
+
 def test_location_before_start_is_a_conflict(client):
     assert client.post("/v1/tour/location", json=BODY).status_code == 409
 
@@ -449,9 +459,9 @@ def test_the_report_of_an_abandoned_trip_is_not_written_on_the_event_loop_either
 
     real_start = TourSession.start
 
-    def start(self, fix):
+    def start(self, fix, **kwargs):
         loop_threads.append(threading.get_ident())
-        return real_start(self, fix)
+        return real_start(self, fix, **kwargs)
 
     monkeypatch.setattr(TourSession, "start", start)
     monkeypatch.setattr(app_module, "finish_tour", fake_finish)

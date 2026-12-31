@@ -76,16 +76,19 @@ class TourSummary {
 }
 
 abstract class TourApi {
+  /// [listening] 為 false：使用者停著沒在聽，主機先不準備新的介紹。
   Future<void> start(
     HostSettings settings,
     PositionFix fix,
-    TravelerState traveler,
-  );
+    TravelerState traveler, {
+    bool listening = true,
+  });
   Future<void> reportLocation(
     HostSettings settings,
     PositionFix fix,
-    TravelerState traveler,
-  );
+    TravelerState traveler, {
+    bool listening = true,
+  });
   Future<TourSummary?> end(HostSettings settings);
 
   /// 這段介紹播完了，主機才把它記成「講過」。
@@ -119,22 +122,30 @@ class HttpTourApi implements TourApi {
   Future<void> start(
     HostSettings settings,
     PositionFix fix,
-    TravelerState traveler,
-  ) => _host.post(
+    TravelerState traveler, {
+    bool listening = true,
+  }) => _host.post(
     settings,
     '/v1/tour/start',
-    body: locationBody(fix, traveler, offset: offset),
+    body: {
+      ...locationBody(fix, traveler, offset: offset),
+      if (!listening) 'listening': false,
+    },
   );
 
   @override
   Future<void> reportLocation(
     HostSettings settings,
     PositionFix fix,
-    TravelerState traveler,
-  ) => _host.post(
+    TravelerState traveler, {
+    bool listening = true,
+  }) => _host.post(
     settings,
     '/v1/tour/location',
-    body: locationBody(fix, traveler, offset: offset),
+    body: {
+      ...locationBody(fix, traveler, offset: offset),
+      if (!listening) 'listening': false,
+    },
   );
 
   @override

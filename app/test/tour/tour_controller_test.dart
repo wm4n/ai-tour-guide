@@ -164,6 +164,7 @@ void main() {
       final h = await makeHarness();
       h.location.first = nearFix();
       await h.tour.start();
+      h.onSpeaker = true;
       h.interruptions.loseHeadphones();
       h.api.queue([info('A')]);
       await h.tick();
@@ -198,6 +199,310 @@ void main() {
       expect(h.state.paused, isFalse);
       expect(h.state.headphonesLost, isFalse);
     });
+  });
+
+  group('headphones back again', () {
+    Future<Harness> lost({bool startedOnSpeaker = false}) async {
+      final h = await makeHarness();
+      h.onSpeaker = startedOnSpeaker;
+      h.location.first = nearFix();
+      await h.tour.start();
+      await h.settle();
+      h.onSpeaker = true;
+      h.interruptions.loseHeadphones();
+      await h.settle();
+      return h;
+    }
+
+    test('goes on by itself with what is ready here', () async {
+      final h = await lost();
+      h.api.queue([info('A')]);
+      await h.tick(after: const Duration(minutes: 1));
+      expect(h.player.played, isEmpty);
+
+      h.onSpeaker = false;
+      await h.tick(after: const Duration(seconds: 5));
+      expect((h.state.paused, h.state.headphonesLost), (false, false));
+      expect(h.player.played, ['A']);
+      expect(h.remote.updates.last.paused, isFalse);
+      expect(h.log.of('headphones_back'), hasLength(1));
+    });
+
+    test('goes on with the narration that was cut off', () async {
+      final api = FakeTourApi()..queue([info('A')]);
+      final h = await makeHarness(api: api);
+      h.location.first = nearFix();
+      await h.tour.start();
+      await h.tick();
+      h.onSpeaker = true;
+      h.interruptions.loseHeadphones();
+      await h.settle();
+      h.onSpeaker = false;
+      await h.tick();
+      expect(h.player.events.last, 'resume');
+    });
+
+    test('a pause by the user stays a pause', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.tour.pause();
+      h.interruptions.loseHeadphones();
+      await h.tick();
+      expect(h.state.paused, isTrue);
+    });
+
+    test('paused by hand while on the speaker: putting them on changes '
+        'nothing', () async {
+      final h = await lost();
+      h.tour.resume(); // 用喇叭聽
+      h.tour.pause();
+      h.onSpeaker = false;
+      await h.tick();
+      expect(h.state.paused, isTrue);
+    });
+
+    test('also after asking something meanwhile', () async {
+      final h = await lost();
+      h.tour.beginQuestion();
+      h.tour.endQuestion();
+      expect(h.state.paused, isTrue);
+      h.onSpeaker = false;
+      await h.tick();
+      expect(h.state.paused, isFalse);
+    });
+
+    test('during a call it waits for the call to end', () async {
+      final h = await lost();
+      h.interruptions.begin();
+      h.api.queue([info('A')]);
+      h.onSpeaker = false;
+      await h.tick();
+      expect(h.state.audioInterrupted, isTrue);
+      expect(h.player.played, isEmpty);
+
+      h.interruptions.end();
+      await h.settle();
+      expect(h.player.played, ['A']);
+    });
+
+    test('ended meanwhile: nothing comes back', () async {
+      final h = await lost();
+      h.onSpeaker = false;
+      unawaited(h.tour.tick());
+      await h.tour.end();
+      await h.settle();
+      expect(h.state.active, isFalse);
+      expect(h.log.of('headphones_back'), isEmpty);
+    });
+
+    test('they count as headphones from now on', () async {
+      final h = await lost(startedOnSpeaker: true);
+      h.onSpeaker = false;
+      await h.tick();
+      final again = await relaunch(h);
+      again.onSpeaker = true;
+      await again.tour.resumeTrip();
+      expect(again.state.headphonesLost, isTrue);
+    });
+
+    test('started on the speaker, lost them, app closed: waits', () async {
+      final again = await relaunch(await lost(startedOnSpeaker: true));
+      again.onSpeaker = true;
+      await again.tour.resumeTrip();
+      expect(again.state.headphonesLost, isTrue);
+    });
+
+    test('after the app was closed: goes on if they are back', () async {
+      final again = await relaunch(await lost());
+      await again.tour.resumeTrip();
+      expect(again.state.paused, isFalse);
+    });
+
+    test('after the app was closed: still waits if they are not', () async {
+      final again = await relaunch(await lost());
+      again.onSpeaker = true;
+      await again.tour.resumeTrip();
+      expect((again.state.paused, again.state.headphonesLost), (true, true));
+
+      again.onSpeaker = false; // 先開 App、後戴耳機
+      await again.tick();
+      expect(again.state.paused, isFalse);
+    });
+
+    test('opened before putting them on: starts once they are on', () async {
+      final killed = await makeHarness();
+      await killed.tour.start();
+      await killed.settle();
+      final h = await relaunch(killed);
+      h.onSpeaker = true;
+      await h.tour.resumeTrip();
+      expect(h.state.paused, isTrue);
+
+      h.onSpeaker = false;
+      await h.tick();
+      expect(h.state.paused, isFalse);
+    });
+
+    test('paused by the user before the app was closed: stays so', () async {
+      final killed = await makeHarness();
+      await killed.tour.start();
+      killed.tour.pause();
+      final h = await relaunch(killed);
+      h.onSpeaker = true;
+      await h.tour.resumeTrip();
+      h.onSpeaker = false;
+      await h.tick();
+      expect(h.state.paused, isTrue);
+    });
+  });
+
+  group('silent for a long time', () {
+    const wait = Duration(minutes: 6);
+
+    Future<Harness> paused({Duration interval = Duration.zero}) async {
+      final h = await makeHarness(reportInterval: interval);
+      h.location.first = farFix(2000);
+      await h.tour.start();
+      await h.settle();
+      h.tour.pause();
+      await h.tick();
+      return h;
+    }
+
+    test('still walking: reminds once', () async {
+      final h = await paused();
+      await h.moveTo(farFix(1500));
+      await h.tick(after: const Duration(minutes: 4));
+      expect(h.reminder.pausedReminders, 0); // 剛停下不久
+
+      await h.tick(after: const Duration(minutes: 2));
+      expect(h.reminder.pausedReminders, 1);
+      await h.moveTo(farFix(900));
+      await h.tick(after: wait);
+      expect(h.reminder.pausedReminders, 1);
+      expect(h.log.of('paused_reminder'), hasLength(1));
+
+      h.tour.resume();
+      expect(h.reminder.pausedShown, isFalse);
+      h.tour.pause(); // 又停了：重新算
+      await h.tick();
+      await h.moveTo(farFix(500));
+      await h.tick(after: wait);
+      expect(h.reminder.pausedReminders, 2);
+    });
+
+    test('sitting somewhere: does not remind', () async {
+      final h = await paused();
+      await h.moveTo(farFix(1900));
+      await h.tick(after: const Duration(hours: 1));
+      expect(h.reminder.pausedReminders, 0);
+    });
+
+    test('a call that never ended counts too', () async {
+      final h = await makeHarness();
+      h.location.first = farFix(2000);
+      await h.tour.start();
+      h.interruptions.begin();
+      await h.tick();
+      await h.moveTo(farFix(1500));
+      await h.tick(after: wait);
+      expect(h.reminder.pausedReminders, 1);
+    });
+
+    test('not paused: walks on without a reminder', () async {
+      final h = await makeHarness();
+      h.location.first = farFix(2000);
+      await h.tour.start();
+      await h.tick();
+      await h.moveTo(farFix(1000));
+      await h.tick(after: wait);
+      expect(h.reminder.pausedReminders, 0);
+      expect(h.api.listening, everyElement(isTrue));
+    });
+
+    test('the host is told, and told again when it goes on', () async {
+      final h = await paused(interval: const Duration(hours: 1));
+      expect(h.api.listening.last, isTrue);
+      await h.tick(after: wait); // 站著不動也要說
+      expect(h.api.listening.last, isFalse);
+      final told = h.api.listening.length;
+      await h.tick(after: wait);
+      expect(h.api.listening, hasLength(told));
+
+      h.tour.resume();
+      await h.settle();
+      expect(h.api.listening.last, isTrue);
+    });
+
+    test('a report that got lost is sent again', () async {
+      final h = await paused(interval: const Duration(hours: 1));
+      await h.tick(after: wait);
+      h.api.reportError = TourApiException('down');
+      h.tour.resume();
+      await h.settle();
+      h.api.reportError = null;
+      final sent = h.api.listening.length;
+      await h.tick();
+      expect(h.api.listening.skip(sent), [true]); // 站著不動也要送到
+      await h.tick();
+      expect(h.api.listening, hasLength(sent + 1));
+    });
+
+    test('not knowing whether it arrived: says it again', () async {
+      final h = await paused(interval: const Duration(hours: 1));
+      h.api.reportError = TourApiException('timeout'); // 主機可能收到了
+      await h.tick(after: wait);
+      h.api.reportError = null;
+      h.tour.resume();
+      await h.tick();
+      expect(h.api.listening.last, isTrue);
+    });
+
+    test('opened again while paused: the host does not prepare yet', () async {
+      final killed = await paused();
+      final h = await relaunch(killed);
+      await h.tour.resumeTrip();
+      await h.moveTo(farFix(1500));
+      await h.tick();
+      expect(h.api.calls, contains('start'));
+      expect(h.api.listening, everyElement(isFalse));
+
+      h.tour.resume();
+      await h.settle();
+      expect(h.api.listening.last, isTrue);
+    });
+
+    test('a short pause changes nothing for the host', () async {
+      final h = await paused();
+      await h.moveTo(farFix(1500));
+      h.tour.resume();
+      await h.settle();
+      expect(h.api.listening, everyElement(isTrue));
+    });
+
+    test('a host that restarted meanwhile hears it too', () async {
+      final h = await paused();
+      await h.tick(after: wait);
+      h.api.queueInactive();
+      await h.tick();
+      expect(h.api.calls.last, 'start');
+      expect(h.api.listening.last, isFalse);
+    });
+
+    test(
+      'ending takes the reminder away and the next tour starts fresh',
+      () async {
+        final h = await paused();
+        await h.moveTo(farFix(1500));
+        await h.tick(after: wait);
+        expect(h.reminder.pausedShown, isTrue);
+        await h.tour.end();
+        expect(h.reminder.pausedShown, isFalse);
+        await h.tour.start();
+        await h.settle();
+        expect(h.api.listening.last, isTrue);
+      },
+    );
   });
 
   group('interrupted by a call', () {

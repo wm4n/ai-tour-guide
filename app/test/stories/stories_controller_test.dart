@@ -11,6 +11,7 @@ import 'package:buddy_tour/qa/qa_controller.dart';
 import 'package:buddy_tour/stories/heard_store.dart';
 import 'package:buddy_tour/stories/stories_controller.dart';
 import 'package:buddy_tour/tour/playback_policy.dart';
+import 'package:buddy_tour/tour/stop_reminder.dart';
 import 'package:buddy_tour/tour/tour_api.dart';
 import 'package:buddy_tour/tour/tour_controller.dart';
 import 'package:buddy_tour/voice/phrase_store.dart';
@@ -37,7 +38,11 @@ class Harness {
   final phrases = FakePhrases();
   final location = FakeLocation();
   final remote = FakeRemote();
-  final interruptions = AudioInterruptions();
+  final reminder = FakeReminder();
+  var onSpeaker = true;
+  late final interruptions = AudioInterruptions(
+    phoneSpeakersOnly: () async => onSpeaker,
+  );
   var now = DateTime(2026, 10, 20, 15);
   late SharedPreferences prefs;
   late ProviderContainer container;
@@ -107,6 +112,7 @@ Future<Harness> makeHarness({
       locationSourceProvider.overrideWithValue(h.location),
       remoteControlsProvider.overrideWithValue(h.remote),
       audioInterruptionsProvider.overrideWithValue(h.interruptions),
+      stopReminderProvider.overrideWithValue(h.reminder),
       appLogProvider.overrideWithValue(FakeAppLog()),
       clockProvider.overrideWithValue(() => h.now),
       playbackPolicyProvider.overrideWithValue(PlaybackPolicy(minGap: minGap)),
@@ -568,6 +574,105 @@ void main() {
       expect((h.state.paused, h.tourState.headphonesLost), (false, false));
       expect(h.tourState.paused, isFalse);
       expect(h.narration.played, ['Z']);
+    });
+
+    test('headphones back on tour: the story goes on by itself', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.narrate(['Z']);
+      await h.tap('A');
+      h.interruptions.loseHeadphones();
+      await h.settle();
+
+      h.onSpeaker = false;
+      await h.tour.tick();
+      await h.settle();
+      expect((h.state.paused, h.tourState.paused), (false, false));
+      expect(h.player.events.last, 'resume');
+      expect(h.narration.played, ['Z']); // 介紹等故事聽完
+    });
+
+    test('headphones back with the tour paused by hand: only the story '
+        'goes on', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.tour.pause();
+      await h.tap('A');
+      h.interruptions.loseHeadphones();
+      await h.settle();
+      expect(h.state.paused, isTrue);
+
+      h.onSpeaker = false;
+      await h.tour.tick();
+      await h.settle();
+      expect((h.state.paused, h.tourState.paused), (false, true));
+      expect(h.tourState.headphonesLost, isFalse);
+      expect(h.narration.events, isNot(contains('resume')));
+    });
+
+    test('headphones back after asking on the speaker: the story still goes '
+        'on', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.tour.pause();
+      await h.tap('A');
+      h.interruptions.loseHeadphones();
+      h.tour.beginQuestion(); // 用喇叭發問：畫面不再寫耳機斷線
+      h.tour.endQuestion();
+      await h.settle();
+      expect(h.tourState.headphonesLost, isFalse);
+
+      h.onSpeaker = false;
+      await h.tour.tick();
+      await h.settle();
+      expect((h.state.paused, h.tourState.paused), (false, true));
+    });
+
+    test('headphones back: a story the user paused stays paused', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.tap('A');
+      h.stories.pause();
+      h.interruptions.loseHeadphones();
+      await h.settle();
+
+      h.onSpeaker = false;
+      await h.tour.tick();
+      await h.settle();
+      expect((h.state.paused, h.tourState.paused), (true, false));
+    });
+
+    test('a paused story keeps the tour silent: reminds; a playing one '
+        'does not', () async {
+      final h = await makeHarness();
+      h.location.first = farFix(2000);
+      await h.tour.start();
+      h.tour.pause();
+      await h.tap('A'); // 主動介紹停著，但正在聽故事
+      Future<void> walk(double meters) async {
+        await h.tour.tick();
+        h.location.controller.add(farFix(meters));
+        await h.settle();
+        h.now = h.now.add(const Duration(minutes: 6));
+        await h.tour.tick();
+        await h.settle();
+      }
+
+      await walk(1500);
+      expect(h.reminder.pausedReminders, 0);
+      expect(h.tourApi.listening.last, isFalse); // 介紹還是停著：主機不用準備
+
+      h.stories.pause();
+      await walk(1000);
+      expect(h.reminder.pausedReminders, 1);
+
+      h.stories.resume(); // 主動介紹也接著了
+      h.tour.resume();
+      await walk(600);
+      expect(h.reminder.pausedReminders, 1);
+      h.stories.pause(); // 只有故事停著，介紹也開不了口
+      await walk(100);
+      expect(h.reminder.pausedReminders, 2);
     });
 
     test(

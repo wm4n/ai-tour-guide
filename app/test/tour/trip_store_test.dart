@@ -17,6 +17,7 @@ void main() {
       OpenTrip(
         aliveAt: aliveAt,
         paused: true,
+        awaitingHeadphones: true,
         speaker: true,
         heard: {'A b': heardAt},
       ),
@@ -25,6 +26,7 @@ void main() {
     final trip = store.load()!;
     expect(trip.aliveAt, aliveAt);
     expect((trip.paused, trip.speaker), (true, true));
+    expect(trip.awaitingHeadphones, isTrue);
     expect(trip.heard, {'A b': heardAt});
     store.clear();
     expect(store.load(), isNull);

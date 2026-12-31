@@ -250,6 +250,7 @@ class TourSession:
         self._latest_at = 0.0  # 收到 _latest 的時間
         self._district: tuple[Location, District] | None = None  # 最近查到的行政區與在哪裡查的
         self._district_lookup: asyncio.Task | None = None
+        self._listening = True  # App 說使用者停著沒在聽時是 False：不為他呼叫 Claude
         self.active = False
         self._stopped_reason: str | None = None  # 額度以外的停止原因；額度看共用閘門
 
@@ -274,27 +275,30 @@ class TourSession:
     def preparing(self) -> bool:
         return self._worker is not None and not self._worker.done()
 
-    def start(self, fix: TourFix) -> StartOutcome:
+    def start(self, fix: TourFix, *, listening: bool = True) -> StartOutcome:
         self._reset()
+        self._listening = listening
         now = self._wall_clock()
         began = self._journey.begin(now)
         self.active = True
         logger.info("出發：%s", "接續上一趟" if began.resumed else "新的一趟")
         self._started_at = self._journey.trip_started_at  # 接續時，報告要涵蓋整趟
         self._latest, self._latest_at = fix, now
-        self._schedule(_Job())
+        if listening:
+            self._schedule(_Job())
         abandoned = began.abandoned
         return StartOutcome(
             began.resumed,
             _recap_of(abandoned) if abandoned else None,
         )
 
-    def report(self, fix: TourFix) -> None:
+    def report(self, fix: TourFix, *, listening: bool = True) -> None:
         if not self.active:
             raise TourNotActiveError("還沒有出發")
         now = self._wall_clock()
         self._journey.touch(now)
         self._latest, self._latest_at = fix, now
+        self._listening = listening
         self.prepare_if_needed()
 
     def prepare_if_needed(self) -> None:
@@ -307,6 +311,8 @@ class TourSession:
             return
         self._make_up(due_by=self._monotonic())
         self._withdraw_expired()
+        if not self._listening:
+            return
         job = self._next_job(fix)
         if self._quota.may_probe():
             # 不另外探測額度：直接再準備一次，這次呼叫就是探測（閘門在 `_run` 裡打開）。
@@ -635,6 +641,9 @@ class TourSession:
                 continue
             job, self._pending = self._pending, None
             assert job is not None
+            if not self._listening:  # 排著的時候使用者停下來了：等他又在聽再說
+                self._not_prepared(job)
+                return
             self._look_up_district()  # 不看額度：不呼叫 Claude，問答也用得到
             if not self._quota.admit():  # 問答先撞到額度了：不再呼叫 Claude，等恢復
                 logger.info("額度還沒恢復，這次先不準備")

@@ -8,6 +8,7 @@ class OpenTrip {
   const OpenTrip({
     required this.aliveAt,
     this.paused = false,
+    this.awaitingHeadphones = false,
     this.speaker = false,
     this.heard = const {},
   });
@@ -17,6 +18,9 @@ class OpenTrip {
 
   /// 使用者暫停中（含耳機斷線而暫停）：接續時也要維持暫停。
   final bool paused;
+
+  /// 是耳機斷線才停的，不是使用者按的：耳機接回來就接著講。
+  final bool awaitingHeadphones;
 
   /// 使用者就是用手機喇叭聽的；不是的話，接續時只剩喇叭就不能直接出聲。
   final bool speaker;
@@ -35,6 +39,7 @@ class TripStore {
 
   static const aliveAtKey = 'trip.alive_at';
   static const pausedKey = 'trip.paused';
+  static const awaitingHeadphonesKey = 'trip.awaiting_headphones';
   static const speakerKey = 'trip.speaker';
   static const heardKey = 'trip.heard';
   static const endPendingKey = 'trip.end_pending_since';
@@ -50,6 +55,7 @@ class TripStore {
     return OpenTrip(
       aliveAt: aliveAt,
       paused: _read<bool>(pausedKey) ?? false,
+      awaitingHeadphones: _read<bool>(awaitingHeadphonesKey) ?? false,
       speaker: _read<bool>(speakerKey) ?? false,
       heard: _heard(aliveAt),
     );
@@ -57,6 +63,7 @@ class TripStore {
 
   void save(OpenTrip trip) {
     _prefs.setBool(pausedKey, trip.paused);
+    _prefs.setBool(awaitingHeadphonesKey, trip.awaitingHeadphones);
     _prefs.setBool(speakerKey, trip.speaker);
     _prefs.setStringList(heardKey, [
       for (final MapEntry(key: id, value: at) in trip.heard.entries)

@@ -205,6 +205,12 @@ class QaController extends Notifier<QaState> {
   ) async {
     if (previous != null) await previous;
     if (generation != _generation) return null;
+    // 短句還在念的話先停下、放掉聲音：念完才放的話會把錄音切斷。卡住也不能讓麥克風一直打不開
+    await ref
+        .read(phrasePlayerProvider)
+        .stop()
+        .timeout(const Duration(seconds: 1), onTimeout: () {});
+    if (generation != _generation) return null;
     final RecognitionSession session;
     try {
       session = await ref.read(questionListenerProvider).start();

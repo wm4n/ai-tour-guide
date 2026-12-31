@@ -52,6 +52,18 @@ void main() {
     }
   });
 
+  test('gives up when the system never answers', () async {
+    await configureAudioSession();
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) => Completer<Object?>().future,
+    );
+    final active = await activateAudioFocus(
+      timeout: const Duration(milliseconds: 20),
+    ).timeout(const Duration(seconds: 1), onTimeout: () => true);
+    expect(active, isFalse);
+  });
+
   test('sets the session up again after the audio services restart', () async {
     final resets = StreamController<void>();
     final log = FakeAppLog();

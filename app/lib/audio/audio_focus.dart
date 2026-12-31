@@ -39,18 +39,23 @@ StreamSubscription<void> watchAudioServices(Stream<void> resets, AppLog log) =>
 ///
 /// 每次都重新設定：類別可能在途中掉回系統預設（聲音服務重啟），那種類別一鎖螢幕就沒有聲音，
 /// 在背景也啟用不了（!pla），而且不會自己好（#116）。
-Future<bool> activateAudioFocus() async {
+Future<bool> activateAudioFocus({Duration timeout = _timeout}) async {
+  var gaveUp = false;
+  Future<bool> activate() async {
+    await _configureAgain();
+    // 已經回報失敗了才輪到這裡：沒有人會來釋放，啟用的話其他 App 會一直被壓低
+    if (gaveUp) return false;
+    return (await AudioSession.instance).setActive(true);
+  }
+
   try {
-    return await _activate().timeout(_timeout);
-  } on Exception catch (error) {
+    return await activate().timeout(timeout);
+  } catch (error) {
+    // 外掛讀不到值時丟的是 Error：也要接住，不然播放器會一直等下去
+    gaveUp = true;
     debugPrint('啟用 audio session 失敗：$error');
     return false;
   }
-}
-
-Future<bool> _activate() async {
-  await _configureAgain();
-  return (await AudioSession.instance).setActive(true);
 }
 
 /// 失敗只記下來：設定可能本來就是對的，能不能出聲由啟用的結果決定。
@@ -63,7 +68,7 @@ Future<void> _configureAgain() async {
       }
     }
     await configureAudioSession();
-  } on Exception catch (error) {
+  } catch (error) {
     debugPrint('設定 audio session 失敗：$error');
   }
 }

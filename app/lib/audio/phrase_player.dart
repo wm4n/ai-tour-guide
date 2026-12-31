@@ -13,7 +13,7 @@ abstract class PhrasePlayer {
   /// 念完才完成。[releaseFocus] 為 false 時念完先不恢復其他 App 的音量（後面緊接著還有答案要播）。
   Future<void> play(FixedPhrase phrase, {bool releaseFocus = true});
 
-  /// 立刻停下正在念的短句（例如發問被取消）。
+  /// 立刻停下正在念與排隊中的短句；完成時 audio session 已經放掉。
   Future<void> stop();
 
   Future<void> dispose();
@@ -87,20 +87,24 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
                     : _player.setAsset(phrase.assetPath))
                 .timeout(loadTimeout);
         if (stops != _stops) return; // 載入的時候被 stop() 取消了
-        log.add('phrase_start', {'number': phrase.number});
+        var activated = false;
+        var started = false;
         try {
           // audio session 在途中被停用（語音辨識收尾、來電）時，原生端不會回報念完；
           // 一直等下去，排在後面的短句和答案就全部出不來
           do {
             await _interruptions.routeSettled; // 耳機可能剛斷線：確認還在才出聲
-            if (stops != _stops) return;
+            if (stops != _stops) break;
             _held = false; // 之後又懷疑耳機斷線的話會變回 true，再等一次
+            activated = true; // 就算失敗也可能啟用到一半，最後一律放掉
             if (!await _activateFocus()) {
               debugPrint('固定短句 ${phrase.number} 略過：啟用不了 audio session');
               break;
             }
-            if (stops != _stops) break; // 已經啟用了，要走到下面放掉
+            if (stops != _stops) break;
             if (_interruptions.checkingRoute) continue;
+            if (!started) log.add('phrase_start', {'number': phrase.number});
+            started = true;
             await _player.play().timeout(
               (length ?? const Duration(seconds: 8)) + grace,
               onTimeout: () => debugPrint('固定短句 ${phrase.number} 沒有念完，略過'),
@@ -111,9 +115,9 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
           // just_audio 念完仍算「播放中」：不停下的話，下一句的 play() 會立刻返回，
           // 緊接著放掉 audio focus，iOS 就把那句掐斷
           await _player.stop();
-          log.add('phrase_end', {'number': phrase.number});
+          if (started) log.add('phrase_end', {'number': phrase.number});
+          if (releaseFocus && activated) await _releaseFocus();
         }
-        if (releaseFocus) await _releaseFocus();
       } catch (error) {
         unawaited(_player.stop()); // 載入卡住的話丟掉原生播放器，下一句才載得進來
         debugPrint(
@@ -129,6 +133,7 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
   Future<void> stop() async {
     _stops++;
     await _player.stop();
+    await _tail; // 等它把 audio session 也放掉：接著要錄音的話，晚到的停用會把錄音切斷
   }
 
   @override

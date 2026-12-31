@@ -51,6 +51,20 @@ void main() {
     });
   });
 
+  test('says when nobody is listening', () async {
+    final seen = <Object?>[];
+    final api = apiWith((request) async {
+      seen.add((jsonDecode(request.body) as Map)['listening']);
+      return http.Response('{}', 200);
+    });
+
+    await api.start(settings, fix, traveler, listening: false);
+    await api.reportLocation(settings, fix, traveler, listening: false);
+    await api.reportLocation(settings, fix, traveler);
+
+    expect(seen, [false, false, null]); // 沒說就是在聽
+  });
+
   test('heading is left out until it is known', () async {
     late http.Request seen;
     final api = apiWith((request) async {

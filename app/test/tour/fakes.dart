@@ -25,6 +25,9 @@ class FakeTourApi implements TourApi {
   final calls = <String>[];
   final started = <(PositionFix, TravelerState)>[];
   final reported = <(PositionFix, TravelerState)>[];
+
+  /// 每次出發、回報位置時說使用者有沒有在聽。
+  final listening = <bool>[];
   final polls = <int>[];
   final downloads = <String>[];
   final played = <String>[];
@@ -74,8 +77,14 @@ class FakeTourApi implements TourApi {
   }
 
   @override
-  Future<void> start(s, PositionFix fix, TravelerState traveler) async {
+  Future<void> start(
+    s,
+    PositionFix fix,
+    TravelerState traveler, {
+    bool listening = true,
+  }) async {
     calls.add('start');
+    this.listening.add(listening);
     await startGate?.future;
     if (startError != null) throw startError!;
     started.add((fix, traveler));
@@ -85,9 +94,11 @@ class FakeTourApi implements TourApi {
   Future<void> reportLocation(
     s,
     PositionFix fix,
-    TravelerState traveler,
-  ) async {
+    TravelerState traveler, {
+    bool listening = true,
+  }) async {
     calls.add('location');
+    this.listening.add(listening);
     if (reportError != null) throw reportError!;
     reported.add((fix, traveler));
   }
@@ -189,6 +200,17 @@ class FakeReminder implements StopReminder {
   var postponed = 0;
   var cancels = 0;
   var asked = 0;
+  var pausedReminders = 0;
+  var pausedShown = false;
+
+  @override
+  Future<void> remindPaused() async {
+    pausedReminders++;
+    pausedShown = true;
+  }
+
+  @override
+  Future<void> clearPaused() async => pausedShown = false;
 
   @override
   Future<void> askPermission() async => asked++;
@@ -203,6 +225,7 @@ class FakeReminder implements StopReminder {
   Future<void> cancel() async {
     cancels++;
     due = null;
+    pausedShown = false;
   }
 }
 

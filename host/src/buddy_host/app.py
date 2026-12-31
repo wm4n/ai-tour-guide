@@ -76,6 +76,7 @@ class FixBody(BaseModel):
     companions: Companions | None = None
     with_children: bool = False
     local_time: datetime | None = None  # 帶時區偏移的 ISO 字串
+    listening: bool = True  # False：使用者停著沒在聽，先不準備新的介紹
 
     def to_fix(self) -> TourFix:
         heading = None if self.heading_deg is None else self.heading_deg % 360
@@ -277,7 +278,7 @@ def create_app(
 
     @app.post("/v1/tour/start", dependencies=[authed])
     async def tour_start(body: FixBody) -> dict:
-        outcome = tour().start(body.to_fix())
+        outcome = tour().start(body.to_fix(), listening=body.listening)
         if outcome.abandoned is not None:  # 上一趟沒按結束就被丟下：替它收尾
             # 報告要讀整份 usage.jsonl（只會越來越大），不在事件迴圈上做
             await asyncio.to_thread(
@@ -288,7 +289,7 @@ def create_app(
     @app.post("/v1/tour/location", dependencies=[authed])
     async def tour_location(body: FixBody) -> dict[str, str]:
         try:
-            tour().report(body.to_fix())
+            tour().report(body.to_fix(), listening=body.listening)
         except TourNotActiveError:
             raise HTTPException(status_code=409, detail="還沒有出發") from None
         return {"status": "ok"}

@@ -222,6 +222,35 @@ async def test_small_moves_do_not_prepare_again_but_a_long_move_does(tmp_path):
     assert [e.name for e in session.narrations_after(0)] == ["A", "B"]
 
 
+async def test_nothing_is_prepared_while_nobody_is_listening(tmp_path):
+    preparer = FakePreparer(tmp_path)
+    session = TourSession(preparer)
+    session.start(fix())
+    await session.wait_idle()
+
+    session.report(fix(north_of(START, 1000)), listening=False)
+    session.prepare_if_needed()  # App 還在輪詢
+    await session.wait_idle()
+    assert len(preparer.calls) == 1
+
+    session.report(fix(north_of(START, 1000)))
+    await session.wait_idle()
+    assert len(preparer.calls) == 2
+
+
+async def test_starting_again_while_nobody_is_listening_waits_with_preparing(tmp_path):
+    preparer = FakePreparer(tmp_path)
+    session = TourSession(preparer)
+    session.start(fix(), listening=False)
+    session.prepare_if_needed()
+    await session.wait_idle()
+    assert preparer.calls == []
+
+    session.report(fix())
+    await session.wait_idle()
+    assert len(preparer.calls) == 1
+
+
 async def test_only_one_preparation_runs_and_the_latest_position_wins(tmp_path):
     preparer = FakePreparer(tmp_path, [["A"], ["B"]])
     preparer.gate = asyncio.Event()

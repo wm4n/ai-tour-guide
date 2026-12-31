@@ -16,6 +16,12 @@ abstract class StopReminder {
   /// 延到 [until] 才提醒，取代之前排的。
   Future<void> postpone(DateTime until);
 
+  /// 介紹停著、人卻還在走：馬上提醒一次。
+  Future<void> remindPaused();
+
+  /// 介紹又接著講了：把 [remindPaused] 的收掉。
+  Future<void> clearPaused();
+
   /// 不提醒了；已經顯示的也收掉。
   Future<void> cancel();
 }
@@ -35,12 +41,19 @@ class NoStopReminder implements StopReminder {
   Future<void> postpone(DateTime until) async {}
 
   @override
+  Future<void> remindPaused() async {}
+
+  @override
+  Future<void> clearPaused() async {}
+
+  @override
   Future<void> cancel() async {}
 }
 
 class LocalNotificationReminder implements StopReminder {
   final _plugin = IOSFlutterLocalNotificationsPlugin();
   static const _id = 1;
+  static const _pausedId = 2;
   Future<void>? _ready;
   Future<void> _tail = Future.value(); // 照順序來：結束時的取消不能被還沒排完的蓋過
 
@@ -72,7 +85,23 @@ class LocalNotificationReminder implements StopReminder {
   );
 
   @override
-  Future<void> cancel() => _run(() => _plugin.cancel(id: _id));
+  Future<void> remindPaused() => _run(
+    () => _plugin.show(
+      id: _pausedId,
+      title: '介紹還停著',
+      body: '你還在走，要我接著講嗎？點開按「繼續」。',
+      notificationDetails: const DarwinNotificationDetails(),
+    ),
+  );
+
+  @override
+  Future<void> clearPaused() => _run(() => _plugin.cancel(id: _pausedId));
+
+  @override
+  Future<void> cancel() => _run(() async {
+    await _plugin.cancel(id: _id);
+    await _plugin.cancel(id: _pausedId);
+  });
 
   Future<void> _run(Future<void> Function() task) =>
       _tail = _tail.then((_) async {

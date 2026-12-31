@@ -238,6 +238,23 @@ async def test_nothing_is_prepared_while_nobody_is_listening(tmp_path):
     assert len(preparer.calls) == 2
 
 
+async def test_what_was_waiting_is_not_prepared_once_nobody_is_listening(tmp_path):
+    preparer = FakePreparer(tmp_path)
+    preparer.gate = asyncio.Event()
+    session = TourSession(preparer)
+    session.start(fix())
+    await asyncio.sleep(0)
+    session.report(fix(north_of(START, 1000)))  # 排在後面
+    session.report(fix(north_of(START, 1000)), listening=False)
+    preparer.gate.set()
+    await session.wait_idle()
+    assert len(preparer.calls) == 1
+
+    session.report(fix(north_of(START, 1000)))
+    await session.wait_idle()
+    assert len(preparer.calls) == 2
+
+
 async def test_starting_again_while_nobody_is_listening_waits_with_preparing(tmp_path):
     preparer = FakePreparer(tmp_path)
     session = TourSession(preparer)

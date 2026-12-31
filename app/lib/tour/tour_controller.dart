@@ -225,6 +225,7 @@ class TourController extends Notifier<TourState> {
   DateTime? _quietSince; // 從什麼時候起停著、不會自己出聲
   PositionFix? _quietFrom;
   bool _resting = false; // 停了 [_restAfter] 以上：當作沒在聽，主機先不準備
+  bool _toldResting = false; // 最近一次這樣告訴主機
   bool _pausedReminded = false;
   static const _restAfter = Duration(minutes: 5);
   static const _remindAfterWalkingM = 300.0; // 停著卻走了這麼遠：多半不知道停著
@@ -537,6 +538,7 @@ class TourController extends Notifier<TourState> {
     _startPending = true;
     _speaker = trip.speaker;
     _awaitingHeadphones = headphonesGone && !userPaused;
+    _resting = userPaused || headphonesGone; // 開 App 只是看一眼的話，不必先準備
     _unreportedPlayed.addAll(trip.heard);
     _seen.addAll(trip.heard.keys); // 主機不知道講過了，可能又準備一次
     _log.add('trip_resumed', {
@@ -615,13 +617,14 @@ class TourController extends Notifier<TourState> {
       }
       if (session != _session) return; // 等的時候按了結束：這一趟不必開始了
     }
+    final resting = _resting;
     final starting = _starting = ref
         .read(tourApiProvider)
         .start(
           ref.read(settingsProvider),
           fix.at(_now),
           ref.read(travelerProvider),
-          listening: !_resting,
+          listening: !resting,
         );
     try {
       await starting;
@@ -629,7 +632,9 @@ class TourController extends Notifier<TourState> {
       if (identical(_starting, starting)) _starting = null;
     }
     // 已經是新的一趟：再補送會把它結束掉。等的時候又按了結束的話，那個記號是這一趟的，要留著
-    if (session == _session) _trips.endPendingSince = null;
+    if (session != _session) return;
+    _trips.endPendingSince = null;
+    _toldResting = resting;
   }
 
   /// 「結束」按下多久了還沒送達；沒有要補送的是 null。
@@ -759,18 +764,24 @@ class TourController extends Notifier<TourState> {
   ///
   /// 每次 tick 問一次現在從哪裡出聲，不靠系統的接上通知：耳機被別的裝置搶走又回來時不一定有。
   Future<void> _checkHeadphonesBack() async {
-    if (!_awaitingHeadphones || _checkingHeadphones) return;
+    bool waiting() => _awaitingHeadphones || state.headphonesLost;
+    if (!waiting() || _checkingHeadphones) return;
     _checkingHeadphones = true;
     final session = _session;
     try {
       final onSpeaker = await _interruptions.onPhoneSpeaker;
       if (!ref.mounted || session != _session || onSpeaker) return;
-      if (!_awaitingHeadphones) return; // 等的時候使用者按了繼續
+      if (!waiting()) return; // 等的時候使用者按了繼續
       _log.add('headphones_back');
       _speaker = false;
-      state = state.copyWith(paused: false, headphonesLost: false);
+      // 使用者自己先按的介紹暫停不解除；因為斷線才停的故事、回答照樣接著播
+      final wasTelling = _awaitingHeadphones;
+      state = state.copyWith(
+        paused: wasTelling ? false : null,
+        headphonesLost: false,
+      );
       ref.read(storiesProvider.notifier).headphonesBack();
-      _goOn(); // 通話中的話，結束後才會出聲
+      if (wasTelling) _goOn(); // 通話中的話，結束後才會出聲
     } finally {
       _checkingHeadphones = false;
     }
@@ -779,18 +790,17 @@ class TourController extends Notifier<TourState> {
   /// 停著、不會自己出聲多久了：久了就告訴主機先別準備，人還在走就提醒一次。
   void _watchQuiet() {
     final story = ref.read(storiesProvider);
-    final quiet = story.current == null
-        ? _silenced
-        : story.paused || state.audioInterrupted; // 正在聽故事：主動介紹停著也不算
-    if (!quiet) return _endQuiet();
+    final hasStory = story.current != null;
+    // 暫停中的故事也擋著介紹
+    if (!_silenced && !(hasStory && story.paused)) return _endQuiet();
     final position = _position;
     final from = _quietFrom ??= position;
     final since = _quietSince ??= _now;
     if (_now.difference(since) < _restAfter) return;
-    if (!_resting) {
-      _resting = true;
-      if (position != null) _reportNow(position);
-    }
+    _resting = true;
+    _tellListening();
+    // 正在聽故事就不必提醒
+    if (hasStory && !story.paused && !state.audioInterrupted) return;
     if (_pausedReminded || from == null || position == null) return;
     final walked = haversineM(from.lat, from.lon, position.lat, position.lon);
     if (walked < _remindAfterWalkingM) return;
@@ -806,10 +816,15 @@ class TourController extends Notifier<TourState> {
     _quietSince = _quietFrom = null;
     if (_pausedReminded) unawaited(_reminder.clearPaused());
     _pausedReminded = false;
-    if (!_resting) return;
     _resting = false;
+    _tellListening(); // 又在聽了：馬上準備這附近的
+  }
+
+  /// 有沒有在聽和主機知道的不同就馬上說，不等下一筆定位：人可能站著不動。沒送到的下次再送。
+  void _tellListening() {
     final position = _position;
-    if (position != null) _reportNow(position); // 又在聽了：馬上準備這附近的
+    if (position == null || !_host.reachable) return;
+    if (_toldResting != _resting) _reportNow(position);
   }
 
   /// 問主機有什麼新的準備好了，然後看現在該不該播。
@@ -1104,6 +1119,9 @@ class TourController extends Notifier<TourState> {
   }
 
   Future<void> _report(PositionFix fix) async {
+    final session = _session;
+    final before = _toldResting;
+    final resting = _toldResting = _resting;
     try {
       await ref
           .read(tourApiProvider)
@@ -1111,9 +1129,12 @@ class TourController extends Notifier<TourState> {
             ref.read(settingsProvider),
             fix,
             ref.read(travelerProvider),
-            listening: !_resting,
+            listening: !resting,
           );
     } on TourApiException catch (error) {
+      if (session == _session && _toldResting == resting) {
+        _toldResting = before;
+      }
       debugPrint('回報位置失敗：$error');
     }
   }
@@ -1365,7 +1386,7 @@ class TourController extends Notifier<TourState> {
     _interrupted = null;
     _awaitingHeadphones = false;
     _quietSince = _quietFrom = null;
-    _resting = false;
+    _resting = _toldResting = false;
     _pausedReminded = false;
   }
 }

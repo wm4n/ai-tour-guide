@@ -592,6 +592,23 @@ void main() {
       expect(h.narration.played, ['Z']); // 介紹等故事聽完
     });
 
+    test('headphones back with the tour paused by hand: only the story '
+        'goes on', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.tour.pause();
+      await h.tap('A');
+      h.interruptions.loseHeadphones();
+      await h.settle();
+      expect(h.state.paused, isTrue);
+
+      h.onSpeaker = false;
+      await h.tour.tick();
+      await h.settle();
+      expect((h.state.paused, h.tourState.paused), (false, true));
+      expect(h.tourState.headphonesLost, isFalse);
+    });
+
     test('headphones back: a story the user paused stays paused', () async {
       final h = await makeHarness();
       await h.tour.start();
@@ -624,10 +641,19 @@ void main() {
 
       await walk(1500);
       expect(h.reminder.pausedReminders, 0);
+      expect(h.tourApi.listening.last, isFalse); // 介紹還是停著：主機不用準備
 
       h.stories.pause();
       await walk(1000);
       expect(h.reminder.pausedReminders, 1);
+
+      h.stories.resume(); // 主動介紹也接著了
+      h.tour.resume();
+      await walk(600);
+      expect(h.reminder.pausedReminders, 1);
+      h.stories.pause(); // 只有故事停著，介紹也開不了口
+      await walk(100);
+      expect(h.reminder.pausedReminders, 2);
     });
 
     test(

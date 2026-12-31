@@ -641,6 +641,9 @@ class TourSession:
                 continue
             job, self._pending = self._pending, None
             assert job is not None
+            if not self._listening:  # 排著的時候使用者停下來了：等他又在聽再說
+                self._not_prepared(job)
+                return
             self._look_up_district()  # 不看額度：不呼叫 Claude，問答也用得到
             if not self._quota.admit():  # 問答先撞到額度了：不再呼叫 Claude，等恢復
                 logger.info("額度還沒恢復，這次先不準備")

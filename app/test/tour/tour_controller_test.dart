@@ -251,7 +251,8 @@ void main() {
       expect(h.state.paused, isTrue);
     });
 
-    test('losing them again after pausing by hand stays a pause', () async {
+    test('paused by hand while on the speaker: putting them on changes '
+        'nothing', () async {
       final h = await lost();
       h.tour.resume(); // 用喇叭聽
       h.tour.pause();
@@ -427,6 +428,34 @@ void main() {
       final told = h.api.listening.length;
       await h.tick(after: wait);
       expect(h.api.listening, hasLength(told));
+
+      h.tour.resume();
+      await h.settle();
+      expect(h.api.listening.last, isTrue);
+    });
+
+    test('a report that got lost is sent again', () async {
+      final h = await paused(interval: const Duration(hours: 1));
+      await h.tick(after: wait);
+      h.api.reportError = TourApiException('down');
+      h.tour.resume();
+      await h.settle();
+      h.api.reportError = null;
+      final sent = h.api.listening.length;
+      await h.tick();
+      expect(h.api.listening.skip(sent), [true]); // 站著不動也要送到
+      await h.tick();
+      expect(h.api.listening, hasLength(sent + 1));
+    });
+
+    test('opened again while paused: the host does not prepare yet', () async {
+      final killed = await paused();
+      final h = await relaunch(killed);
+      await h.tour.resumeTrip();
+      await h.moveTo(farFix(1500));
+      await h.tick();
+      expect(h.api.calls, contains('start'));
+      expect(h.api.listening, everyElement(isFalse));
 
       h.tour.resume();
       await h.settle();

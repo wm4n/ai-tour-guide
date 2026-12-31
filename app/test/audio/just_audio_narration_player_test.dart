@@ -409,4 +409,24 @@ void main() {
 
     expect(releases, 0);
   });
+
+  test(
+    'before the file is loaded, the position is where it will start',
+    () async {
+      final player = makePlayer();
+      final first = player.play(
+        wav,
+        title: 'A',
+        start: const Duration(seconds: 9),
+      );
+      await untilPlaying();
+      await player.stop();
+      await first;
+
+      final second = player.play(wav, title: 'B'); // 還在寫檔、載入
+      expect(player.position, Duration.zero); // 不是 A 停下來的地方
+      await player.stop();
+      await second;
+    },
+  );
 }

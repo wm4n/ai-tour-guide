@@ -25,6 +25,7 @@ from buddy_host.speech.phrases import warn_if_phrases_missing
 from buddy_host.speech.voice import find_voice, read_current_voice, voice_key
 from buddy_host.speech.voicestudio import VoiceStudioMissingError
 from buddy_host.tour.journey import JourneyMemory
+from buddy_host.tour.shelf import StoryShelf
 
 logger = logging.getLogger("buddy_host.main")  # 以 python -m 執行時 __name__ 是 __main__
 
@@ -183,6 +184,7 @@ def main() -> None:
     warn_if_phrases_missing(home, config.voice, config.speech_engine)
     # 重播模式只在桌上跑通流程，不寫進真實的「講過哪些地方」
     journey = JourneyMemory(None if args.replay_dir else home / "journey.json")
+    shelf = StoryShelf(None if args.replay_dir else home / "shelf")
     preparer = None
     answerer = None
     change_voice = None
@@ -241,6 +243,7 @@ def main() -> None:
         reports_dir=home / "out" / "reports",
         qa_latency_log_path=home / QA_LATENCY_LOG,
         journey=journey,
+        shelf=shelf,
         answerer_factory=answerer,
         on_voice_change=change_voice,
         on_shutdown=on_shutdown,

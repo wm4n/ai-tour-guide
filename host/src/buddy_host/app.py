@@ -3,6 +3,7 @@ import base64
 import binascii
 import contextlib
 import hmac
+import time
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
@@ -37,6 +38,7 @@ from buddy_host.tour.session import (
     TourNotActiveError,
     TourSession,
 )
+from buddy_host.tour.shelf import StoryShelf
 from buddy_host.tour.usage_report import finish_tour
 
 
@@ -58,6 +60,10 @@ class PlayedBody(BaseModel):
     id: str
     # 多久以前播完的：斷線時播完的會晚很久才送到。相對時間，手機和主機的時鐘可能不同；舊 App 沒給
     seconds_ago: float = Field(default=0, ge=0)
+
+
+class StoryBody(BaseModel):
+    id: Annotated[str, StringConstraints(max_length=300)]
 
 
 class FixBody(BaseModel):
@@ -119,10 +125,15 @@ AnswererFactory = Callable[[QuotaGate, JourneyMemory], QaService]
 PHOTO_PURGE_INTERVAL_S = 3600.0
 
 
-async def _purge_expired_forever(answerer: QaService, interval_s: float) -> None:
+async def _purge_expired_forever(
+    answerer: QaService | None, shelf: StoryShelf | None, interval_s: float
+) -> None:
     while True:
+        if shelf is not None:
+            shelf.purge(time.time())  # 和旅程共用，不能放到別的執行緒
         await asyncio.sleep(interval_s)
-        await asyncio.to_thread(answerer.purge_expired)
+        if answerer is not None:
+            await asyncio.to_thread(answerer.purge_expired)
 
 
 def create_app(
@@ -133,6 +144,7 @@ def create_app(
     reports_dir: Path | None = None,
     qa_latency_log_path: Path | None = None,
     journey: JourneyMemory | None = None,
+    shelf: StoryShelf | None = None,
     answerer_factory: AnswererFactory | None = None,
     photo_purge_interval_s: float = PHOTO_PURGE_INTERVAL_S,
     on_voice_change: Callable[[ReferenceVoice], None] | None = None,
@@ -148,7 +160,11 @@ def create_app(
     """
     journey = journey if journey is not None else JourneyMemory()
     quota = QuotaGate()  # 旅程準備與問答共用：任一邊撞到額度，兩邊一起停
-    session = TourSession(preparer, journey=journey, quota=quota) if preparer is not None else None
+    session = (
+        TourSession(preparer, journey=journey, shelf=shelf, quota=quota)
+        if preparer is not None
+        else None
+    )
     answerer = answerer_factory(quota, journey) if answerer_factory is not None else None
     if session is not None and answerer is not None:
         answerer.on_claude_answered = session.claude_answered
@@ -156,16 +172,16 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
-        # 照片與問答紀錄只留保留期限那麼久：即使主機一直沒重啟、也沒人再發問，也要定期清掉過期的
-        purger = None
-        if answerer is not None:
-            purger = asyncio.create_task(_purge_expired_forever(answerer, photo_purge_interval_s))
+        # 照片、問答紀錄與還沒聽的故事只留保留期限那麼久。
+        # 即使主機一直沒重啟、也沒人再發問，也要定期清掉過期的
+        purger = asyncio.create_task(
+            _purge_expired_forever(answerer, shelf, photo_purge_interval_s)
+        )
         try:
             yield
         finally:
-            if purger is not None:
-                purger.cancel()
-                await asyncio.gather(purger, return_exceptions=True)
+            purger.cancel()
+            await asyncio.gather(purger, return_exceptions=True)
             if on_shutdown is not None:
                 await asyncio.to_thread(on_shutdown)
 
@@ -311,6 +327,36 @@ def create_app(
         if path is None or not path.exists():
             raise HTTPException(status_code=404, detail="找不到這段介紹")
         return FileResponse(path, media_type="audio/wav")
+
+    @app.get("/v1/stories", dependencies=[authed])
+    async def stories() -> dict:
+        """準備好、但還沒播完過的介紹。聽完一樣用 `/v1/tour/played` 回報（帶這裡的 id），不必在
+        旅程中。"""
+        return {
+            "stories": [
+                {
+                    "id": story.id,
+                    "place": story.place,
+                    "name": story.name,
+                    "audio_seconds": story.audio_seconds,
+                    "unit_starts": story.unit_starts,
+                    "ready_at": story.ready_at,
+                }
+                for story in tour().stories()
+            ]
+        }
+
+    @app.get("/v1/stories/audio", dependencies=[authed])
+    async def story_audio(id: str) -> FileResponse:
+        path = tour().story_audio(id)
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404, detail="找不到這段故事")
+        return FileResponse(path, media_type="audio/wav")
+
+    @app.post("/v1/stories/skip", dependencies=[authed])
+    async def skip_story(body: StoryBody) -> dict[str, str]:
+        tour().skip_story(body.id)
+        return {"status": "ok"}
 
     @app.post("/v1/qa/ask", dependencies=[authed])
     async def qa_ask(body: AskBody) -> dict[str, str]:

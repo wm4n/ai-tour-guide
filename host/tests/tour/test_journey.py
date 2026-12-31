@@ -335,3 +335,38 @@ def test_a_late_report_does_not_turn_back_the_last_activity(tmp_path):
 
     assert journey.open_trip.last_activity_at == T0 + 3 * HOUR
     assert journey.begin(T0 + 4 * HOUR).resumed is True
+
+
+def test_a_story_heard_from_the_list_is_remembered_but_not_part_of_any_trip(tmp_path):
+    path = tmp_path / "journey.json"
+    journey = JourneyMemory(path)
+    journey.begin(T0)
+    journey.record_told(T0 + 60, "wiki:A", "A", "A 的稿")
+    journey.record_heard(T0 + 90, "wiki:B", "B", "B 的稿")  # 走到一半點來聽
+    journey.finish(T0 + 120)
+    for _ in range(2):  # 回家才聽；回報重送也只記一次
+        journey.record_heard(T0 + HOUR, "wiki:C", "C", "C 的稿")
+
+    again = JourneyMemory(path)
+    assert again.told_before() == {
+        "wiki:A": ("A 的稿",),
+        "wiki:B": ("B 的稿",),
+        "wiki:C": ("C 的稿",),
+    }
+    assert again.recent_topics() == ("A",)
+
+
+def test_a_story_just_heard_from_the_list_is_what_more_refers_to(tmp_path):
+    journey = JourneyMemory(tmp_path / "journey.json")
+    journey.begin(T0)
+    journey.record_told(T0 + 60, "wiki:A", "A", "A 的稿")
+    journey.record_heard(T0 + 90, "wiki:B", "B", "B 的稿")
+    assert journey.last_told() == ("B", "B 的稿")
+    assert journey.last_told(since=T0 + 100) is None
+
+    journey.record_told(T0 + 120, "wiki:C", "C", "C 的稿")
+    assert journey.last_told() == ("C", "C 的稿")
+
+    journey.finish(T0 + 200)
+    journey.begin(T0 + 9 * HOUR)
+    assert journey.last_told() is None  # 新的一趟

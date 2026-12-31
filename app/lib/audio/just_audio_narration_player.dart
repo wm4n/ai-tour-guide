@@ -68,6 +68,7 @@ class JustAudioNarrationPlayer implements NarrationPlayer {
   bool _releaseOnStop = true; // 被 stop() 打斷時要不要釋放 audio focus
   int _plays = 0; // 第幾次播放；收尾時用來確認自己沒有被下一次取代
   bool _loaded = false; // 這一次的音檔載入好了
+  Duration _from = Duration.zero; // 這一次從哪裡開始播
   int _starts = 0; // 第幾次開始播或接著播
   int _failures = 0; // 連續幾次啟用不了 audio session
   Future<void>? _releasing; // 最近一次釋放 audio focus
@@ -92,6 +93,7 @@ class JustAudioNarrationPlayer implements NarrationPlayer {
     _abandoned = false;
     _releaseOnStop = true;
     _loaded = false;
+    _from = start;
     _failures = 0;
     _unitStarts = unitStarts;
     _resumeAt = null;
@@ -244,7 +246,9 @@ class JustAudioNarrationPlayer implements NarrationPlayer {
   }
 
   @override
-  Duration get position => _resumeAt ?? _player.position;
+  Duration get position =>
+      // 載入好之前，播放器的位置還是上一個檔案的
+      _done != null && !_loaded ? _from : _resumeAt ?? _player.position;
 
   @override
   Future<void> stop({bool releaseFocus = true}) async {

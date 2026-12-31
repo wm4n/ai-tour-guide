@@ -37,6 +37,7 @@ class Trip:
     last_activity_at: float
     ended: bool = False
     stops: list[Stop] = field(default_factory=list)
+    heard: list[str] = field(default_factory=list)  # 從「還沒聽的故事」聽完的地方
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,8 @@ class JourneyMemory:
         self._visited: dict[str, dict] = {}  # id → {"name": str, "told": [{"at", "script"}]}
         self._trip: Trip | None = None
         self._llm_calls = 0
+        # 最近一段從「還沒聽的故事」聽完的（時間、地方名、稿子）；只給「再多說一點」用，不存檔
+        self._heard: tuple[float, str, str] | None = None
         self._saved_at = 0.0
         self._load()
 
@@ -124,13 +127,32 @@ class JourneyMemory:
         at = max(at, trip.started_at)
         trip.stops.append(Stop(candidate_id, name, at))
         trip.last_activity_at = max(trip.last_activity_at, at)
+        self._remember(at, candidate_id, name, script)
+        self._save(trip.last_activity_at)
+
+    def record_heard(self, at: float, candidate_id: str, name: str, script: str) -> None:
+        """從「還沒聽的故事」點來聽完的：記得講過，但不算這趟走過的地方，之後的稿子不會說
+        「剛剛的某某」。不必在旅程中。"""
+        self._heard = (at, name, script)
+        trip = self.open_trip
+        if trip and candidate_id not in trip.heard:
+            trip.heard.append(candidate_id)
+        told = self._visited.get(candidate_id, {}).get("told", [])
+        if all(telling["script"] != script for telling in told):
+            self._remember(at, candidate_id, name, script)
+        self._persist()
+
+    def _remember(self, at: float, candidate_id: str, name: str, script: str) -> None:
         place = self._visited.setdefault(candidate_id, {"name": name, "told": []})
         place["name"] = name
         place["told"] = [*place["told"], {"at": at, "script": script}][-KEPT_TELLINGS:]
-        self._save(trip.last_activity_at)
 
     def stop_ids(self) -> set[str]:
         return {stop.id for stop in self._trip.stops} if self._trip else set()
+
+    def done_ids(self) -> set[str]:
+        """這趟不必再準備的地方：講過的，以及從清單聽完的。"""
+        return self.stop_ids() | set(self._trip.heard if self._trip else ())
 
     def recent_topics(self) -> tuple[str, ...]:
         """這趟最近講過的地方（舊的在前）。"""
@@ -149,6 +171,11 @@ class JourneyMemory:
         `since`：只要這個時間之後播完的。
         """
         stops = self._trip.stops if self._trip else []
+        heard = self._heard
+        if heard and self._trip and heard[0] >= self._trip.started_at:
+            at, name, script = heard
+            if (since is None or at >= since) and (not stops or at > stops[-1].at):
+                return name, self._clip(script)
         if not stops or (since is not None and stops[-1].at < since):
             return None
         told = self._visited.get(stops[-1].id, {}).get("told")
@@ -192,6 +219,7 @@ class JourneyMemory:
                     float(trip["last_activity_at"]),
                     bool(trip["ended"]),
                     [Stop(s["id"], s["name"], float(s["at"])) for s in trip["stops"]],
+                    [str(id) for id in trip.get("heard", [])],  # 舊檔案沒有這個欄位
                 )
                 if trip
                 else None
@@ -230,6 +258,7 @@ class JourneyMemory:
                 "last_activity_at": self._trip.last_activity_at,
                 "ended": self._trip.ended,
                 "stops": [{"id": s.id, "name": s.name, "at": s.at} for s in self._trip.stops],
+                "heard": self._trip.heard,
             },
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)

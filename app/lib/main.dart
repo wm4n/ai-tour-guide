@@ -19,6 +19,7 @@ import 'qa/compass_source.dart';
 import 'qa/fixed_question_recognizer.dart';
 import 'qa/photo_source.dart';
 import 'qa/qa_controller.dart';
+import 'stories/stories_controller.dart';
 import 'tour/geolocator_location_source.dart';
 import 'tour/stop_reminder.dart';
 import 'tour/tour_controller.dart';
@@ -100,6 +101,14 @@ Future<void> main() async {
         previewPlayerProvider.overrideWith((ref) {
           final player = JustAudioNarrationPlayer(
             fileName: 'buddy_preview.wav',
+            interruptions: interruptions,
+          );
+          ref.onDispose(player.dispose);
+          return player;
+        }),
+        storyPlayerProvider.overrideWith((ref) {
+          final player = JustAudioNarrationPlayer(
+            fileName: 'buddy_story.wav',
             interruptions: interruptions,
           );
           ref.onDispose(player.dispose);

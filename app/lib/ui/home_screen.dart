@@ -11,6 +11,7 @@ import '../host/host_client.dart';
 import '../host/host_connection.dart';
 import '../qa/qa_controller.dart';
 import '../qa/speech_recognizer.dart';
+import '../stories/stories_controller.dart';
 import '../tour/geo.dart';
 import '../tour/tour_api.dart';
 import '../tour/tour_controller.dart';
@@ -22,6 +23,7 @@ import 'companion/companion_view.dart';
 import 'companion/scene.dart';
 import 'panel_colors.dart';
 import 'settings_screen.dart';
+import 'stories_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -71,6 +73,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (state == AppLifecycleState.resumed) {
       _resumeTrip();
       unawaited(ref.read(tourProvider.notifier).refreshLocationAccess());
+      unawaited(ref.read(storiesProvider.notifier).refresh());
     }
   }
 
@@ -82,11 +85,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           previous != ConnectionStatus.connected) {
         unawaited(ref.read(voiceProvider.notifier).refresh());
         unawaited(ref.read(tourProvider.notifier).sendPendingEnd());
+        unawaited(ref.read(storiesProvider.notifier).refresh());
       }
+    });
+    ref.listen(tourProvider.select((tour) => tour.active), (_, active) {
+      if (!active) unawaited(ref.read(storiesProvider.notifier).refresh());
     });
     final status = ref.watch(connectionProvider);
     final tour = ref.watch(tourProvider);
     final qa = ref.watch(qaProvider);
+    final stories = ref.watch(storiesProvider);
+    final story = stories.current;
     final sky = skyAt(ref.watch(clockProvider)());
     final character = CompanionCharacter.named(
       ref.watch(voiceProvider.select((voices) => voices.current?.character)),
@@ -117,9 +126,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                           Positioned.fill(
                             child: CompanionView(
                               character: character,
-                              mood: companionMood(status, tour, qa),
-                              place: tour.nowPlaying,
-                              angle: tour.placeAngle,
+                              mood: companionMood(status, tour, qa, stories),
+                              place: story?.name ?? tour.nowPlaying,
+                              angle: story == null ? tour.placeAngle : null,
                               sky: sky,
                               clearTop: top + text,
                             ),
@@ -296,8 +305,11 @@ class _Headline extends ConsumerWidget {
     ConnectionStatus status,
     TourState tour,
     QaState qa,
+    StoriesState stories,
   ) {
+    final story = stories.current;
     if (!tour.active) {
+      if (story != null) return _story(stories);
       final label = HomeScreen.statusLabel(status);
       return switch (status) {
         ConnectionStatus.connected => ('今天去哪走走？', label),
@@ -312,12 +324,16 @@ class _Headline extends ConsumerWidget {
     if (qa.phase != QaPhase.idle && qa.question != null) {
       return (qa.question!, null);
     }
+    if (story != null) return _story(stories);
     if (tour.paused) return ('主動介紹已暫停', null);
     final place = tour.nowPlaying;
     if (place == null) return ('陪你走', '有好內容再開口');
     final angle = tour.placeAngle;
     return (place, angle == null ? null : '在你${sideName(angle)}');
   }
+
+  static (String, String?) _story(StoriesState stories) =>
+      (stories.current!.name, stories.paused ? '故事已暫停' : '補聽中');
 
   /// 短的一眼看得到，長的不要佔太多行。
   static double _size(String text) => switch (text.length) {
@@ -333,7 +349,9 @@ class _Headline extends ConsumerWidget {
       status,
       ref.watch(tourProvider),
       ref.watch(qaProvider),
+      ref.watch(storiesProvider),
     );
+    final waiting = ref.watch(waitingStoriesProvider).length;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -381,15 +399,36 @@ class _Headline extends ConsumerWidget {
             ),
           ),
         ),
-        IconButton(
-          key: const Key('open-settings'),
-          icon: const Icon(Icons.settings),
-          iconSize: 28,
-          color: color,
-          tooltip: '設定',
-          onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
-          ),
+        // 上下排：大字的寬度不變
+        Column(
+          children: [
+            IconButton(
+              key: const Key('open-settings'),
+              icon: const Icon(Icons.settings),
+              iconSize: 28,
+              color: color,
+              tooltip: '設定',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
+              ),
+            ),
+            IconButton(
+              key: const Key('open-stories'),
+              icon: Badge(
+                isLabelVisible: waiting > 0,
+                label: ExcludeSemantics(child: Text('$waiting')), // 提示已經念了
+                backgroundColor: PanelColors.accent,
+                textColor: PanelColors.onAccent,
+                child: const Icon(Icons.headphones),
+              ),
+              iconSize: 28,
+              color: color,
+              tooltip: waiting > 0 ? '還沒聽的故事，$waiting 段' : '還沒聽的故事',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const StoriesScreen()),
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -499,7 +538,12 @@ class _TourControls extends ConsumerWidget {
     final tour = ref.watch(tourProvider);
     final idle = ref.watch(qaProvider.select((qa) => qa.phase == QaPhase.idle));
     final controller = ref.read(tourProvider.notifier);
-    final quiet = tour.paused || tour.audioInterrupted;
+    final stories = ref.watch(storiesProvider);
+    // 播故事的時候，這顆鍵管的是故事（和耳機鍵一樣）
+    final story = stories.current != null;
+    final quiet =
+        tour.audioInterrupted || (story ? stories.paused : tour.paused);
+    final player = ref.read(storiesProvider.notifier);
     return Row(
       spacing: 8,
       children: [
@@ -507,9 +551,14 @@ class _TourControls extends ConsumerWidget {
           child: OutlinedButton(
             key: const Key('tour-pause'),
             style: _pillStyle(),
-            onPressed: quiet ? controller.resume : controller.pause,
+            onPressed: switch ((story, quiet)) {
+              (true, true) => player.resume,
+              (true, false) => player.pause,
+              (false, true) => controller.resume,
+              (false, false) => controller.pause,
+            },
             child: _pillLabel(
-              quiet ? '繼續介紹' : '暫停介紹',
+              '${quiet ? '繼續' : '暫停'}${story ? '故事' : '介紹'}',
               icon: quiet ? Icons.play_arrow : Icons.pause,
             ),
           ),

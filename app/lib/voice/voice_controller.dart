@@ -9,6 +9,7 @@ import '../audio/audio_interruptions.dart';
 import '../audio/fixed_phrase.dart';
 import '../audio/narration_player.dart';
 import '../host/host_connection.dart';
+import '../stories/stories_controller.dart';
 import '../tour/tour_controller.dart';
 import 'phrase_store.dart';
 import 'voice_api.dart';
@@ -271,6 +272,14 @@ class VoiceController extends Notifier<VoiceState> {
     return true;
   }
 
+  /// 停下試聽（也取消正在下載的）。
+  Future<void> stopPreview() async {
+    if (state.previewing == null) return;
+    _previews++;
+    state = state.copyWith(previewing: null);
+    await ref.read(previewPlayerProvider).stop();
+  }
+
   /// 試聽某個聲音的 7 號短句（直接從主機下載來播，不存進手機）。
   ///
   /// 正在播的介紹視同被發問打斷：試聽完從那一句的開頭接著播。再按一次別的聲音就換成那個聲音。
@@ -283,6 +292,7 @@ class VoiceController extends Notifier<VoiceState> {
     tour.beginQuestion();
     try {
       state = state.copyWith(previewing: name, error: null);
+      await ref.read(storiesProvider.notifier).stop();
       await player.stop();
       final wav = await ref
           .read(voiceApiProvider)

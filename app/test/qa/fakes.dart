@@ -18,6 +18,9 @@ class FakeSession implements RecognitionSession {
   bool finished = false;
   bool cancelled = false;
 
+  /// 讓測試卡住「麥克風還沒收好」。
+  Completer<void>? cancelGate;
+
   @override
   Future<String> finish() async {
     finished = true;
@@ -28,6 +31,7 @@ class FakeSession implements RecognitionSession {
   Future<void> cancel() async {
     cancelled = true;
     log?.add('cancel');
+    await cancelGate?.future;
   }
 }
 

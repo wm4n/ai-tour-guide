@@ -641,6 +641,7 @@ void main() {
         await h.settle();
         h.stories.beginQuestion(); // 還在等著出聲時又按
         expect(h.stories.interrupted, isNull); // 一句都還沒聽到
+        h.stories.endQuestion();
         await h.qa.release();
         await h.settle();
 
@@ -661,6 +662,23 @@ void main() {
         await h.finish();
         expect(h.player.played, ['A-1', 'A-1', 'B-1']);
         expect(h.player.starts.last, Duration.zero);
+      },
+    );
+
+    test(
+      'a cancelled question ending late does not undo the next one',
+      () async {
+        final h = await makeHarness();
+        await h.tap('A');
+        h.stories.beginQuestion();
+        await h.settle();
+        h.stories.beginQuestion(); // 又按住了
+        h.stories.endQuestion(); // 上一次的麥克風這時才收好
+        await h.settle();
+        expect(h.player.played, ['A-1']);
+        h.stories.endQuestion();
+        await h.settle();
+        expect(h.player.played, ['A-1', 'A-1']);
       },
     );
 

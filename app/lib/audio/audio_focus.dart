@@ -1,8 +1,16 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 
-/// 主動介紹與固定短句共用的 audio session 設定：播放時其他 App（音樂、Podcast）調小聲，
-/// 播完要呼叫 [releaseAudioFocus] 才會恢復。
+import '../diagnostics/app_log.dart';
+
+/// 原生端可能一直不回應；等太久會擋住排在後面的聲音。
+const _timeout = Duration(seconds: 5);
+
+/// 主動介紹與固定短句共用的 audio session 設定：鎖螢幕也繼續播；播放時其他 App（音樂、Podcast）
+/// 調小聲，播完要呼叫 [releaseAudioFocus] 才會恢復。
 Future<void> configureAudioSession() async {
   final session = await AudioSession.instance;
   await session.configure(
@@ -20,13 +28,43 @@ Future<void> configureAudioSession() async {
   );
 }
 
-/// 啟用 audio session；系統不讓（例如通話中）就回傳 false，不丟例外。
+/// iOS 偶爾會重啟聲音服務，App 的設定跟著消失：馬上設回來。
+StreamSubscription<void> watchAudioServices(Stream<void> resets, AppLog log) =>
+    resets.listen((_) {
+      log.add('audio_services_reset');
+      unawaited(_configureAgain());
+    });
+
+/// 啟用 audio session；系統不讓（例如通話中）或一直沒回應就回傳 false，不丟例外。
+///
+/// 每次都重新設定：類別可能在途中掉回系統預設（聲音服務重啟），那種類別一鎖螢幕就沒有聲音，
+/// 在背景也啟用不了（!pla），而且不會自己好（#116）。
 Future<bool> activateAudioFocus() async {
   try {
-    return await (await AudioSession.instance).setActive(true);
+    return await _activate().timeout(_timeout);
   } on Exception catch (error) {
     debugPrint('啟用 audio session 失敗：$error');
     return false;
+  }
+}
+
+Future<bool> _activate() async {
+  await _configureAgain();
+  return (await AudioSession.instance).setActive(true);
+}
+
+/// 失敗只記下來：設定可能本來就是對的，能不能出聲由啟用的結果決定。
+Future<void> _configureAgain() async {
+  try {
+    if (!kIsWeb && Platform.isIOS) {
+      final category = await AVAudioSession().category;
+      if (category != AVAudioSessionCategory.playback) {
+        debugPrint('audio session 的類別變成 ${category.rawValue}，設回 playback');
+      }
+    }
+    await configureAudioSession();
+  } on Exception catch (error) {
+    debugPrint('設定 audio session 失敗：$error');
   }
 }
 
@@ -42,7 +80,7 @@ Future<void> releaseAudioFocus() async {
           avAudioSessionSetActiveOptions:
               AVAudioSessionSetActiveOptions.notifyOthersOnDeactivation,
         )
-        .timeout(const Duration(seconds: 5));
+        .timeout(_timeout);
   } on Exception catch (error) {
     debugPrint('釋放 audio session 失敗：$error');
   }

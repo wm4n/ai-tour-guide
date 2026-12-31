@@ -111,6 +111,104 @@ void main() {
     });
   });
 
+  group('the audio session', () {
+    test(
+      'is activated the same way as for narrations before each phrase',
+      () async {
+        final events = <String>[];
+        final player = JustAudioPhrasePlayer(
+          localFile: (phrase) => '/phrases/${phrase.number}.wav',
+          activateFocus: () async {
+            events.add('activated, ${platform.plays} played');
+            return true;
+          },
+          releaseFocus: () async {},
+        );
+        for (final phrase in [FixedPhrase.startTour, FixedPhrase.thinkingWeb]) {
+          final done = player.play(phrase);
+          await settleAudio();
+          platform.current!.finish();
+          await done;
+        }
+        expect(events, ['activated, 0 played', 'activated, 1 played']);
+      },
+    );
+
+    test(
+      'refused: the phrase is skipped and the next one still plays',
+      () async {
+        var allowed = false;
+        final player = JustAudioPhrasePlayer(
+          localFile: (phrase) => '/phrases/${phrase.number}.wav',
+          activateFocus: () async => allowed,
+          releaseFocus: () async {},
+        );
+        await player
+            .play(FixedPhrase.startTour)
+            .timeout(const Duration(seconds: 1));
+        expect(platform.plays, 0);
+
+        allowed = true;
+        final next = player.play(FixedPhrase.hostUnreachable);
+        await settleAudio();
+        expect(platform.plays, 1);
+        platform.current!.finish();
+        await next.timeout(const Duration(seconds: 1));
+      },
+    );
+
+    test(
+      'granted after the phrase was cancelled: silent, and released',
+      () async {
+        final activation = Completer<bool>();
+        var released = 0;
+        final player = JustAudioPhrasePlayer(
+          localFile: (phrase) => '/phrases/${phrase.number}.wav',
+          activateFocus: () => activation.future,
+          releaseFocus: () async => released++,
+        );
+        final done = player.play(FixedPhrase.startTour);
+        await settleAudio();
+        await player.stop();
+        activation.complete(true);
+        await done.timeout(const Duration(seconds: 1));
+        expect(platform.plays, 0);
+        expect(released, 1);
+      },
+    );
+
+    test('granted while the headphones are in doubt: waits for them', () async {
+      final activation = Completer<bool>();
+      final deviceGone = StreamController<void>(sync: true);
+      final phoneOnly = Completer<bool>();
+      final player = JustAudioPhrasePlayer(
+        localFile: (phrase) => '/phrases/${phrase.number}.wav',
+        activateFocus: () => activation.future,
+        releaseFocus: () async {},
+        interruptions:
+            AudioInterruptions(
+              phoneSpeakersOnly: () => phoneOnly.future,
+              confirmAfter: Duration.zero,
+            )..listenTo(
+              interruptions: const Stream.empty(),
+              deviceGone: deviceGone.stream,
+            ),
+      );
+      final done = player.play(FixedPhrase.startTour);
+      await settleAudio();
+      deviceGone.add(null);
+      activation.complete(true);
+      await settleAudio();
+      expect(platform.plays, 0);
+
+      phoneOnly.complete(false);
+      await settleAudio();
+      expect(platform.plays, 1);
+      platform.current!.finish();
+      await done.timeout(const Duration(seconds: 1));
+    });
+  });
+
   test('records when a phrase starts and ends', () async {
     final log = FakeAppLog();
     final player = JustAudioPhrasePlayer(

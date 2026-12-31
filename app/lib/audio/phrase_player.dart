@@ -27,12 +27,14 @@ abstract class PhrasePlayer {
 class JustAudioPhrasePlayer implements PhrasePlayer {
   JustAudioPhrasePlayer({
     String? Function(FixedPhrase phrase)? localFile,
+    Future<bool> Function()? activateFocus,
     Future<void> Function()? releaseFocus,
     this.grace = const Duration(seconds: 2),
     this.loadTimeout = const Duration(seconds: 10),
     this.log = const NoAppLog(),
     AudioInterruptions? interruptions,
   }) : _localFile = localFile,
+       _activateFocus = activateFocus ?? activateAudioFocus,
        _releaseFocus = releaseFocus ?? releaseAudioFocus,
        _interruptions = interruptions ?? AudioInterruptions() {
     _subscriptions = [
@@ -58,10 +60,15 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
 
   /// 念的當下才問：換了聲音，下一句就念新聲音的。
   final String? Function(FixedPhrase phrase)? _localFile;
+  final Future<bool> Function() _activateFocus;
   final Future<void> Function() _releaseFocus;
   final AudioInterruptions _interruptions;
   late final List<StreamSubscription<void>> _subscriptions;
-  final AudioPlayer _player = AudioPlayer(handleInterruptions: false);
+  // audio session 和介紹走同一條路啟用（見 [activateAudioFocus]）
+  final AudioPlayer _player = AudioPlayer(
+    handleInterruptions: false,
+    handleAudioSessionActivation: false,
+  );
   bool _held = false; // 念到一半停下來確認耳機還在不在
   Future<void> _tail = Future.value();
   int _stops = 0; // stop() 的次數：排隊中的短句看到它變了就不念
@@ -87,7 +94,13 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
           do {
             await _interruptions.routeSettled; // 耳機可能剛斷線：確認還在才出聲
             if (stops != _stops) return;
-            _held = false;
+            _held = false; // 之後又懷疑耳機斷線的話會變回 true，再等一次
+            if (!await _activateFocus()) {
+              debugPrint('固定短句 ${phrase.number} 略過：啟用不了 audio session');
+              break;
+            }
+            if (stops != _stops) break; // 已經啟用了，要走到下面放掉
+            if (_interruptions.checkingRoute) continue;
             await _player.play().timeout(
               (length ?? const Duration(seconds: 8)) + grace,
               onTimeout: () => debugPrint('固定短句 ${phrase.number} 沒有念完，略過'),

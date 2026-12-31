@@ -37,6 +37,7 @@ from buddy_host.tour.session import (
     TourNotActiveError,
     TourSession,
 )
+from buddy_host.tour.shelf import StoryShelf
 from buddy_host.tour.usage_report import finish_tour
 
 
@@ -58,6 +59,10 @@ class PlayedBody(BaseModel):
     id: str
     # 多久以前播完的：斷線時播完的會晚很久才送到。相對時間，手機和主機的時鐘可能不同；舊 App 沒給
     seconds_ago: float = Field(default=0, ge=0)
+
+
+class StoryBody(BaseModel):
+    id: Annotated[str, StringConstraints(max_length=300)]
 
 
 class FixBody(BaseModel):
@@ -133,6 +138,7 @@ def create_app(
     reports_dir: Path | None = None,
     qa_latency_log_path: Path | None = None,
     journey: JourneyMemory | None = None,
+    shelf: StoryShelf | None = None,
     answerer_factory: AnswererFactory | None = None,
     photo_purge_interval_s: float = PHOTO_PURGE_INTERVAL_S,
     on_voice_change: Callable[[ReferenceVoice], None] | None = None,
@@ -148,7 +154,11 @@ def create_app(
     """
     journey = journey if journey is not None else JourneyMemory()
     quota = QuotaGate()  # 旅程準備與問答共用：任一邊撞到額度，兩邊一起停
-    session = TourSession(preparer, journey=journey, quota=quota) if preparer is not None else None
+    session = (
+        TourSession(preparer, journey=journey, shelf=shelf, quota=quota)
+        if preparer is not None
+        else None
+    )
     answerer = answerer_factory(quota, journey) if answerer_factory is not None else None
     if session is not None and answerer is not None:
         answerer.on_claude_answered = session.claude_answered
@@ -311,6 +321,36 @@ def create_app(
         if path is None or not path.exists():
             raise HTTPException(status_code=404, detail="找不到這段介紹")
         return FileResponse(path, media_type="audio/wav")
+
+    @app.get("/v1/stories", dependencies=[authed])
+    async def stories() -> dict:
+        """準備好、但還沒播完過的介紹。聽完一樣用 `/v1/tour/played` 回報（帶這裡的 id），不必在
+        旅程中。"""
+        return {
+            "stories": [
+                {
+                    "id": story.id,
+                    "place": story.place,
+                    "name": story.name,
+                    "audio_seconds": story.audio_seconds,
+                    "unit_starts": story.unit_starts,
+                    "ready_at": story.ready_at,
+                }
+                for story in tour().stories()
+            ]
+        }
+
+    @app.get("/v1/stories/audio", dependencies=[authed])
+    async def story_audio(id: str) -> FileResponse:
+        path = tour().story_audio(id)
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404, detail="找不到這段故事")
+        return FileResponse(path, media_type="audio/wav")
+
+    @app.post("/v1/stories/skip", dependencies=[authed])
+    async def skip_story(body: StoryBody) -> dict[str, str]:
+        tour().skip_story(body.id)
+        return {"status": "ok"}
 
     @app.post("/v1/qa/ask", dependencies=[authed])
     async def qa_ask(body: AskBody) -> dict[str, str]:

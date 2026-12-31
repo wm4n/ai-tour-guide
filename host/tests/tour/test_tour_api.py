@@ -543,3 +543,48 @@ def test_running_out_of_claude_calls_ends_with_the_trip_not_with_the_host(tmp_pa
         client.post("/v1/tour/end")
         client.post("/v1/tour/start", json=BODY)
         assert outcome(client) == (None, 1)  # 新的一趟
+
+
+def test_stories_that_were_not_heard_are_listed_and_can_be_played_after_the_trip(client, wav):
+    assert client.get("/v1/stories").json() == {"stories": []}
+    client.post("/v1/tour/start", json=BODY)
+    wait_for(client, 1)
+    client.post("/v1/tour/end")
+
+    (story,) = client.get("/v1/stories").json()["stories"]
+
+    assert abs(story.pop("ready_at") - time.time()) < 60
+    story_id = story.pop("id")
+    assert story == {
+        "place": "wiki:霞海城隍廟",
+        "name": "霞海城隍廟",
+        "audio_seconds": 34.7,
+        "unit_starts": [],
+    }
+    audio = client.get("/v1/stories/audio", params={"id": story_id})
+    assert (audio.headers["content-type"], audio.content) == ("audio/wav", wav.read_bytes())
+
+    client.post("/v1/tour/played", json={"id": story_id})
+    assert client.get("/v1/stories").json() == {"stories": []}
+    assert client.get("/v1/stories/audio", params={"id": story_id}).status_code == 404
+
+
+def test_a_story_can_be_skipped(client):
+    client.post("/v1/tour/start", json=BODY)
+    wait_for(client, 1)
+    (story,) = client.get("/v1/stories").json()["stories"]
+
+    for _ in range(2):  # 重送也沒關係
+        assert client.post("/v1/stories/skip", json={"id": story["id"]}).status_code == 200
+
+    assert client.get("/v1/stories").json() == {"stories": []}
+
+
+def test_stories_require_the_token_and_the_real_mode(tmp_path, preparer):
+    config = HostConfig(home=tmp_path, token="s3cret")
+    with TestClient(create_app(config, preparer=preparer)) as bare:
+        assert bare.get("/v1/stories").status_code == 401
+        assert bare.get("/v1/stories/audio", params={"id": "x"}).status_code == 401
+        assert bare.post("/v1/stories/skip", json={"id": "x"}).status_code == 401
+    with TestClient(create_app(HostConfig(home=tmp_path))) as idle:
+        assert idle.get("/v1/stories").status_code == 503

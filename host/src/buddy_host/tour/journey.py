@@ -71,6 +71,8 @@ class JourneyMemory:
         self._visited: dict[str, dict] = {}  # id → {"name": str, "told": [{"at", "script"}]}
         self._trip: Trip | None = None
         self._llm_calls = 0
+        # 最近一段從「還沒聽的故事」聽完的（時間、地方名、稿子）；只給「再多說一點」用，不存檔
+        self._heard: tuple[float, str, str] | None = None
         self._saved_at = 0.0
         self._load()
 
@@ -124,10 +126,23 @@ class JourneyMemory:
         at = max(at, trip.started_at)
         trip.stops.append(Stop(candidate_id, name, at))
         trip.last_activity_at = max(trip.last_activity_at, at)
+        self._remember(at, candidate_id, name, script)
+        self._save(trip.last_activity_at)
+
+    def record_heard(self, at: float, candidate_id: str, name: str, script: str) -> None:
+        """從「還沒聽的故事」點來聽完的：記得講過，但不算這趟走過的地方，之後的稿子不會說
+        「剛剛的某某」。不必在旅程中。"""
+        self._heard = (at, name, script)
+        told = self._visited.get(candidate_id, {}).get("told", [])
+        if any(telling["script"] == script for telling in told):
+            return
+        self._remember(at, candidate_id, name, script)
+        self._persist()
+
+    def _remember(self, at: float, candidate_id: str, name: str, script: str) -> None:
         place = self._visited.setdefault(candidate_id, {"name": name, "told": []})
         place["name"] = name
         place["told"] = [*place["told"], {"at": at, "script": script}][-KEPT_TELLINGS:]
-        self._save(trip.last_activity_at)
 
     def stop_ids(self) -> set[str]:
         return {stop.id for stop in self._trip.stops} if self._trip else set()
@@ -149,6 +164,11 @@ class JourneyMemory:
         `since`：只要這個時間之後播完的。
         """
         stops = self._trip.stops if self._trip else []
+        heard = self._heard
+        if heard and self._trip and heard[0] >= self._trip.started_at:
+            at, name, script = heard
+            if (since is None or at >= since) and (not stops or at > stops[-1].at):
+                return name, self._clip(script)
         if not stops or (since is not None and stops[-1].at < since):
             return None
         told = self._visited.get(stops[-1].id, {}).get("told")

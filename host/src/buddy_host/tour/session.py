@@ -51,6 +51,7 @@ from buddy_host.places.geo import angle_diff, bearing_deg, haversine_m, moved
 from buddy_host.places.models import Location
 from buddy_host.speech.units import unit_starts
 from buddy_host.tour.journey import JourneyMemory, Trip
+from buddy_host.tour.shelf import Story, StoryShelf
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +209,7 @@ class TourSession:
         monotonic: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,  # 額度恢復時間（resetsAt）是牆鐘時間
         journey: JourneyMemory | None = None,
+        shelf: StoryShelf | None = None,
         quota: QuotaGate | None = None,  # 與問答共用：任一邊撞到額度，兩邊一起停
     ):
         self._preparer = preparer
@@ -217,6 +219,7 @@ class TourSession:
         self._monotonic = monotonic
         self._wall_clock = wall_clock
         self._journey = journey if journey is not None else JourneyMemory(None)
+        self._shelf = shelf if shelf is not None else StoryShelf()
         self._started_at: float | None = None
         self._failed_at: float | None = None  # 最近一次準備失敗的時間；冷卻後即使沒移動也重試
         self._failures: dict[_Broken, int] = {}  # 哪裡壞了 → 恢復之前失敗過幾次準備
@@ -338,21 +341,50 @@ class TourSession:
 
     def mark_played(self, narration_id: str, *, seconds_ago: float = 0) -> bool:
         """App 回報這段播完了（`seconds_ago` 秒以前）：這時才算「講過」，記進旅程記憶。重送不會
-        重複記。"""
+        重複記。
+
+        從「還沒聽的故事」點來聽的，`narration_id` 是故事的 id，不必在旅程中。"""
         item = self._published.get(narration_id)
+        told_at = self._wall_clock() - seconds_ago
         if item is None:
-            return False
+            return self._mark_heard(narration_id, told_at)
         if narration_id not in self._played:
             logger.info("播完：%s", item.name)
         self._played.add(narration_id)
         self._expired.discard(narration_id)
-        told_at = self._wall_clock() - seconds_ago
         self._journey.record_told(told_at, item.candidate_id, item.name, item.script)
+        self._shelf.remove(narration_id)
         return True
 
+    def _mark_heard(self, story_id: str, at: float) -> bool:
+        story = self._shelf.find(story_id)
+        if story is None:
+            return False
+        if story.place != story_id and story.place in self._published:
+            return self.mark_played(story.place, seconds_ago=self._wall_clock() - at)
+        logger.info("從清單聽完：%s", story.name)
+        self._shelf.remove(story_id)
+        self._journey.record_heard(at, story.place, story.name, story.script)
+        if self.active:  # 這趟不再為這裡準備；正在換聲音重做的也不發布
+            self._withdrawn.add(story.place)
+            self._played.add(story.place)
+        return True
+
+    def stories(self) -> list[Story]:
+        """準備好、還沒聽過的，新的在前；旅程結束後也在。"""
+        return self._shelf.waiting(self._wall_clock())
+
+    def story_audio(self, story_id: str) -> Path | None:
+        story = self._shelf.find(story_id)
+        return story.wav if story else None
+
+    def skip_story(self, story_id: str) -> None:
+        """使用者不想聽：只從清單拿掉，不算講過。"""
+        self._shelf.remove(story_id)
+
     def interrupted_story(self, narration_id: str, seconds: float) -> InterruptedStory | None:
-        """App 說這段播到 `seconds` 秒被打斷；不認得的（主機重啟過）是 None。"""
-        item = self._published.get(narration_id)
+        """App 說這段（介紹或清單上的故事）播到 `seconds` 秒被打斷；不認得的是 None。"""
+        item = self._published.get(narration_id) or self._shelf.find(narration_id)
         if item is None or item.audio_seconds <= 0:
             return None
         return InterruptedStory(item.name, *split_story(item.script, seconds / item.audio_seconds))
@@ -785,6 +817,8 @@ class TourSession:
         self._unvoiced.pop(item.candidate_id, None)
         self._expired.discard(item.candidate_id)
         logger.info("發布介紹 #%d：%s（%.1f 秒）", self._seq, item.name, item.audio_seconds)
+        starts = unit_starts(item.wav_path)  # 從 wav 偵測：快取命中的舊介紹也有
+        self._shelf.put(item, starts, self._wall_clock())
         self._events.append(
             NarrationEvent(
                 self._seq,
@@ -794,7 +828,7 @@ class TourSession:
                 item.lon,
                 item.audio_seconds,
                 item.voice,
-                unit_starts(item.wav_path),  # 從 wav 偵測：快取命中的舊介紹也有
+                starts,
                 self._expires.get(item.candidate_id),
             )
         )

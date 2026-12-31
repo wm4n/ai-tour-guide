@@ -1158,6 +1158,26 @@ void main() {
         expect(h.narrationPlayer.played, ['A', 'A']);
       });
 
+      test(
+        'one that opens slowly is put away before the next one opens',
+        () async {
+          final h = await makeQaHarness();
+          final slow = h.recognizer.gate = Completer(); // 例如正在等權限
+          unawaited(h.qa.press());
+          await h.settle();
+          unawaited(h.qa.cancel());
+          await Future<void>.delayed(const Duration(milliseconds: 1100));
+          h.recognizer.gate = null;
+          final again = h.qa.press();
+          await h.settle();
+          slow.complete();
+          await again;
+
+          expect(h.recognizer.log, ['listen', 'cancel', 'listen']); // 不會關掉新的
+          expect(h.state.phase, QaPhase.listening);
+        },
+      );
+
       test('a microphone that never closes does not keep it silent', () async {
         final h = await cancelling();
         await Future<void>.delayed(const Duration(milliseconds: 1100));

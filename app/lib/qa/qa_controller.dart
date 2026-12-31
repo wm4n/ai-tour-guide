@@ -264,7 +264,9 @@ class QaController extends Notifier<QaState> {
     if (answerId != null) _abandon(answerId);
     try {
       // 下一次開麥克風也要等這次收好：是同一個辨識引擎，不等的話新的錄音會一起被關掉
-      await (_starting = _putAway(session, _starting));
+      final away = _starting = _putAway(session, _starting);
+      // 原生端卡住也不能讓介紹永遠不接著播，所以這裡最多等 1 秒
+      await away.timeout(const Duration(seconds: 1), onTimeout: () {});
       if (_disposed) return;
       await _stopPhrase();
       if (_disposed) return;
@@ -278,19 +280,20 @@ class QaController extends Notifier<QaState> {
     }
   }
 
-  /// 收掉麥克風（還沒開好的，等它開好再收）。原生端卡住也不能讓介紹永遠不接著播，所以最多等 1 秒。
+  /// 收掉麥克風；還沒開好的，等它開好、自己收掉（見 [_start]）。收不完的最多等 1 秒，之後才能再發問。
   Future<void> _putAway(
     RecognitionSession? session,
     Future<void>? starting,
   ) async {
     try {
-      await Future.wait([
-        ?session?.cancel(),
-        ?starting,
-      ]).timeout(const Duration(seconds: 1), onTimeout: () => const []);
+      await session?.cancel().timeout(
+        const Duration(seconds: 1),
+        onTimeout: () {},
+      );
     } catch (error) {
       debugPrint('收麥克風失敗：$error');
     }
+    await starting;
   }
 
   void _submitInBackground(int generation) =>

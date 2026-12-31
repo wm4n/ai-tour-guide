@@ -97,7 +97,7 @@ class StoriesController extends Notifier<StoriesState> {
   int _run = 0; // 每次開播、停下加一，讓前一次自己收尾
   Completer<Uint8List?> _over = Completer(); // 這一次播放該收尾了：不必等還在下載的
   Future<void> _performance = Future.value(); // 最近一次播放（含收尾）
-  bool _asking = false; // 使用者正在發問、等答案或聽答案
+  int _questions = 0; // 使用者正在發問、等答案或聽答案；取消後馬上再問，兩次會短暫重疊
   Duration? _resumeAt; // 被問題打斷，答完從這裡接著播
   Duration _from = Duration.zero; // 這一段（下一次）從哪裡開始播
   bool _sounding = false; // 播放器正在播這一段：這時它的位置才算數
@@ -142,6 +142,8 @@ class StoriesController extends Notifier<StoriesState> {
   }
 
   DateTime get _now => ref.read(clockProvider)();
+
+  bool get _asking => _questions > 0;
 
   /// 正在播、被問題打斷的故事與接著播的地方：發問時告訴主機他聽到哪裡。
   ({String id, Duration at})? get interrupted {
@@ -415,7 +417,7 @@ class StoriesController extends Notifier<StoriesState> {
 
   /// 使用者開始發問：停下、記住從哪一句接著播。
   void beginQuestion() {
-    _asking = true;
+    _questions++;
     final story = state.current;
     if (story == null || _resumeAt != null) return;
     final player = ref.read(storyPlayerProvider);
@@ -427,7 +429,7 @@ class StoriesController extends Notifier<StoriesState> {
   }
 
   void endQuestion() {
-    _asking = false;
+    _questions--;
     _wakeUp();
   }
 

@@ -183,7 +183,7 @@ class StoryShelf:
         assert self._folder is not None
         listed = {story.wav.name for story in self._stories.values()}
         try:
-            for wav in self._folder.glob("*.wav"):
+            for wav in [*self._folder.glob("*.wav"), *self._folder.glob("*.wav.tmp")]:
                 if wav.name not in listed:
                     wav.unlink(missing_ok=True)
         except OSError:

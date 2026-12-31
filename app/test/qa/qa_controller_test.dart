@@ -1089,6 +1089,106 @@ void main() {
       expect(h.qaApi.asked, isEmpty);
     });
 
+    group('the narration goes on only after the microphone is put away', () {
+      /// 正在講 A，按住說話，然後取消；麥克風收到一半。
+      Future<QaHarness> cancelling() async {
+        final h = await makeQaHarness();
+        h.tourApi.queue([info('A')]);
+        h.location.controller.add(nearFix());
+        await h.settle();
+        await h.tour.tick();
+        await h.settle();
+        expect(h.narrationPlayer.played, ['A']);
+        await h.qa.press();
+        h.recognizer.sessions.last.cancelGate = Completer();
+        unawaited(h.qa.cancel());
+        await h.settle();
+        expect(h.state.phase, QaPhase.idle); // 畫面馬上回到待命
+        expect(h.narrationPlayer.played, ['A']);
+        return h;
+      }
+
+      test('so letting go of the sound does not cut it off', () async {
+        final h = await cancelling();
+        h.answerPlayer.events.clear();
+        h.recognizer.sessions.last.cancelGate!.complete();
+        await h.settle();
+        expect(h.answerPlayer.events.last, 'release');
+        expect(h.narrationPlayer.played, ['A', 'A']);
+      });
+
+      test('asking again meanwhile keeps the new recording', () async {
+        final h = await cancelling();
+        final old = h.recognizer.sessions.last;
+        h.answerPlayer.events.clear();
+        final again = h.qa.press();
+        await h.settle();
+        expect(h.recognizer.sessions.last, old); // 同一個引擎：等它收好才開
+        old.cancelGate!.complete();
+        await again;
+        await h.settle();
+
+        expect(h.recognizer.sessions.last, isNot(old));
+        expect(h.state.phase, QaPhase.listening);
+        expect(h.answerPlayer.events, isNot(contains('release')));
+        expect(h.narrationPlayer.played, ['A']);
+
+        await h.qa.cancel();
+        await h.settle();
+        expect(h.narrationPlayer.played, ['A', 'A']); // 沒有占著不放
+      });
+
+      test('also when the microphone was still opening', () async {
+        final h = await makeQaHarness();
+        h.tourApi.queue([info('A')]);
+        h.location.controller.add(nearFix());
+        await h.settle();
+        await h.tour.tick();
+        await h.settle();
+        final gate = h.recognizer.gate = Completer();
+        unawaited(h.qa.press());
+        await h.settle();
+        unawaited(h.qa.cancel());
+        await h.settle();
+        expect(h.narrationPlayer.played, ['A']);
+
+        gate.complete();
+        await h.settle();
+        expect(h.recognizer.sessions.single.cancelled, isTrue);
+        expect(h.narrationPlayer.played, ['A', 'A']);
+      });
+
+      test(
+        'one that opens slowly is put away before the next one opens',
+        () async {
+          final h = await makeQaHarness();
+          final slow = h.recognizer.gate = Completer(); // 例如正在等權限
+          unawaited(h.qa.press());
+          await h.settle();
+          unawaited(h.qa.cancel());
+          await Future<void>.delayed(const Duration(milliseconds: 1100));
+          h.recognizer.gate = null;
+          final again = h.qa.press();
+          await h.settle();
+          slow.complete();
+          await again;
+
+          expect(h.recognizer.log, ['listen', 'cancel', 'listen']); // 不會關掉新的
+          expect(h.state.phase, QaPhase.listening);
+        },
+      );
+
+      test('a microphone that never closes does not keep it silent', () async {
+        final h = await cancelling();
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+        await h.settle();
+        expect(h.narrationPlayer.played, ['A', 'A']);
+
+        await h.qa.press(); // 之後也還能發問
+        expect(h.recognizer.sessions, hasLength(2));
+      });
+    });
+
     test('after a cancelled question the next one works normally', () async {
       final h = await makeQaHarness();
       await h.qa.press();

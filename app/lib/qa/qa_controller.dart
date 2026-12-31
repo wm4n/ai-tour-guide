@@ -131,7 +131,7 @@ class QaController extends Notifier<QaState> {
   bool _holding = false; // 已經通知旅程「正在發問」
   int _openings = 0;
   Future<void> _audio = Future.value(); // 要念、要播的東西排成一列，一件一件來
-  Future<void>? _starting; // 最近一次「開麥克風」；沒收乾淨之前，下一次不能開始
+  Future<void>? _starting; // 最近一次開或收麥克風；沒收乾淨之前，下一次不能開始
   String? _answerId; // 主機已經收下、還在等的答案；放棄時要通知主機
   bool _answerHeard = false; // 這題至少有一段開始播了
   bool _answerLost = false; // 這題有某一段因為連不上而下載不到
@@ -247,22 +247,53 @@ class QaController extends Notifier<QaState> {
   }
 
   /// 放棄這次發問（旅程結束、離開畫面）：丟掉錄音、停止播放、不再輪詢。
+  ///
+  /// 畫面馬上回到待命；介紹等麥克風收好、聲音放掉之後才接著播，不然剛接回來就被切斷。
   Future<void> cancel() async {
     _log.add('question_cancelled');
-    _generation++;
+    final generation = ++_generation;
     final session = _session;
     _session = null;
     _releaseRequested = false;
-    _unhold();
+    // 這次的占用由這裡放開：收麥克風的途中使用者可能又按住說話，那一次自己另外占
+    final held = _holding;
+    _holding = false;
     state = QaState(mode: state.mode);
     final answerId = _answerId;
     _answerId = null;
     if (answerId != null) _abandon(answerId);
-    if (session != null) await session.cancel();
-    await _stopPhrase();
-    final player = ref.read(answerPlayerProvider);
-    await player.stop();
-    await player.release(); // 答案各段不釋放 focus；被取消時要補上，不然其他 App 會一直被壓低
+    try {
+      // 下一次開麥克風也要等這次收好：是同一個辨識引擎，不等的話新的錄音會一起被關掉
+      final away = _starting = _putAway(session, _starting);
+      // 原生端卡住也不能讓介紹永遠不接著播，所以這裡最多等 1 秒
+      await away.timeout(const Duration(seconds: 1), onTimeout: () {});
+      if (_disposed) return;
+      await _stopPhrase();
+      if (_disposed) return;
+      final player = ref.read(answerPlayerProvider);
+      await player.stop();
+      // 答案各段不釋放 focus；被取消時要補上，不然其他 App 會一直被壓低。
+      // 又開始問了就不放：會切斷新的錄音，那一次結束時會放
+      if (generation == _generation) await player.release();
+    } finally {
+      if (held && !_disposed) _letGo();
+    }
+  }
+
+  /// 收掉麥克風；還沒開好的，等它開好、自己收掉（見 [_start]）。收不完的最多等 1 秒，之後才能再發問。
+  Future<void> _putAway(
+    RecognitionSession? session,
+    Future<void>? starting,
+  ) async {
+    try {
+      await session?.cancel().timeout(
+        const Duration(seconds: 1),
+        onTimeout: () {},
+      );
+    } catch (error) {
+      debugPrint('收麥克風失敗：$error');
+    }
+    await starting;
   }
 
   void _submitInBackground(int generation) =>
@@ -659,6 +690,10 @@ class QaController extends Notifier<QaState> {
   void _unhold() {
     if (!_holding) return;
     _holding = false;
+    _letGo();
+  }
+
+  void _letGo() {
     ref.read(storiesProvider.notifier).endQuestion();
     ref.read(tourProvider.notifier).endQuestion();
   }

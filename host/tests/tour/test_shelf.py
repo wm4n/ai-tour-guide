@@ -142,10 +142,11 @@ def test_recordings_nothing_points_to_are_cleared(tmp_path):
     folder = tmp_path / "shelf"
     kept = StoryShelf(folder).put(narration(tmp_path, "A"), (), T0)
     (folder / "0123456789abcdef0123.wav").write_bytes(b"RIFF")
+    (folder / "0123456789abcdef0123.wav.tmp").write_bytes(b"RI")  # 存到一半主機停了
 
     StoryShelf(folder)
 
-    assert recordings(folder) == [f"{kept.id}.wav"]
+    assert sorted(path.name for path in folder.iterdir()) == [f"{kept.id}.wav", "stories.json"]
 
 
 def test_old_stories_can_be_cleared_without_a_new_one(tmp_path):

@@ -205,11 +205,8 @@ class QaController extends Notifier<QaState> {
   ) async {
     if (previous != null) await previous;
     if (generation != _generation) return null;
-    // 短句還在念的話先停下、放掉聲音：念完才放的話會把錄音切斷。卡住也不能讓麥克風一直打不開
-    await ref
-        .read(phrasePlayerProvider)
-        .stop()
-        .timeout(const Duration(seconds: 1), onTimeout: () {});
+    // 短句還在念的話先停下、放掉聲音：念完才放的話會把錄音切斷
+    await _stopPhrase();
     if (generation != _generation) return null;
     final RecognitionSession session;
     try {
@@ -231,6 +228,12 @@ class QaController extends Notifier<QaState> {
     }
     return session;
   }
+
+  /// 停下短句。原生端卡住也不能讓麥克風打不開、或讓取消停不下答案，所以最多等 1 秒。
+  Future<void> _stopPhrase() => ref
+      .read(phrasePlayerProvider)
+      .stop()
+      .timeout(const Duration(seconds: 1), onTimeout: () {});
 
   /// 放開：問完了。辨識、送出、等答案、播答案都在背景進行，這裡立刻回來。
   Future<void> release() async {
@@ -255,7 +258,7 @@ class QaController extends Notifier<QaState> {
     _answerId = null;
     if (answerId != null) _abandon(answerId);
     if (session != null) await session.cancel();
-    await ref.read(phrasePlayerProvider).stop();
+    await _stopPhrase();
     final player = ref.read(answerPlayerProvider);
     await player.stop();
     await player.release(); // 答案各段不釋放 focus；被取消時要補上，不然其他 App 會一直被壓低

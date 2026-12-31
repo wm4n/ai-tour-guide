@@ -220,6 +220,36 @@ void main() {
       expect(released, isTrue);
     });
 
+    test('stop() does not wait for a phrase asked for after it', () async {
+      final player = JustAudioPhrasePlayer(
+        localFile: (phrase) => '/phrases/${phrase.number}.wav',
+        activateFocus: () async => true,
+        releaseFocus: () async {},
+      );
+      unawaited(player.play(FixedPhrase.startTour));
+      await settleAudio();
+      final stopped = player.stop();
+      final next = player.play(FixedPhrase.hostUnreachable);
+      await stopped.timeout(const Duration(seconds: 1));
+      await settleAudio();
+      platform.current!.finish();
+      await next.timeout(const Duration(seconds: 1));
+    });
+
+    test('is kept when an answer follows the phrase', () async {
+      var released = 0;
+      final player = JustAudioPhrasePlayer(
+        localFile: (phrase) => '/phrases/${phrase.number}.wav',
+        activateFocus: () async => true,
+        releaseFocus: () async => released++,
+      );
+      final done = player.play(FixedPhrase.thinkingWeb, releaseFocus: false);
+      await settleAudio();
+      platform.current!.finish();
+      await done;
+      expect(released, 0);
+    });
+
     test('granted while the headphones are in doubt: waits for them', () async {
       final activation = Completer<bool>();
       final deviceGone = StreamController<void>(sync: true);

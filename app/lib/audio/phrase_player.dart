@@ -132,8 +132,9 @@ class JustAudioPhrasePlayer implements PhrasePlayer {
   @override
   Future<void> stop() async {
     _stops++;
+    final stopping = _tail; // 之後才排進來的不等
     await _player.stop();
-    await _tail; // 等它把 audio session 也放掉：接著要錄音的話，晚到的停用會把錄音切斷
+    await stopping; // 等它把 audio session 也放掉：接著要錄音的話，晚到的停用會把錄音切斷
   }
 
   @override

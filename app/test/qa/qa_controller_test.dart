@@ -353,6 +353,26 @@ void main() {
       expect(h.recognizer.attempts, isNotEmpty);
     });
 
+    test('cancelled while the phrase goes quiet: it stays shut', () async {
+      final h = await makeQaHarness();
+      final gate = h.phrases.stopGate = Completer<void>();
+      final pressing = h.qa.press();
+      await h.settle();
+      h.phrases.stopGate = null;
+      await h.qa.cancel();
+      gate.complete();
+      await pressing;
+      expect(h.recognizer.attempts, isEmpty);
+    });
+
+    test('a phrase that never stops does not hold up cancelling', () async {
+      final h = await makeQaHarness();
+      await h.qa.press();
+      h.phrases.stopGate = Completer<void>();
+      await h.qa.cancel().timeout(const Duration(seconds: 3));
+      expect(h.state.phase, QaPhase.idle);
+    });
+
     test('a phrase that never stops does not keep it shut', () async {
       final h = await makeQaHarness();
       h.phrases.stopGate = Completer<void>();

@@ -25,9 +25,11 @@ class StoriesScreen extends ConsumerStatefulWidget {
       _ => '晚上',
     };
     final seconds = story.audioSeconds.round();
-    final length = seconds < 60
-        ? '$seconds 秒'
-        : '${seconds ~/ 60} 分 ${seconds % 60} 秒';
+    final length = switch ((seconds ~/ 60, seconds % 60)) {
+      (0, final rest) => '$rest 秒',
+      (final minutes, 0) => '$minutes 分鐘',
+      (final minutes, final rest) => '$minutes 分 $rest 秒',
+    };
     return '${at.month}/${at.day} $part準備，$length';
   }
 
@@ -65,17 +67,14 @@ class _StoriesScreenState extends ConsumerState<StoriesScreen> {
     final state = ref.watch(storiesProvider);
     final controller = ref.read(storiesProvider.notifier);
     final touring = ref.watch(tourProvider.select((tour) => tour.active));
-    ref.watch(tourProvider.select((tour) => tour.nowPlaying)); // 換一段講就重算
-    final telling = ref.read(tourProvider.notifier).tellingPlace;
+    final waiting = ref.watch(waitingStoriesProvider);
     final asking =
         ref.watch(qaProvider.select((qa) => qa.phase)) != QaPhase.idle;
     final current = state.current;
     final stories = [
       // 播到一半清單重讀過：正在播的還是要看得到
-      if (current != null && !state.stories.any((s) => s.id == current.id))
-        current,
-      for (final story in state.stories)
-        if (story.place != telling) story,
+      if (current != null && !waiting.any((s) => s.id == current.id)) current,
+      ...waiting,
     ];
     return Scaffold(
       backgroundColor: PanelColors.background,

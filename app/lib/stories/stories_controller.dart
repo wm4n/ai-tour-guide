@@ -32,6 +32,17 @@ final storiesProvider = NotifierProvider<StoriesController, StoriesState>(
   StoriesController.new,
 );
 
+/// 清單上看得到的：正在主動介紹的那一段不算。
+final waitingStoriesProvider = Provider<List<Story>>((ref) {
+  // 旅程狀態變了才重算；正在講哪裡不在狀態裡
+  ref.watch(tourProvider.select((tour) => (tour.active, tour.nowPlaying)));
+  final telling = ref.read(tourProvider.notifier).tellingPlace;
+  return [
+    for (final story in ref.watch(storiesProvider.select((s) => s.stories)))
+      if (story.place != telling) story,
+  ];
+});
+
 class StoriesState {
   const StoriesState({
     this.stories = const [],

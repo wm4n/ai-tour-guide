@@ -351,9 +351,7 @@ class _Headline extends ConsumerWidget {
       ref.watch(qaProvider),
       ref.watch(storiesProvider),
     );
-    final waiting = ref.watch(
-      storiesProvider.select((state) => state.stories.length),
-    );
+    final waiting = ref.watch(waitingStoriesProvider).length;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -418,7 +416,7 @@ class _Headline extends ConsumerWidget {
               key: const Key('open-stories'),
               icon: Badge(
                 isLabelVisible: waiting > 0,
-                label: Text('$waiting'),
+                label: ExcludeSemantics(child: Text('$waiting')), // 提示已經念了
                 backgroundColor: PanelColors.accent,
                 textColor: PanelColors.onAccent,
                 child: const Icon(Icons.headphones),

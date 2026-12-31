@@ -166,9 +166,19 @@ void main() {
       final h = await makeHarness();
       await h.tour.start();
       await h.narrate(['A']);
-      h.narration.finish();
+      List<String> shown() => [
+        for (final s in h.container.read(waitingStoriesProvider)) s.place,
+      ];
+      expect(shown(), ['B', 'C']); // 正在講：不必再點來聽
+
+      h.tour.beginQuestion(); // 被打斷、等著接的也是
+      await h.settle();
+      expect(shown(), ['B', 'C']);
+      h.tour.endQuestion();
       await h.settle();
 
+      h.narration.finish();
+      await h.settle();
       expect(h.listed, ['B', 'C']);
     });
   });

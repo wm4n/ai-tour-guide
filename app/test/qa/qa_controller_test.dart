@@ -338,6 +338,49 @@ void main() {
       ]);
     });
 
+    // 短句念完會停用 audio session，錄音會跟著斷
+    test('the microphone opens after the phrase has gone quiet', () async {
+      final h = await makeQaHarness();
+      h.phrases.stopGate = Completer<void>();
+
+      final pressing = h.qa.press();
+      await h.settle();
+      expect(h.phrases.stops, 1);
+      expect(h.recognizer.attempts, isEmpty);
+
+      h.phrases.stopGate!.complete();
+      await pressing;
+      expect(h.recognizer.attempts, isNotEmpty);
+    });
+
+    test('cancelled while the phrase goes quiet: it stays shut', () async {
+      final h = await makeQaHarness();
+      final gate = h.phrases.stopGate = Completer<void>();
+      final pressing = h.qa.press();
+      await h.settle();
+      h.phrases.stopGate = null;
+      await h.qa.cancel();
+      gate.complete();
+      await pressing;
+      expect(h.recognizer.attempts, isEmpty);
+    });
+
+    test('a phrase that never stops does not hold up cancelling', () async {
+      final h = await makeQaHarness();
+      await h.qa.press();
+      h.phrases.stopGate = Completer<void>();
+      await h.qa.cancel().timeout(const Duration(seconds: 3));
+      expect(h.state.phase, QaPhase.idle);
+    });
+
+    test('a phrase that never stops does not keep it shut', () async {
+      final h = await makeQaHarness();
+      h.phrases.stopGate = Completer<void>();
+      await h.qa.press().timeout(const Duration(seconds: 3));
+      expect(h.phrases.stops, 1);
+      expect(h.recognizer.attempts, isNotEmpty);
+    });
+
     test('releasing before the microphone is ready still asks', () async {
       final h = await makeQaHarness();
       h.recognizer.gate = Completer<void>();
@@ -1076,9 +1119,10 @@ void main() {
     test('cancelling stops a phrase that is still being said', () async {
       final h = await makeQaHarness();
       await h.qa.press();
+      final before = h.phrases.stops; // 開麥克風之前也會停一次
       await h.qa.cancel();
 
-      expect(h.phrases.stops, 1);
+      expect(h.phrases.stops, before + 1);
     });
 
     test('the opening phrase leaves the volume down for the answer', () async {
@@ -1099,7 +1143,9 @@ void main() {
         final h = await makeQaHarness();
         h.recognizer.gate = Completer<void>();
 
-        final first = h.qa.press(); // 麥克風還沒開好
+        final first = h.qa.press();
+        await h.settle();
+        expect(h.recognizer.log, ['listen']); // 正在開麥克風，還沒開好
         await h.qa.cancel();
         final second = h.qa.press();
         h.recognizer.gate!.complete();

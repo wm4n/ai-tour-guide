@@ -298,6 +298,7 @@ class FakePhrases implements PhrasePlayer {
   var stops = 0;
   Object? errorOnce; // 下一次 play 丟這個（Error 或 Exception 都可以）
   Completer<void>? gate; // 讓測試卡住「短句還在念」
+  Completer<void>? stopGate; // 讓測試卡住「短句還沒停好」
 
   @override
   Future<void> play(FixedPhrase phrase, {bool releaseFocus = true}) async {
@@ -312,7 +313,10 @@ class FakePhrases implements PhrasePlayer {
   }
 
   @override
-  Future<void> stop() async => stops++;
+  Future<void> stop() async {
+    stops++;
+    await stopGate?.future;
+  }
 
   @override
   Future<void> dispose() async {}

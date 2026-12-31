@@ -104,8 +104,14 @@ class StoriesController extends Notifier<StoriesState> {
         .watch(audioInterruptionsProvider)
         .headphonesLost
         .listen((_) => pause());
+    // 來電、Siri：播放器自己會停、會接回來，這裡只讓鎖定畫面的鍵對得上
+    final interruptions = ref
+        .watch(audioInterruptionsProvider)
+        .changes
+        .listen((_) => _syncRemote());
     ref.onDispose(() {
       commands.cancel();
+      interruptions.cancel();
       headphones.cancel();
       _run++;
       _fetches++;
@@ -432,11 +438,16 @@ class StoriesController extends Notifier<StoriesState> {
     }
   }
 
-  void _syncRemote() => ref
-      .read(remoteControlsProvider)
-      .update(
-        tourActive: true,
-        paused: state.paused,
-        title: state.current?.name,
-      );
+  void _syncRemote() {
+    final story = state.current;
+    if (story == null) return;
+    final interrupted = ref.read(audioInterruptionsProvider).interrupted;
+    ref
+        .read(remoteControlsProvider)
+        .update(
+          tourActive: true,
+          paused: state.paused || interrupted, // 播放鍵才會是「繼續」
+          title: story.name,
+        );
+  }
 }

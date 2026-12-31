@@ -399,7 +399,8 @@ void main() {
       expect(h.player.played, ['A-1']);
 
       await h.finish();
-      expect(h.player.played, ['A-1']); // 不接 B
+      expect(h.player.played, ['A-1']); // 不接 B，也不白抓
+      expect(h.api.downloads, ['A-1']);
       expect(h.narration.played, ['Z', 'Z']);
       expect(h.narration.starts.last, const Duration(milliseconds: 1500));
       expect(h.remote.updates.last.title, '景點Z');
@@ -433,6 +434,40 @@ void main() {
         await h.settle();
         await h.narrate(['A']); // 主機重寫了一份
         expect(h.narration.played, isNot(contains('A')));
+      },
+    );
+
+    test('nor when the host has it ready only afterwards', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.tap('A');
+      await h.finish();
+      await h.narrate(['A']);
+      expect(h.narration.played, isEmpty);
+    });
+
+    test(
+      'a phone call shows as paused on the lock screen, still as the story',
+      () async {
+        final h = await makeHarness();
+        await h.tour.start();
+        await h.tap('A');
+        final before = h.remote.updates.length;
+        h.interruptions.begin();
+        await h.settle();
+        expect(h.remote.updates.last, (
+          paused: true,
+          title: '景點A',
+        )); // 播放鍵才是「繼續」
+
+        h.remote.controller.add(RemoteCommand.play);
+        await h.settle();
+        expect(h.remote.updates.last, (paused: false, title: '景點A'));
+        expect(
+          {for (final update in h.remote.updates.skip(before)) update.title},
+          {'景點A'},
+        ); // 旅程不插手
+        expect(h.interruptions.interrupted, isFalse);
       },
     );
 

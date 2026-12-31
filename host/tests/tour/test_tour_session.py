@@ -2076,6 +2076,24 @@ async def test_an_old_story_heard_on_the_way_is_not_prepared_again_on_this_trip(
     assert preparer.calls[-1]["recent_topics"] == ()  # 不是這趟走過的：稿子不會說「剛剛的舊的」
 
 
+async def test_a_story_heard_while_its_voice_is_being_replaced_does_not_come_back(tmp_path):
+    preparer = FakePreparer(tmp_path, [["A"]])
+    session = TourSession(preparer, shelf=StoryShelf(tmp_path / "shelf"))
+    session.start(fix())
+    await session.wait_idle()
+    (story,) = session.stories()
+    preparer.revoice_gate = asyncio.Event()
+    session.change_voice("M1@1.2")
+    await asyncio.sleep(0)
+
+    session.mark_played(story.id)
+    preparer.revoice_gate.set()
+    await session.wait_idle()
+
+    assert preparer.revoiced == [["wiki:A"]]
+    assert session.stories() == []
+
+
 async def test_a_replaced_voice_replaces_the_story_on_the_list(tmp_path):
     session = TourSession(FakePreparer(tmp_path, [["A"]]))
     session.start(fix())

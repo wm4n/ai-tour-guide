@@ -22,6 +22,7 @@ uv run python -m buddy_host --live                # 同上，上限取 config.to
 | `voice/<名稱>/` | 參考聲音 `ref_24k.wav` 與逐字稿 `ref_text.txt`（缺逐字稿會直接報錯）；選填的 `voice.toml` 是這個聲音的語速、停頓、App 上的名稱與描述（見下方「聲音設定」），**有 `voice.toml` 的才列在 App 上**；選填的 `ref_omnivoice.wav`＋`ref_omnivoice.txt` 是 OmniVoice 專用的參考錄音 |
 | `usage.jsonl` | 每次 Claude 呼叫的用量紀錄 |
 | `journey.json` | 旅程記憶：這趟去過哪裡、用了幾次 Claude，以及永久記錄講過的景點與稿子（是位置歷史，不入 repo；壞檔會改名留存） |
+| `shelf/` | 準備好、還沒聽過的介紹：`stories.json` 與各段錄音的副本（權限 0700；是位置歷史，不入 repo）；聽完、按不聽了或滿 30 天就刪 |
 | `out/`、`cache/` | 合成產物、驗收紀錄、Overpass／Wikipedia 快取 |
 | `out/reports/` | 每趟一份用量報告 `tour-<開始時間>.json`（見下方「額度與用量報告」） |
 | `logs/host.log` | 主機日誌（見下方「日誌」） |
@@ -155,10 +156,13 @@ character = "curls"              # App 主畫面的人物：shades（墨鏡）�
 |---|---|
 | `POST /v1/tour/start` | 出發。帶 `lat`、`lon`、`heading_deg`、`mode`（walking／driving）、`companions`（solo／couple／family／friends）、`with_children`、`local_time`（帶時區的 ISO）；立刻準備起點周邊；回應 `resumed`：距離上次活動不到 2 小時且上一趟沒按結束，就接續同一趟 |
 | `POST /v1/tour/location` | 位置與旅人狀態回報（同上欄位）；還沒出發回 409 |
-| `POST /v1/tour/played` | App 回報一段介紹**播完**了（`{"id": …, "seconds_ago": …}`，`seconds_ago` 是多久以前播完的，沒給當作剛剛），主機才記成「講過」；不認得的 id 直接忽略（回 200） |
+| `POST /v1/tour/played` | App 回報一段介紹**播完**了（`{"id": …, "seconds_ago": …}`，`seconds_ago` 是多久以前播完的，沒給當作剛剛），主機才記成「講過」；`id` 也可以是還沒聽的故事的 id；不認得的 id 直接忽略（回 200） |
 | `POST /v1/tour/end` | 結束；回傳 `summary`（本趟用量摘要，沒有進行中的旅程時是 `null`；主機剛重啟、App 還沒重新出發就按結束，也會替上一趟收尾），並寫出用量報告 |
 | `GET /v1/tour/narrations?after=N` | 輪詢：`active`、`preparing`、`stopped_reason`（`quota`／`llm_budget`／`forbidden_model`／`llm_error`）、序號大於 N 的介紹（含景點座標、秒數，以及 `unit_starts`：各個合成單位〔句〕開始播放的秒數，被問題打斷時 App 回到那一句的開頭；從 wav 裡單位之間的靜音偵測，快取命中的舊介紹也有，讀不出來時是空陣列；`fresh_seconds`：稿子還有幾秒會開始說錯，`null`＝不會過期） |
 | `GET /v1/tour/audio?id=…` | 下載一段介紹的 wav |
+| `GET /v1/stories` | 準備好、還沒聽過的介紹，新的在前，沒有旅程時也查得到：`stories` 裡每段有 `id`（哪一份錄音）、`place`（哪個地方，同介紹的 `id`）、`name`、`audio_seconds`、`unit_starts`、`ready_at`（epoch 秒）。聽完用 `/v1/tour/played` 回報 |
+| `GET /v1/stories/audio?id=…` | 下載一段故事的 wav；已經不在的回 404 |
+| `POST /v1/stories/skip` | 不聽了（`{"id": …}`）：只從清單拿掉，不算講過 |
 
 **Claude 用量保護**：`--max-llm-calls N` 用 `BudgetedLlm` 包住 Claude 呼叫，次數用完就停止準備並回報 `llm_budget`。上限也可以寫在 `config.toml` 的 `max_llm_calls`（搭配 `--live`）；兩者都給時 `--max-llm-calls` 優先。
 上限**一趟一趟算**（次數存在 `journey.json` 的 `llm_calls`）：新的一趟重新計算；2 小時內接續同一趟不歸零，主機重啟後也延續。
@@ -192,7 +196,7 @@ character = "curls"              # App 主畫面的人物：shades（墨鏡）�
 
 | 端點 | 用途 |
 |---|---|
-| `POST /v1/qa/ask` | 發問。帶 `question`（1～500 字）、位置與旅人狀態（欄位同 `/v1/tour/start`），`more: true` 表示「再多說一點」；`interrupted_id`、`interrupted_seconds`（選填）是被這個問題打斷的介紹與答完會從第幾秒接著播；回 `{"id": …}` |
+| `POST /v1/qa/ask` | 發問。帶 `question`（1～500 字）、位置與旅人狀態（欄位同 `/v1/tour/start`），`more: true` 表示「再多說一點」；`interrupted_id`、`interrupted_seconds`（選填）是被這個問題打斷的介紹（或還沒聽的故事）與答完會從第幾秒接著播；回 `{"id": …}` |
 | `POST /v1/qa/ask-photo` | 拍照提問。欄位同 `/v1/qa/ask`，另加 `image_base64`（JPEG／PNG）；`question` 沒給就是「這是什麼？」；`heading_deg` 是拍照時手機的**指南針**方向（不是走路的方向）。回 `{"id": …}`，之後和一般問答一樣輪詢。不是 JPEG／PNG 或不是有效 base64 回 400、超過 8 MB 回 413、主機沒開放拍照回 503 |
 | `GET /v1/qa/answer?id=…` | 輪詢：`status`（`answering`＝還在寫或還在合成、`done`＝文字寫完且每段都做完、`failed`）、`segments`（已經可以下載的段落 `[{index, audio_seconds}]`，依序、編號連續）、`first_segment_seconds`（收到問題 → 第一段可下載）、`text`（Claude 的完整答案，寫完才有）、`searching_web`（Claude 動用了上網工具，App 可以說「我上網查一下」）、`reason`（`failed` 時：`quota`／`llm_budget`／`forbidden_model`／`no_audio`／`cancelled`＝App 放棄／`error`）；不認得的 id 回 404 |
 | `POST /v1/qa/cancel?id=…` | App 不要這個答案了（旅程結束、逾時）：停掉 Claude 的呼叫（行程一併殺掉）與還沒做的合成、還掉 GPU 號碼牌；回 `{"cancelled": true／false}`（已結束的答案是 false），不認得的 id 回 404 |
@@ -227,7 +231,8 @@ character = "curls"              # App 主畫面的人物：shades（墨鏡）�
 - **快取**：稿子的指紋包含 `recent_topics`（稿子可能寫「剛剛的 A」），所以同一條路線重跑不再保證命中舊稿；起點那一段（還沒講過任何地方）仍可命中。季節也在指紋裡，日期不在（不然每天全部重寫）：
   寫好時判斷稿子是不是只有當天說才對，是的話在 meta 的 `only_on` 記下日期，隔天就不再用；沒有這個欄位的舊檔照樣能讀。
 - **稿子過期**（`buddy_host.narration.freshness`）：在附近停很久才走到時，稿子可能說錯。提到「剛剛」一類的，到最早那個剛講過的地方講完 45 分鐘為止；提到時段的，到那個時段結束（至少 30 分鐘）；只限今天的（「今天、這幾天、再過幾天、快到了、星期三」，或當天提示給過的節氣與節慶名），到當天午夜；都沒提到的不過期。「留到今天」「每年元宵」「那年冬至」不算。過期一分鐘後撤下；沒有新的一帶要準備時，把 300 公尺內過期的重寫，一次最多 2 段、近的先，不順便挑別的景點；一趟合計最多 12 段，失敗的也算。排隊、額度與失敗退避都和一般準備共用。走遠的等走回來再照一般規則準備，額度或次數用完時不重寫。站著不動時當地時間照經過的時間往後推。
-- `--replay-dir` 模式不寫 `journey.json`（桌上測試不該污染真實的永久記錄）。
+- **還沒聽的故事**（`tour.shelf`）：發布的介紹都先放上去，播完就拿掉；同一個地方只留最新一份。錄音另外複製一份，之後重寫稿子不會刪到。從清單聽完的記成講過，但不當成這趟「剛剛講過」的地方。
+- `--replay-dir` 模式不寫 `journey.json` 與 `shelf/`（桌上測試不該污染真實的永久記錄）。
 
 **拍照提問**（`qa/photos.py`，設計文件第 8 節第 7 點）：
 - 照片只存在主機本機 `~/.buddy-host/photos/`（在 repo 外，資料夾 0700），檔名是隨機字串、權限 0600；**保留 24 小時**：每次發問、每次存新照片、主機啟動時，以及每小時的背景清理都會清掉過期的。只收 JPEG／PNG，上限 8 MB（請求欄位上限對齊，不白白解碼更大的東西）。寫到一半失敗不留殘缺的照片。

@@ -309,21 +309,27 @@ class TourController extends Notifier<TourState> {
   /// 正在介紹（或被打斷、等著接）的地方。
   String? get tellingPlace => (_playing ?? _interrupted?.playing)?.item.info.id;
 
+  /// 播完了、主機還不知道的。
+  bool hasUnreported(String place) => _unreportedPlayed.containsKey(place);
+
   /// 使用者從清單點了 [place] 的故事：和發問一樣，介紹先停下，到 [endStory] 才接著播。
-  void beginStory(String place) {
+  /// 回傳值結束時還給 [endStory]。
+  int beginStory(String place) {
     _storyHolds++;
     beginQuestion();
-    if (!state.active) return;
+    if (!state.active) return _session;
     _ownChoice.add(place);
     for (final item in _queue.where((q) => q.info.id == place).toList()) {
       _drop(item, 'own_choice');
     }
     _setAside.removeWhere((item) => item.info.id == place);
+    return _session;
   }
 
-  void endStory() {
+  void endStory(int session) {
     _storyHolds--;
-    _lastFinishedAt = _now; // 剛聽完一段：下一段介紹照平常的間隔
+    // 剛聽完一段：下一段介紹照平常的間隔。因為出發才停的不算
+    if (session == _session) _lastFinishedAt = _now;
     if (_storyHolds == 0) _syncRemote();
     endQuestion();
   }
@@ -371,6 +377,7 @@ class TourController extends Notifier<TourState> {
   /// [reported] 是隨換聲音的請求送出、主機已記成講過的（[playbackReport] 的 playedIds）。
   void useVoice(String key, {List<String> reported = const []}) {
     _unreportedPlayed.removeWhere((id, _) => reported.contains(id));
+    ref.read(storiesProvider.notifier).hostKnows();
     _saveTrip();
     if (key == _voiceKey) return;
     _switchTo(key, reported: reported);
@@ -1224,6 +1231,7 @@ class TourController extends Notifier<TourState> {
             .markPlayed(ref.read(settingsProvider), id, ago: _since(at));
         if (session != _session) return;
         _unreportedPlayed.remove(id);
+        ref.read(storiesProvider.notifier).hostKnows();
         _saveTrip();
       }
     } on TourApiException catch (error) {

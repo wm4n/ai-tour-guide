@@ -3,6 +3,7 @@ import base64
 import binascii
 import contextlib
 import hmac
+import time
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
@@ -124,10 +125,15 @@ AnswererFactory = Callable[[QuotaGate, JourneyMemory], QaService]
 PHOTO_PURGE_INTERVAL_S = 3600.0
 
 
-async def _purge_expired_forever(answerer: QaService, interval_s: float) -> None:
+async def _purge_expired_forever(
+    answerer: QaService | None, shelf: StoryShelf | None, interval_s: float
+) -> None:
     while True:
+        if shelf is not None:
+            shelf.purge(time.time())  # 和旅程共用，不能放到別的執行緒
         await asyncio.sleep(interval_s)
-        await asyncio.to_thread(answerer.purge_expired)
+        if answerer is not None:
+            await asyncio.to_thread(answerer.purge_expired)
 
 
 def create_app(
@@ -166,16 +172,16 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
-        # 照片與問答紀錄只留保留期限那麼久：即使主機一直沒重啟、也沒人再發問，也要定期清掉過期的
-        purger = None
-        if answerer is not None:
-            purger = asyncio.create_task(_purge_expired_forever(answerer, photo_purge_interval_s))
+        # 照片、問答紀錄與還沒聽的故事只留保留期限那麼久。
+        # 即使主機一直沒重啟、也沒人再發問，也要定期清掉過期的
+        purger = asyncio.create_task(
+            _purge_expired_forever(answerer, shelf, photo_purge_interval_s)
+        )
         try:
             yield
         finally:
-            if purger is not None:
-                purger.cancel()
-                await asyncio.gather(purger, return_exceptions=True)
+            purger.cancel()
+            await asyncio.gather(purger, return_exceptions=True)
             if on_shutdown is not None:
                 await asyncio.to_thread(on_shutdown)
 

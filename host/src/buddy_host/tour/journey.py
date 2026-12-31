@@ -37,6 +37,7 @@ class Trip:
     last_activity_at: float
     ended: bool = False
     stops: list[Stop] = field(default_factory=list)
+    heard: list[str] = field(default_factory=list)  # 從「還沒聽的故事」聽完的地方
 
 
 @dataclass(frozen=True)
@@ -133,10 +134,12 @@ class JourneyMemory:
         """從「還沒聽的故事」點來聽完的：記得講過，但不算這趟走過的地方，之後的稿子不會說
         「剛剛的某某」。不必在旅程中。"""
         self._heard = (at, name, script)
+        trip = self.open_trip
+        if trip and candidate_id not in trip.heard:
+            trip.heard.append(candidate_id)
         told = self._visited.get(candidate_id, {}).get("told", [])
-        if any(telling["script"] == script for telling in told):
-            return
-        self._remember(at, candidate_id, name, script)
+        if all(telling["script"] != script for telling in told):
+            self._remember(at, candidate_id, name, script)
         self._persist()
 
     def _remember(self, at: float, candidate_id: str, name: str, script: str) -> None:
@@ -146,6 +149,10 @@ class JourneyMemory:
 
     def stop_ids(self) -> set[str]:
         return {stop.id for stop in self._trip.stops} if self._trip else set()
+
+    def done_ids(self) -> set[str]:
+        """這趟不必再準備的地方：講過的，以及從清單聽完的。"""
+        return self.stop_ids() | set(self._trip.heard if self._trip else ())
 
     def recent_topics(self) -> tuple[str, ...]:
         """這趟最近講過的地方（舊的在前）。"""
@@ -212,6 +219,7 @@ class JourneyMemory:
                     float(trip["last_activity_at"]),
                     bool(trip["ended"]),
                     [Stop(s["id"], s["name"], float(s["at"])) for s in trip["stops"]],
+                    [str(id) for id in trip.get("heard", [])],  # 舊檔案沒有這個欄位
                 )
                 if trip
                 else None
@@ -250,6 +258,7 @@ class JourneyMemory:
                 "last_activity_at": self._trip.last_activity_at,
                 "ended": self._trip.ended,
                 "stops": [{"id": s.id, "name": s.name, "at": s.at} for s in self._trip.stops],
+                "heard": self._trip.heard,
             },
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)

@@ -592,4 +592,158 @@ void main() {
       expect(h.listed, contains('A'));
     });
   });
+
+  group('found in review', () {
+    for (final (what, cut) in <(String, void Function(AudioInterruptions))>[
+      ('losing the headphones', (i) => i.loseHeadphones()),
+      ('a phone call', (i) => i.begin()),
+    ]) {
+      test(
+        '$what while a story downloads: it does not start by itself',
+        () async {
+          final h = await makeHarness();
+          h.api.gates['A-1'] = Completer();
+          await h.tap('A');
+          cut(h.interruptions);
+          h.api.gates['A-1']!.complete();
+          await h.settle();
+
+          expect(h.player.played, isEmpty);
+          expect(h.state.fetching, isNull);
+        },
+      );
+    }
+
+    test('losing the headphones while the next pick downloads', () async {
+      final h = await makeHarness();
+      await h.tap('A');
+      h.api.gates['C-1'] = Completer();
+      await h.tap('C');
+      h.interruptions.loseHeadphones();
+      h.api.gates['C-1']!.complete();
+      await h.settle();
+
+      expect(h.player.played, ['A-1']);
+      expect((h.state.current?.place, h.state.paused), ('A', true));
+    });
+
+    test(
+      'a question before the story sounds: it starts from its beginning',
+      () async {
+        final h = await makeHarness();
+        h.qaApi.answers = [poll(status: AnswerStatus.done)];
+        await h.tour.start();
+        h.player.positionNow = const Duration(seconds: 70); // 上一段留下來的
+        h.api.gates['A-1'] = Completer();
+        await h.tap('A');
+        await h.qa.press();
+        h.api.gates['A-1']!.complete();
+        await h.settle();
+        h.stories.beginQuestion(); // 還在等著出聲時又按
+        expect(h.stories.interrupted, isNull); // 一句都還沒聽到
+        await h.qa.release();
+        await h.settle();
+
+        expect(h.player.starts, [Duration.zero]);
+      },
+    );
+
+    test(
+      'the story after an interrupted one starts from its beginning',
+      () async {
+        final h = await makeHarness();
+        await h.tap('A');
+        h.player.positionNow = const Duration(seconds: 4);
+        h.stories.beginQuestion();
+        await h.settle();
+        h.stories.endQuestion();
+        await h.settle();
+        await h.finish();
+        expect(h.player.played, ['A-1', 'A-1', 'B-1']);
+        expect(h.player.starts.last, Duration.zero);
+      },
+    );
+
+    test('setting off does not wait for the next story to download', () async {
+      final h = await makeHarness();
+      h.api.gates['B-1'] = Completer(); // 一直沒抓完
+      await h.tap('A');
+      await h.finish();
+      await h.tour.start();
+
+      expect(h.tourState.active, isTrue);
+      expect(h.phrases.played, [FixedPhrase.startTour]);
+    });
+
+    test('dismissing the next one goes on with the one after it', () async {
+      final h = await makeHarness();
+      await h.tap('A');
+      h.stories.skip(h.state.stories[1]);
+      await h.finish();
+      expect(h.player.played, ['A-1', 'C-1']);
+    });
+
+    test('a next story that failed to download early is tried again', () async {
+      final h = await makeHarness();
+      h.api.gates['B-1'] = Completer();
+      await h.tap('A');
+      h.api.downloadError = TourApiException('down');
+      h.api.gates['B-1']!.complete();
+      await h.settle();
+      h.api.downloadError = null; // 網路回來了
+      await h.finish();
+      expect(h.player.played, ['A-1', 'B-1']);
+    });
+
+    test('goes on by age when the story itself left the list', () async {
+      final h = await makeHarness();
+      h.api.stories = [
+        for (final (place, day) in [('A', 3), ('B', 2), ('C', 1)])
+          story(place, readyAt: DateTime(2026, 10, day)),
+      ];
+      await h.stories.refresh();
+      await h.tap('B');
+      h.api.stories.removeAt(1); // 主機換過聲音：B 換了一份
+      await h.stories.refresh();
+      await h.finish();
+      expect(h.player.played, ['B-1', 'C-1']);
+    });
+
+    test('a slow list does not bring back what was heard meanwhile', () async {
+      final h = await makeHarness();
+      await h.tap('C');
+      h.api.listGate = Completer();
+      final slow = h.stories.refresh();
+      await h.settle();
+      await h.finish(); // 聽完、主機也收到了，舊清單才回來
+      expect(h.tourApi.played, ['C-1']);
+      h.api.stories.removeWhere((s) => s.place == 'C');
+      h.api.listGate!.complete();
+      await slow;
+
+      expect(h.listed, ['A', 'B']);
+    });
+
+    test('nor what the tour told and has not reported yet', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      await h.narrate(['A']);
+      h.tourApi.playedError = TourApiException('down');
+      h.narration.finish();
+      await h.settle();
+      await h.stories.refresh();
+      expect(h.listed, ['B', 'C']);
+    });
+
+    test(
+      'a story stopped by setting off does not delay the first narration',
+      () async {
+        final h = await makeHarness(minGap: const Duration(minutes: 3));
+        await h.tap('A');
+        await h.tour.start();
+        await h.narrate(['Z']);
+        expect(h.narration.played, ['Z']);
+      },
+    );
+  });
 }

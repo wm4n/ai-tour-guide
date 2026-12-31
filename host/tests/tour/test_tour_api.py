@@ -17,6 +17,7 @@ from buddy_host.llm.models import LlmRequest, LlmResult, Purpose
 from buddy_host.narration.preparer import PreparedNarration, ScriptsFailedError
 from buddy_host.tour.journey import JourneyMemory
 from buddy_host.tour.session import TourSession
+from buddy_host.tour.shelf import StoryShelf
 
 BODY = {
     "lat": 25.056,
@@ -601,3 +602,18 @@ def test_the_story_list_matches_the_contract_the_app_is_tested_against(client):
     assert {key: type(value) for key, value in sent.items()} == {
         key: type(value) for key, value in expected.items()
     }
+
+
+def test_old_stories_are_cleared_while_the_host_runs(tmp_path, wav):
+    shelf = StoryShelf(tmp_path / "shelf")
+    item = PreparedNarration("wiki:A", "A", "稿子", wav, tmp_path / "a.json", 1.0, 0.0, 25.0, 121.5)
+    old = shelf.put(item, (), 0.0)  # 1970 年：一定過期
+    app = create_app(HostConfig(home=tmp_path), shelf=shelf, photo_purge_interval_s=0.01)
+
+    with TestClient(app):
+        for _ in range(100):
+            if not old.wav.exists():
+                break
+            time.sleep(0.02)
+
+    assert not old.wav.exists()

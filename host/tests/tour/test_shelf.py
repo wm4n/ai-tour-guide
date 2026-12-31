@@ -124,3 +124,36 @@ def test_a_shelf_that_cannot_be_written_does_not_stop_the_tour(tmp_path):
     shelf.put(narration(tmp_path, "A"), (), T0)
 
     assert names(shelf) == ["A"]  # 這次先用快取裡的那一份
+
+
+def test_one_broken_entry_does_not_cost_the_others(tmp_path):
+    folder = tmp_path / "shelf"
+    shelf = StoryShelf(folder)
+    shelf.put(narration(tmp_path, "A"), (), T0)
+    listed = folder / "stories.json"
+    listed.write_text(json.dumps([*json.loads(listed.read_text("utf-8")), {"id": "x"}]), "utf-8")
+
+    assert names(StoryShelf(folder)) == ["A"]
+    assert names(StoryShelf(folder)) == ["A"]
+    assert len(list(folder.glob("stories.json.corrupt-*"))) == 1
+
+
+def test_recordings_nothing_points_to_are_cleared(tmp_path):
+    folder = tmp_path / "shelf"
+    kept = StoryShelf(folder).put(narration(tmp_path, "A"), (), T0)
+    (folder / "0123456789abcdef0123.wav").write_bytes(b"RIFF")
+
+    StoryShelf(folder)
+
+    assert recordings(folder) == [f"{kept.id}.wav"]
+
+
+def test_old_stories_can_be_cleared_without_a_new_one(tmp_path):
+    folder = tmp_path / "shelf"
+    shelf = StoryShelf(folder)
+    shelf.put(narration(tmp_path, "舊的"), (), T0)
+
+    shelf.purge(T0 + KEPT_FOR_S + 1)
+
+    assert recordings(folder) == []
+    assert json.loads((folder / "stories.json").read_text("utf-8")) == []

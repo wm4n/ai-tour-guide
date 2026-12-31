@@ -359,11 +359,18 @@ class TourSession:
     def _mark_heard(self, story_id: str, at: float) -> bool:
         story = self._shelf.find(story_id)
         if story is None:
-            return False
+            old = self._shelf.replaced(story_id)
+            if old is None:
+                return False
+            story = self._shelf.find(old.place)
+            if story is None or story.script != old.script:
+                # 稿子重寫過：聽到的是舊的，新的還沒聽
+                self._journey.record_heard(at, old.place, old.name, old.script)
+                return True
         if story.place != story_id and story.place in self._published:
             return self.mark_played(story.place, seconds_ago=self._wall_clock() - at)
         logger.info("從清單聽完：%s", story.name)
-        self._shelf.remove(story_id)
+        self._shelf.remove(story.id)
         self._journey.record_heard(at, story.place, story.name, story.script)
         if self.active:  # 這趟不再為這裡準備；正在換聲音重做的也不發布
             self._withdrawn.add(story.place)
@@ -384,7 +391,11 @@ class TourSession:
 
     def interrupted_story(self, narration_id: str, seconds: float) -> InterruptedStory | None:
         """App 說這段（介紹或清單上的故事）播到 `seconds` 秒被打斷；不認得的是 None。"""
-        item = self._published.get(narration_id) or self._shelf.find(narration_id)
+        item = (
+            self._published.get(narration_id)
+            or self._shelf.find(narration_id)
+            or self._shelf.replaced(narration_id)
+        )
         if item is None or item.audio_seconds <= 0:
             return None
         return InterruptedStory(item.name, *split_story(item.script, seconds / item.audio_seconds))
@@ -660,7 +671,7 @@ class TourSession:
             try:
                 prepared = await self._preparer.prepare(
                     around,
-                    exclude_ids=set(self._audio) | self._withdrawn | self._journey.stop_ids(),
+                    exclude_ids=set(self._audio) | self._withdrawn | self._journey.done_ids(),
                     traveler=fix.traveler,
                     recent_topics=tuple(stop.name for stop in just_told),
                     told_before=self._journey.told_before(),

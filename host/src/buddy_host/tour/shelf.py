@@ -40,10 +40,25 @@ def story_id(item: PreparedNarration) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:20]
 
 
+def _story_from(data: dict) -> Story:
+    return Story(
+        str(data["id"]),
+        str(data["place"]),
+        str(data["name"]),
+        str(data["script"]),
+        Path(data["wav"]),
+        float(data["audio_seconds"]),
+        tuple(float(start) for start in data["unit_starts"]),
+        float(data["ready_at"]),
+    )
+
+
 class StoryShelf:
     def __init__(self, folder: Path | None = None):
         self._folder = folder
         self._stories: dict[str, Story] = {}  # 地方 → 故事
+        # 換了聲音或重寫過、手機可能還在播的舊錄音（id → 故事）；重啟就忘記
+        self._replaced: dict[str, Story] = {}
         self._load()
 
     @property
@@ -62,18 +77,29 @@ class StoryShelf:
             tuple(unit_starts),
             now,
         )
-        before = self._stories
-        self._stories = {
-            place: kept
-            for place, kept in before.items()
-            if place != story.place and now - kept.ready_at <= KEPT_FOR_S
-        }
+        old = self._stories.pop(story.place, None)
         self._stories[story.place] = story
         self._save()
-        for gone in before.values():
-            if gone.id not in {kept.id for kept in self._stories.values()}:
-                self._discard(gone)
+        if old is not None and old.id != story.id:
+            self._replaced[old.id] = old
+            self._discard(old)
+        self.purge(now)
         return story
+
+    def purge(self, now: float) -> None:
+        """刪掉放太久的。"""
+        expired = [s for s in self._stories.values() if now - s.ready_at > KEPT_FOR_S]
+        if not expired:
+            return
+        for story in expired:
+            del self._stories[story.place]
+        self._save()
+        for story in expired:
+            self._discard(story)
+
+    def replaced(self, id: str) -> Story | None:
+        """已經換成別份的舊錄音：檔案不在了，但手機可能剛好在播。"""
+        return self._replaced.get(id)
 
     def find(self, id: str) -> Story | None:
         """`id`：故事的 id，或地方的 id（路上播完的回報用的）。"""
@@ -123,28 +149,45 @@ class StoryShelf:
         path = self._list
         if path is None or not path.exists():
             return
+        broken = 0
         try:
-            stories = [
-                Story(
-                    str(data["id"]),
-                    str(data["place"]),
-                    str(data["name"]),
-                    str(data["script"]),
-                    Path(data["wav"]),
-                    float(data["audio_seconds"]),
-                    tuple(float(start) for start in data["unit_starts"]),
-                    float(data["ready_at"]),
-                )
-                for data in json.loads(path.read_text(encoding="utf-8"))
-            ]
-            self._stories = {story.place: story for story in stories}
-        except (OSError, ValueError, KeyError, TypeError):
-            kept = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
-            logger.exception("還沒聽的故事清單壞了，改名留存為 %s，從空的開始", kept)
-            try:
-                path.replace(kept)
-            except OSError:
-                logger.exception("壞掉的故事清單連改名都失敗")
+            entries = json.loads(path.read_text(encoding="utf-8"))
+            for data in entries:
+                try:
+                    story = _story_from(data)
+                except (ValueError, KeyError, TypeError):
+                    broken += 1
+                    continue
+                self._stories[story.place] = story
+        except (OSError, ValueError, TypeError):
+            logger.exception("還沒聽的故事清單讀不出來：%s", path)
+            self._set_aside(path)
+            return
+        if broken:
+            logger.error("還沒聽的故事清單壞了 %d 筆，其他的留著", broken)
+            self._set_aside(path)
+            self._save()
+        else:
+            self._clear_strays()
+
+    def _set_aside(self, path: Path) -> None:
+        kept = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
+        try:
+            path.replace(kept)
+            logger.error("壞掉的故事清單改名留存為 %s", kept)
+        except OSError:
+            logger.exception("壞掉的故事清單連改名都失敗")
+
+    def _clear_strays(self) -> None:
+        """清單上沒有的錄音（存到一半時主機停了）。"""
+        assert self._folder is not None
+        listed = {story.wav.name for story in self._stories.values()}
+        try:
+            for wav in self._folder.glob("*.wav"):
+                if wav.name not in listed:
+                    wav.unlink(missing_ok=True)
+        except OSError:
+            logger.exception("清不掉 %s 裡多出來的錄音", self._folder)
 
     def _save(self) -> None:
         path = self._list

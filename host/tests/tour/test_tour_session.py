@@ -2125,3 +2125,48 @@ async def test_a_skipped_story_is_gone_but_not_remembered_as_told(tmp_path):
 
     assert session.stories() == []
     assert journey.told_before() == {}
+
+
+async def test_a_story_heard_in_the_old_voice_counts_for_the_new_recording(tmp_path):
+    journey = JourneyMemory(None)
+    session = TourSession(FakePreparer(tmp_path, [["A"]]), journey=journey)
+    session.start(fix())
+    await session.wait_idle()
+    (old,) = session.stories()
+    session.change_voice("M1@1.2")
+    await session.wait_idle()
+    assert session.interrupted_story(old.id, 31.5).heard == "A的稿子"
+
+    assert session.mark_played(old.id)
+
+    assert session.stories() == []
+    assert "wiki:A" in journey.told_before()
+
+
+async def test_hearing_an_older_script_leaves_the_rewritten_one_on_the_list(tmp_path):
+    shelf, journey = StoryShelf(), JourneyMemory(None)
+    old = shelf.put(narration("A", tmp_path), (), 0.0)
+    new = shelf.put(dataclasses.replace(narration("A", tmp_path), script="重寫過"), (), 1.0)
+    session = TourSession(FakePreparer(tmp_path), journey=journey, shelf=shelf)
+
+    assert session.mark_played(old.id)
+
+    assert shelf.find("wiki:A") == new
+    assert journey.told_before() == {"wiki:A": ("A的稿子",)}
+
+
+async def test_a_story_heard_on_this_trip_is_not_prepared_again_after_resuming(tmp_path):
+    path = tmp_path / "journey.json"
+    shelf = StoryShelf()
+    old = shelf.put(narration("舊的", tmp_path), (), 0.0)
+    session = TourSession(FakePreparer(tmp_path), journey=JourneyMemory(path), shelf=shelf)
+    session.start(fix())
+    await session.wait_idle()
+    session.mark_played(old.id)
+
+    preparer = FakePreparer(tmp_path)  # 主機重啟，接續同一趟
+    again = TourSession(preparer, journey=JourneyMemory(path))
+    assert again.start(fix())
+    await again.wait_idle()
+
+    assert "wiki:舊的" in preparer.calls[0]["exclude_ids"]

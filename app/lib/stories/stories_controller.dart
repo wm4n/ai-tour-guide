@@ -95,9 +95,14 @@ class StoriesController extends Notifier<StoriesState> {
   int _refreshes = 0;
   int _fetches = 0; // 每次點播、取消加一
   int _run = 0; // 每次開播、停下加一，讓前一次自己收尾
+  Completer<Uint8List?> _over = Completer(); // 這一次播放該收尾了：不必等還在下載的
   Future<void> _performance = Future.value(); // 最近一次播放（含收尾）
   bool _asking = false; // 使用者正在發問、等答案或聽答案
   Duration? _resumeAt; // 被問題打斷，答完從這裡接著播
+  Duration _from = Duration.zero; // 這一段（下一次）從哪裡開始播
+  bool _sounding = false; // 播放器正在播這一段：這時它的位置才算數
+  bool _begun = false; // 這一段開始播過了
+  int _settled = 0; // 主機收下幾次聽完的回報
   Completer<void>? _wake; // 等著可以出聲
   Future<void>? _reporting;
 
@@ -114,17 +119,22 @@ class StoriesController extends Notifier<StoriesState> {
     final headphones = ref
         .watch(audioInterruptionsProvider)
         .headphonesLost
-        .listen((_) => pause());
+        .listen((_) {
+          _cancelFetch(); // 抓好了也不能自己從手機喇叭播出來
+          pause();
+        });
     // 來電、Siri：播放器自己會停、會接回來，這裡只讓鎖定畫面的鍵對得上
-    final interruptions = ref
-        .watch(audioInterruptionsProvider)
-        .changes
-        .listen((_) => _syncRemote());
+    final interruptions = ref.watch(audioInterruptionsProvider).changes.listen((
+      interrupted,
+    ) {
+      if (interrupted) _cancelFetch(); // 通話中不能自己開播
+      _syncRemote();
+    });
     ref.onDispose(() {
       commands.cancel();
       interruptions.cancel();
       headphones.cancel();
-      _run++;
+      _endRun();
       _fetches++;
       _wakeUp();
     });
@@ -136,7 +146,8 @@ class StoriesController extends Notifier<StoriesState> {
   /// 正在播、被問題打斷的故事與接著播的地方：發問時告訴主機他聽到哪裡。
   ({String id, Duration at})? get interrupted {
     final story = state.current, at = _resumeAt;
-    return story == null || at == null ? null : (id: story.id, at: at);
+    if (story == null || at == null || !_begun) return null;
+    return (id: story.id, at: at);
   }
 
   /// 補送聽完的回報，並重讀清單。
@@ -147,10 +158,16 @@ class StoriesController extends Notifier<StoriesState> {
     await _report();
     if (!ref.mounted || generation != _refreshes) return;
     try {
-      final stories = await ref
-          .read(storyApiProvider)
-          .list(ref.read(settingsProvider));
-      if (!ref.mounted || generation != _refreshes) return;
+      List<Story> stories;
+      int settled;
+      do {
+        // 讀的途中主機又收下一段聽完的：讀到的可能是之前的清單，再讀一次
+        settled = _settled;
+        stories = await ref
+            .read(storyApiProvider)
+            .list(ref.read(settingsProvider));
+        if (!ref.mounted || generation != _refreshes) return;
+      } while (settled != _settled);
       state = state.copyWith(
         stories: stories.where(_isWaiting).toList(),
         loading: false,
@@ -166,6 +183,7 @@ class StoriesController extends Notifier<StoriesState> {
   bool _isWaiting(Story story) =>
       !_heard.contains(story.id) &&
       !_heard.contains(story.place) &&
+      !ref.read(tourProvider.notifier).hasUnreported(story.place) &&
       !_skipped.contains(story.id);
 
   bool _isListed(Story story) =>
@@ -209,15 +227,17 @@ class StoriesController extends Notifier<StoriesState> {
       ref.read(storyApiProvider).download(ref.read(settingsProvider), story.id);
 
   Future<void> _perform(Story first, Uint8List wav) async {
-    final run = ++_run;
+    final run = _endRun();
+    final over = _over;
     final tour = ref.read(tourProvider.notifier);
     final player = ref.read(storyPlayerProvider);
     final before = _performance;
     final done = Completer<void>();
     _performance = done.future;
     // 先占住再停前一段：前一段收尾放掉它的占用時，介紹才不會在中間被接回去
-    tour.beginStory(first.place);
+    final session = tour.beginStory(first.place);
     _resumeAt = null;
+    _rewind();
     state = state.copyWith(current: first, paused: false);
     _syncRemote();
     _wakeUp(); // 前一段可能在等
@@ -229,20 +249,22 @@ class StoriesController extends Notifier<StoriesState> {
       // 短句與試聽先收完：晚到的收尾會把故事的聲音切斷
       await ref.read(voiceProvider.notifier).stopPreview();
       await _stopPhrase();
-      Story? story = first;
+      var story = first;
       var bytes = wav;
-      while (story != null && run == _run) {
-        final playing = story;
-        final next = tour.isActive ? null : _after(playing);
+      while (true) {
         // 先抓好下一段：鎖著螢幕時，兩段之間安靜太久 App 會被系統停住
-        final upcoming = next == null ? null : _prefetch(next);
-        if (!await _play(run, playing, bytes)) return;
-        _noteHeard(playing.id);
-        story = null;
-        if (next == null || tour.isActive || !_isListed(next)) {
-          return;
-        }
-        final fetched = await upcoming;
+        final expected = tour.isActive ? null : _after(story);
+        final early = expected == null ? null : _prefetch(expected);
+        if (!await _play(run, story, bytes)) return;
+        // 播的時候清單可能變了（不聽了、重讀過）：接哪一段現在才決定
+        final next = tour.isActive ? null : _after(story);
+        reportLater({story.id: _now});
+        if (next == null) return;
+        var fetched = next.id == expected?.id
+            ? await Future.any([early!, over.future])
+            : null;
+        if (run != _run) return;
+        fetched ??= await Future.any([_prefetch(next), over.future]);
         if (run != _run) return;
         if (fetched == null) {
           state = state.copyWith(error: '下載不了下一段：連不上主機');
@@ -255,13 +277,13 @@ class StoriesController extends Notifier<StoriesState> {
       }
     } finally {
       if (ref.mounted && run == _run) {
-        _run++;
+        _endRun();
         _resumeAt = null;
         state = state.copyWith(current: null, paused: false);
         // 正在錄音或播答案的話不能放掉聲音；問答結束時會放
         if (!_asking) await player.release();
       }
-      if (ref.mounted) tour.endStory();
+      if (ref.mounted) tour.endStory(session);
       done.complete();
     }
   }
@@ -269,12 +291,12 @@ class StoriesController extends Notifier<StoriesState> {
   /// 播一段，被問題打斷就等答完接著播。播到最後是 true。
   Future<bool> _play(int run, Story story, Uint8List wav) async {
     final player = ref.read(storyPlayerProvider);
-    var from = Duration.zero;
     while (true) {
       await _untilAllowed(run);
       if (run != _run) return false;
-      from = _resumeAt ?? from;
+      final from = _from = _resumeAt ?? _from;
       _resumeAt = null;
+      _sounding = _begun = true;
       _log.add('story_start', {'id': story.id, 'from_ms': from.inMilliseconds});
       var completed = false;
       try {
@@ -290,7 +312,11 @@ class StoriesController extends Notifier<StoriesState> {
       }
       _log.add('story_end', {'id': story.id, 'completed': completed});
       if (run != _run) return false;
-      if (completed) return true;
+      _sounding = false;
+      if (completed) {
+        _rewind();
+        return true;
+      }
       if (_resumeAt == null) {
         state = state.copyWith(error: '這段播不下去，再點一次試試');
         return false;
@@ -298,11 +324,34 @@ class StoriesController extends Notifier<StoriesState> {
     }
   }
 
-  /// 清單上的下一段。
+  /// 這一次播放到此為止；回傳新的編號。
+  int _endRun() {
+    _over.complete(null);
+    _over = Completer();
+    return ++_run;
+  }
+
+  /// 換一段：從頭播。
+  void _rewind() {
+    _from = Duration.zero;
+    _sounding = _begun = false;
+  }
+
+  void _cancelFetch() {
+    _fetches++;
+    if (state.fetching != null) state = state.copyWith(fetching: null);
+  }
+
+  /// 清單上的下一段；自己已經不在清單上（主機換了一份）時，照準備的先後找。
   Story? _after(Story story) {
     final stories = state.stories;
     final index = stories.indexWhere((other) => other.id == story.id);
-    return index < 0 || index + 1 >= stories.length ? null : stories[index + 1];
+    if (index < 0) {
+      return stories
+          .where((other) => other.readyAt.isBefore(story.readyAt))
+          .firstOrNull;
+    }
+    return stories.elementAtOrNull(index + 1);
   }
 
   Future<Uint8List?> _prefetch(Story story) async {
@@ -350,10 +399,9 @@ class StoriesController extends Notifier<StoriesState> {
   /// 停下（也取消正在下載的）；完成時已經完全安靜。[releaseFocus] 為 false 時不恢復其他 App 的
   /// 音量（接著還有別的聲音要播）。
   Future<void> stop({bool releaseFocus = true}) async {
-    _fetches++;
-    if (state.fetching != null) state = state.copyWith(fetching: null);
+    _cancelFetch();
     if (state.current == null) return;
-    _run++;
+    _endRun();
     _resumeAt = null;
     state = state.copyWith(current: null, paused: false);
     _wakeUp();
@@ -371,7 +419,10 @@ class StoriesController extends Notifier<StoriesState> {
     final story = state.current;
     if (story == null || _resumeAt != null) return;
     final player = ref.read(storyPlayerProvider);
-    _resumeAt = resumePoint(player.position, story.unitStarts);
+    // 還沒出聲時，播放器的位置是上一段留下來的
+    _resumeAt = _sounding
+        ? resumePoint(player.position, story.unitStarts)
+        : _from;
     unawaited(player.stop(releaseFocus: false));
   }
 
@@ -423,7 +474,8 @@ class StoriesController extends Notifier<StoriesState> {
     unawaited(_report());
   }
 
-  void _noteHeard(String id) => reportLater({id: _now});
+  /// 主機收下了：之後讀到的清單才不會再有它。
+  void hostKnows() => _settled++;
 
   /// 一次一個送；送不出去就留著，下次重讀清單時再送。
   Future<void> _report() =>
@@ -446,6 +498,7 @@ class StoriesController extends Notifier<StoriesState> {
         return;
       }
       _heard.remove(id);
+      hostKnows();
     }
   }
 

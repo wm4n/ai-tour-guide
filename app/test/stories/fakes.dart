@@ -23,6 +23,9 @@ class FakeStoryApi implements StoryApi {
   Object? downloadError;
   Object? skipError;
   var lists = 0;
+
+  /// 第一次讀清單卡在這裡，回來的是當時的內容。
+  Completer<void>? listGate;
   final downloads = <String>[];
   final skipped = <String>[];
 
@@ -33,7 +36,10 @@ class FakeStoryApi implements StoryApi {
   Future<List<Story>> list(s) async {
     lists++;
     if (listError != null) throw listError!;
-    return [...stories];
+    final now = [...stories];
+    final gate = listGate;
+    if (gate != null && !gate.isCompleted) await gate.future;
+    return now;
   }
 
   @override

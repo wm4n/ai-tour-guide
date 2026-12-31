@@ -1183,6 +1183,9 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 1100));
         await h.settle();
         expect(h.narrationPlayer.played, ['A', 'A']);
+
+        await h.qa.press(); // 之後也還能發問
+        expect(h.recognizer.sessions, hasLength(2));
       });
     });
 

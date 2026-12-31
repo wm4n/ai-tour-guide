@@ -400,6 +400,9 @@ class StoriesController extends Notifier<StoriesState> {
     _goOn();
   }
 
+  /// 故事因為耳機斷線停著，等耳機接回來。
+  bool get awaitingHeadphones => _awaitingHeadphones;
+
   /// 旅程中耳機接回來了：因為斷線才停的故事接著播。沒有旅程時照一般播放器，等使用者按播放。
   void headphonesBack() {
     if (state.current == null || !_awaitingHeadphones) return;

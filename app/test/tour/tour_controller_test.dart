@@ -448,6 +448,16 @@ void main() {
       expect(h.api.listening, hasLength(sent + 1));
     });
 
+    test('not knowing whether it arrived: says it again', () async {
+      final h = await paused(interval: const Duration(hours: 1));
+      h.api.reportError = TourApiException('timeout'); // 主機可能收到了
+      await h.tick(after: wait);
+      h.api.reportError = null;
+      h.tour.resume();
+      await h.tick();
+      expect(h.api.listening.last, isTrue);
+    });
+
     test('opened again while paused: the host does not prepare yet', () async {
       final killed = await paused();
       final h = await relaunch(killed);

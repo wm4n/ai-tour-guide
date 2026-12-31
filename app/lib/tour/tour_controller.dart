@@ -225,7 +225,7 @@ class TourController extends Notifier<TourState> {
   DateTime? _quietSince; // 從什麼時候起停著、不會自己出聲
   PositionFix? _quietFrom;
   bool _resting = false; // 停了 [_restAfter] 以上：當作沒在聽，主機先不準備
-  bool _toldResting = false; // 最近一次這樣告訴主機
+  bool? _toldResting = false; // 最近一次這樣告訴主機；null＝沒收到回應，不知道送到了沒
   bool _pausedReminded = false;
   static const _restAfter = Duration(minutes: 5);
   static const _remindAfterWalkingM = 300.0; // 停著卻走了這麼遠：多半不知道停著
@@ -764,7 +764,10 @@ class TourController extends Notifier<TourState> {
   ///
   /// 每次 tick 問一次現在從哪裡出聲，不靠系統的接上通知：耳機被別的裝置搶走又回來時不一定有。
   Future<void> _checkHeadphonesBack() async {
-    bool waiting() => _awaitingHeadphones || state.headphonesLost;
+    bool waiting() =>
+        _awaitingHeadphones ||
+        state.headphonesLost ||
+        ref.read(storiesProvider.notifier).awaitingHeadphones;
     if (!waiting() || _checkingHeadphones) return;
     _checkingHeadphones = true;
     final session = _session;
@@ -1120,7 +1123,6 @@ class TourController extends Notifier<TourState> {
 
   Future<void> _report(PositionFix fix) async {
     final session = _session;
-    final before = _toldResting;
     final resting = _toldResting = _resting;
     try {
       await ref
@@ -1132,9 +1134,7 @@ class TourController extends Notifier<TourState> {
             listening: !resting,
           );
     } on TourApiException catch (error) {
-      if (session == _session && _toldResting == resting) {
-        _toldResting = before;
-      }
+      if (session == _session) _toldResting = null;
       debugPrint('回報位置失敗：$error');
     }
   }

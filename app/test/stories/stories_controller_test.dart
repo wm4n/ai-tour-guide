@@ -607,6 +607,25 @@ void main() {
       await h.settle();
       expect((h.state.paused, h.tourState.paused), (false, true));
       expect(h.tourState.headphonesLost, isFalse);
+      expect(h.narration.events, isNot(contains('resume')));
+    });
+
+    test('headphones back after asking on the speaker: the story still goes '
+        'on', () async {
+      final h = await makeHarness();
+      await h.tour.start();
+      h.tour.pause();
+      await h.tap('A');
+      h.interruptions.loseHeadphones();
+      h.tour.beginQuestion(); // 用喇叭發問：畫面不再寫耳機斷線
+      h.tour.endQuestion();
+      await h.settle();
+      expect(h.tourState.headphonesLost, isFalse);
+
+      h.onSpeaker = false;
+      await h.tour.tick();
+      await h.settle();
+      expect((h.state.paused, h.tourState.paused), (false, true));
     });
 
     test('headphones back: a story the user paused stays paused', () async {

@@ -12,6 +12,7 @@ import '../audio/phrase_player.dart';
 import '../audio/remote_controls.dart';
 import '../diagnostics/app_log.dart';
 import '../host/host_connection.dart';
+import '../stories/stories_controller.dart';
 import '../voice/voice_controller.dart';
 import 'geo.dart';
 import 'host_reachability.dart';
@@ -230,7 +231,11 @@ class TourController extends Notifier<TourState> {
   static const _farFixesToDrop = 3; // 一兩筆可能只是漂移
   final _setAside = <QueuedNarration>[]; // 走遠了收起來的：走回來再抓一次音檔
   final _seen = <String>{};
-  int _questionHolds = 0; // 使用者正在發問、等答案或聽答案：不開始新的主動介紹
+  // 使用者正在發問、等答案或聽答案、試聽、聽清單上的故事：不開始新的主動介紹。
+  // 每個占用都會自己放開，所以出發／結束時不歸零：歸零的話，上一趟晚到的放開會扣掉這一趟的
+  int _questionHolds = 0;
+  int _storyHolds = 0; // 其中幾個是清單上的故事：耳機鍵與鎖定畫面由它接管
+  final _ownChoice = <String>{}; // 使用者自己從清單點來聽的地方：這趟不再自動講
   // 使用者點了新聲音、還沒換好或失敗：不開始任何介紹（正在播的照常播完）。
   // 跟著換聲音的請求走、不跟旅程走，所以出發／結束時不歸零：切換途中重新出發，
   // 新的這趟在換好之前也不會開播，換好時就不會有這趟的回報被當成已隨切換送出
@@ -249,7 +254,7 @@ class TourController extends Notifier<TourState> {
     _reminder = ref.watch(stopReminderProvider);
     final remote = ref.watch(remoteControlsProvider);
     final commands = remote.commands.listen((command) {
-      if (!state.active) return;
+      if (!state.active || _storyHolds > 0) return;
       switch (command) {
         case RemoteCommand.pause:
           pause();
@@ -297,6 +302,36 @@ class TourController extends Notifier<TourState> {
   void endQuestion() {
     if (_questionHolds > 0) _questionHolds--;
     if (_questionHolds == 0) _evaluate();
+  }
+
+  bool get isActive => state.active;
+
+  /// 正在介紹（或被打斷、等著接）的地方。
+  String? get tellingPlace => (_playing ?? _interrupted?.playing)?.item.info.id;
+
+  /// 使用者從清單點了 [place] 的故事：和發問一樣，介紹先停下，到 [endStory] 才接著播。
+  void beginStory(String place) {
+    _storyHolds++;
+    beginQuestion();
+    if (!state.active) return;
+    _ownChoice.add(place);
+    for (final item in _queue.where((q) => q.info.id == place).toList()) {
+      _drop(item, 'own_choice');
+    }
+    _setAside.removeWhere((item) => item.info.id == place);
+  }
+
+  void endStory() {
+    _storyHolds--;
+    _lastFinishedAt = _now; // 剛聽完一段：下一段介紹照平常的間隔
+    if (_storyHolds == 0) _syncRemote();
+    endQuestion();
+  }
+
+  /// 使用者按了繼續聽故事：耳機斷線後的「等他按繼續」、系統中斷都算結束。
+  void userWantsSound() {
+    if (state.headphonesLost) resume();
+    _interruptions.end();
   }
 
   /// 問答連不上主機：和輪詢失敗一樣記一次失敗（退避重試，持續連不上才念「連不上」）。
@@ -420,6 +455,9 @@ class TourController extends Notifier<TourState> {
       }
     }
     if (session != _session) return; // 等待期間已經結束或重新出發
+    // 正在聽的故事停好了才念短句：晚到的收尾會把短句切斷
+    await ref.read(storiesProvider.notifier).stop(releaseFocus: false);
+    if (session != _session) return;
 
     _interruptions.end(); // 上一次的中斷可能沒有通知結束
     _lastReportAt = fix?.time;
@@ -457,6 +495,7 @@ class TourController extends Notifier<TourState> {
     final away = _now.difference(trip.aliveAt);
     if (away >= TripStore.resumeWindow) {
       _log.add('trip_expired', {'away_s': away.inSeconds});
+      ref.read(storiesProvider.notifier).reportLater(trip.heard);
       _forgetTrip();
       return;
     }
@@ -471,6 +510,7 @@ class TourController extends Notifier<TourState> {
     }
     final headphonesGone = onSpeaker && !trip.speaker;
     _session++;
+    unawaited(ref.read(storiesProvider.notifier).stop());
     _resetTour();
     _voiceKey = ref.read(voiceProvider).current?.key;
     _startPending = true;
@@ -629,9 +669,12 @@ class TourController extends Notifier<TourState> {
     _forgetTrip();
     _session++;
     _cancelWatching();
+    final stories = ref.read(storiesProvider.notifier);
+    stories.reportLater(_unreportedPlayed);
     _resetTour();
     state = const TourState();
     _syncRemote();
+    await stories.stop();
     await ref.read(narrationPlayerProvider).stop();
     try {
       final summary = await _sendEnd();
@@ -740,6 +783,7 @@ class TourController extends Notifier<TourState> {
         if (info.seq > _cursor) _cursor = info.seq;
         // 換聲音之前做好的：主機會用新聲音重做（同一個 id、新的 seq）
         if (!_inCurrentVoice(info)) continue;
+        if (_ownChoice.contains(info.id)) continue;
         if (_replace(info)) continue;
         if (_seen.add(info.id)) {
           _log.add('narration_ready', {
@@ -1146,6 +1190,7 @@ class TourController extends Notifier<TourState> {
   /// 告訴主機這段講過了；主機一直不收就只留最近的，不無限累積。
   void _notePlayed(String id, int session) {
     _unreportedPlayed[id] = _now;
+    ref.read(storiesProvider.notifier).toldOnTour(id);
     if (_unreportedPlayed.length > _maxUnreportedPlayed) {
       _unreportedPlayed.remove(_unreportedPlayed.keys.first);
     }
@@ -1187,6 +1232,7 @@ class TourController extends Notifier<TourState> {
   }
 
   void _syncRemote({String? title}) {
+    if (_storyHolds > 0) return;
     ref
         .read(remoteControlsProvider)
         .update(
@@ -1222,7 +1268,7 @@ class TourController extends Notifier<TourState> {
     _farFixes.clear();
     _setAside.clear();
     _seen.clear();
-    _questionHolds = 0;
+    _ownChoice.clear();
     _playing = null;
     _interrupted = null;
   }

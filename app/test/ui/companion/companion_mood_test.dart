@@ -1,8 +1,11 @@
 import 'package:buddy_tour/host/host_client.dart';
 import 'package:buddy_tour/qa/qa_controller.dart';
+import 'package:buddy_tour/stories/stories_controller.dart';
 import 'package:buddy_tour/tour/tour_controller.dart';
 import 'package:buddy_tour/ui/companion/companion_mood.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../stories/fakes.dart';
 
 void main() {
   CompanionMood mood({
@@ -103,5 +106,24 @@ void main() {
     expect(skyAt(DateTime(2026, 12, 30, 9)), Sky.day);
     expect(skyAt(DateTime(2026, 12, 30, 16, 30)), Sky.dusk);
     expect(skyAt(DateTime(2026, 12, 30, 18, 30)), Sky.night);
+  });
+
+  test('a story from the list is told too, with or without a tour', () {
+    final current = StoriesState(current: story('A'));
+    final paused = StoriesState(current: story('A'), paused: true);
+    for (final tour in const [
+      TourState(),
+      TourState(active: true),
+      TourState(active: true, paused: true), // 暫停的是主動介紹
+    ]) {
+      CompanionMood of(StoriesState stories) => companionMood(
+        ConnectionStatus.connected,
+        tour,
+        const QaState(),
+        stories,
+      );
+      expect(of(current), CompanionMood.telling);
+      expect(of(paused), CompanionMood.resting);
+    }
   });
 }

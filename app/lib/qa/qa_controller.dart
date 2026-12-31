@@ -11,6 +11,7 @@ import '../diagnostics/app_log.dart';
 import '../host/host_connection.dart';
 import '../tour/playback_policy.dart';
 import '../tour/tour_api.dart';
+import '../stories/stories_controller.dart';
 import '../tour/tour_controller.dart';
 import 'compass_source.dart';
 import 'photo_source.dart';
@@ -308,7 +309,7 @@ class QaController extends Notifier<QaState> {
             position,
             ref.read(travelerProvider),
             more: isMoreRequest(heard),
-            interrupted: ref.read(tourProvider.notifier).interruptedNarration,
+            interrupted: _interrupted,
           ),
     );
   }
@@ -358,7 +359,7 @@ class QaController extends Notifier<QaState> {
             ref.read(travelerProvider),
             photo!,
             compassHeading: compass,
-            interrupted: ref.read(tourProvider.notifier).interruptedNarration,
+            interrupted: _interrupted,
           ),
     );
   }
@@ -643,15 +644,22 @@ class QaController extends Notifier<QaState> {
   Future<void> _pause() =>
       Future<void>.delayed(ref.read(qaPollIntervalProvider));
 
+  /// 這一題打斷了哪一段：清單上的故事優先（它先打斷了介紹）。
+  ({String id, Duration at})? get _interrupted =>
+      ref.read(storiesProvider.notifier).interrupted ??
+      ref.read(tourProvider.notifier).interruptedNarration;
+
   void _hold() {
     if (_holding) return;
     _holding = true;
+    ref.read(storiesProvider.notifier).beginQuestion();
     ref.read(tourProvider.notifier).beginQuestion();
   }
 
   void _unhold() {
     if (!_holding) return;
     _holding = false;
+    ref.read(storiesProvider.notifier).endQuestion();
     ref.read(tourProvider.notifier).endQuestion();
   }
 }

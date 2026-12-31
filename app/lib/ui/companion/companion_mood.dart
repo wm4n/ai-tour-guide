@@ -1,5 +1,6 @@
 import '../../host/host_client.dart';
 import '../../qa/qa_controller.dart';
+import '../../stories/stories_controller.dart';
 import '../../tour/tour_controller.dart';
 
 /// 陪你走的人現在的樣子；見 docs/superpowers/specs/2026-12-30-second-outing-feedback-design.md。
@@ -19,9 +20,16 @@ enum CompanionMood {
 CompanionMood companionMood(
   ConnectionStatus status,
   TourState tour,
-  QaState qa,
-) {
+  QaState qa, [
+  StoriesState stories = const StoriesState(),
+]) {
+  final story = stories.current == null
+      ? null
+      : stories.paused || tour.audioInterrupted
+      ? CompanionMood.resting
+      : CompanionMood.telling;
   if (!tour.active) {
+    if (story != null) return story;
     if (tour.error != null) return CompanionMood.sorry;
     return status == ConnectionStatus.connected
         ? CompanionMood.ready
@@ -42,6 +50,7 @@ CompanionMood companionMood(
     case QaPhase.idle:
       break;
   }
+  if (story != null) return story;
   if (tour.paused || tour.headphonesLost || tour.audioInterrupted) {
     return CompanionMood.resting;
   }

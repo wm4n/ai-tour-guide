@@ -1874,14 +1874,14 @@ void main() {
         expect(h.api.played, isEmpty);
       });
 
-      test('a new tour does not carry it over', () async {
+      test('ending the tour does not lose it either', () async {
         final h = await heardOffline();
         await h.tour.resumeTrip();
         await h.tour.end();
         await h.tour.start();
         await h.tick();
 
-        expect(h.api.played, isEmpty);
+        expect(h.api.played, ['A']); // 沒送到的話，之後還會列成沒聽過的
       });
     });
 
@@ -2780,17 +2780,22 @@ void main() {
       },
     );
 
-    test('ending the tour clears the hold for the next tour', () async {
+    test('a hold from the last tour does not undo one on this tour', () async {
       final h = await makeHarness();
       await h.tour.start();
       h.tour.beginQuestion();
       await h.tour.end();
 
       await h.tour.start();
+      h.tour.beginQuestion();
+      h.tour.endQuestion(); // 上一趟晚到的
       h.api.queue([info('A')]);
       await h.moveTo(nearFix());
       await h.tick();
+      expect(h.player.played, isEmpty);
 
+      h.tour.endQuestion();
+      await h.settle();
       expect(h.player.played, ['A']);
     });
 

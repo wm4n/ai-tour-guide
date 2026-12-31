@@ -588,3 +588,16 @@ def test_stories_require_the_token_and_the_real_mode(tmp_path, preparer):
         assert bare.post("/v1/stories/skip", json={"id": "x"}).status_code == 401
     with TestClient(create_app(HostConfig(home=tmp_path))) as idle:
         assert idle.get("/v1/stories").status_code == 503
+
+
+def test_the_story_list_matches_the_contract_the_app_is_tested_against(client):
+    contract = json.loads((Path(__file__).parents[3] / "contract/stories.json").read_text("utf-8"))
+    client.post("/v1/tour/start", json=BODY)
+    wait_for(client, 1)
+
+    (sent,) = client.get("/v1/stories").json()["stories"]
+
+    (expected,) = contract["stories"]
+    assert {key: type(value) for key, value in sent.items()} == {
+        key: type(value) for key, value in expected.items()
+    }

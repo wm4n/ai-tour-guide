@@ -23,6 +23,9 @@ import 'package:buddy_tour/ui/companion/character.dart';
 import 'package:buddy_tour/ui/companion/companion_mood.dart';
 import 'package:buddy_tour/ui/companion/companion_view.dart';
 import 'package:buddy_tour/ui/home_screen.dart';
+import 'package:buddy_tour/stories/stories_controller.dart';
+import 'package:buddy_tour/stories/story_api.dart';
+import 'package:buddy_tour/ui/stories_screen.dart';
 import 'package:buddy_tour/voice/phrase_store.dart';
 import 'package:buddy_tour/voice/voice_api.dart';
 import 'package:buddy_tour/voice/voice_controller.dart';
@@ -33,6 +36,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../qa/fakes.dart';
+import '../stories/fakes.dart';
 import '../tour/fakes.dart';
 import '../voice/fakes.dart';
 
@@ -54,6 +58,8 @@ late FakeCompass compass;
 late FakeLocation location;
 late FakeVoiceApi voiceApi;
 late FakePlayer previewPlayer;
+late FakePlayer storyPlayer;
+late FakeStoryApi storyApi;
 late FakePhraseStore phraseStore;
 late FakeAppLog log;
 late AudioInterruptions interruptions;
@@ -65,6 +71,7 @@ Future<void> pumpHome(
   ConnectionStatus status, {
   bool configured = true,
   Map<String, Object> stored = const {},
+  List<Story> stories = const [],
 }) async {
   SharedPreferences.setMockInitialValues({
     if (configured) 'host.url': 'http://h:1',
@@ -82,6 +89,8 @@ Future<void> pumpHome(
   location = FakeLocation();
   voiceApi = FakeVoiceApi();
   previewPlayer = FakePlayer();
+  storyPlayer = FakePlayer();
+  storyApi = FakeStoryApi()..stories = stories;
   phraseStore = FakePhraseStore();
   log = FakeAppLog();
   interruptions = AudioInterruptions();
@@ -107,6 +116,8 @@ Future<void> pumpHome(
         qaPollIntervalProvider.overrideWithValue(const Duration(seconds: 1)),
         voiceApiProvider.overrideWithValue(voiceApi),
         previewPlayerProvider.overrideWithValue(previewPlayer),
+        storyApiProvider.overrideWithValue(storyApi),
+        storyPlayerProvider.overrideWithValue(storyPlayer),
         phraseStoreProvider.overrideWithValue(phraseStore),
         appLogProvider.overrideWithValue(log),
         audioInterruptionsProvider.overrideWithValue(interruptions),
@@ -1372,6 +1383,138 @@ void main() {
 
       expect(find.byKey(const Key('location-hint')), findsOneWidget);
       expect(find.textContaining('永遠'), findsOneWidget);
+    });
+  });
+
+  group('stories that were not heard', () {
+    final icon = find.byKey(const Key('open-stories'));
+
+    Future<void> open(WidgetTester tester) async {
+      await tester.tap(icon);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('the icon counts them, also after a tour', (tester) async {
+      await pumpHome(
+        tester,
+        ConnectionStatus.connected,
+        stories: [story('A'), story('B')],
+      );
+      expect(find.descendant(of: icon, matching: find.text('2')), findsOne);
+
+      await tester.tap(find.byKey(const Key('tour-toggle')));
+      await tester.pumpAndSettle();
+      expect(icon, findsOne); // 旅程中也在同一個地方
+      storyApi.stories = [story('A'), story('B'), story('C')];
+      await tester.tap(find.byKey(const Key('tour-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: icon, matching: find.text('3')), findsOne);
+    });
+
+    testWidgets('no number when there is nothing to hear', (tester) async {
+      await pumpHome(tester, ConnectionStatus.connected);
+      expect(find.descendant(of: icon, matching: find.text('0')), findsNothing);
+      await open(tester);
+      expect(find.byKey(const Key('stories-empty')), findsOne);
+    });
+
+    testWidgets('tapping one plays it, on past leaving the page', (
+      tester,
+    ) async {
+      await pumpHome(
+        tester,
+        ConnectionStatus.connected,
+        stories: [story('A'), story('B')],
+      );
+      await open(tester);
+      expect(find.text('10/19 下午準備，1 分 20 秒'), findsNWidgets(2));
+
+      await tester.tap(find.text('景點A'));
+      await tester.pumpAndSettle();
+      expect(storyPlayer.played, ['A-1']);
+      expect(find.byKey(const Key('story-stop')), findsOne);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('景點A'), findsOne);
+      expect(find.text('補聽中'), findsOne);
+      expect(
+        tester.widget<CompanionView>(find.byType(CompanionView)).mood,
+        CompanionMood.telling,
+      );
+    });
+
+    testWidgets('during a tour the pause button is for the story', (
+      tester,
+    ) async {
+      await pumpHome(tester, ConnectionStatus.connected, stories: [story('A')]);
+      await tester.tap(find.byKey(const Key('tour-toggle')));
+      await tester.pumpAndSettle();
+      await open(tester);
+      await tester.tap(find.text('景點A'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('暫停故事'));
+      await tester.pumpAndSettle();
+      expect(storyPlayer.events.last, 'pause');
+      expect(find.text('故事已暫停'), findsOne);
+      await tester.tap(find.text('繼續故事'));
+      await tester.pumpAndSettle();
+      expect(storyPlayer.events.last, 'resume');
+    });
+
+    testWidgets('swiping one away can be undone', (tester) async {
+      await pumpHome(
+        tester,
+        ConnectionStatus.connected,
+        stories: [story('A'), story('B')],
+      );
+      await open(tester);
+      await tester.drag(find.text('景點A'), const Offset(-500, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('景點A'), findsNothing);
+      await tester.tap(find.text('復原'));
+      await tester.pumpAndSettle();
+      expect(find.text('景點A'), findsOne);
+      expect(storyApi.skipped, isEmpty);
+
+      await tester.drag(find.text('景點A'), const Offset(-500, 0));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(storyApi.skipped, ['A-1']);
+    });
+
+    testWidgets('says why the list is not there, and retries', (tester) async {
+      await pumpHome(tester, ConnectionStatus.unreachable);
+      storyApi.listError = TourApiException('down');
+      await open(tester);
+      expect(find.byKey(const Key('stories-error')), findsOne);
+      expect(find.byKey(const Key('stories-empty')), findsNothing);
+
+      storyApi
+        ..listError = null
+        ..stories = [story('A')];
+      await tester.tap(find.text('重試'));
+      await tester.pumpAndSettle();
+      expect(find.text('景點A'), findsOne);
+      expect(find.byKey(const Key('stories-error')), findsNothing);
+    });
+
+    test('when it was prepared, in plain words', () {
+      String at(int hour, double seconds) => StoriesScreen.describe(
+        story(
+          'A',
+          readyAt: DateTime(2026, 12, 30, hour),
+          audioSeconds: seconds,
+        ),
+      );
+      expect(at(3, 45), '12/30 凌晨準備，45 秒');
+      expect(at(9, 60), '12/30 早上準備，1 分 0 秒');
+      expect(at(12, 119.6), '12/30 中午準備，2 分 0 秒');
+      expect(at(19, 80), '12/30 晚上準備，1 分 20 秒');
     });
   });
 }

@@ -18,7 +18,8 @@ final ThemeData buddyTheme = () {
         surfaceContainerHigh: PanelColors.pill, // 對話框
         error: PanelColors.warning,
       );
-  OutlineInputBorder border(BorderSide side) => OutlineInputBorder(
+  // 不用 Outline：填色的欄位上，浮起來的標籤會卡在邊上
+  UnderlineInputBorder border(BorderSide side) => UnderlineInputBorder(
     borderRadius: BorderRadius.circular(16),
     borderSide: side,
   );
@@ -29,6 +30,11 @@ final ThemeData buddyTheme = () {
       backgroundColor: PanelColors.background,
       foregroundColor: PanelColors.text,
       scrolledUnderElevation: 0,
+      titleTextStyle: TextStyle(
+        fontSize: 20,
+        fontWeight: FontWeight.w800,
+        color: PanelColors.text,
+      ),
     ),
     snackBarTheme: const SnackBarThemeData(
       backgroundColor: PanelColors.text,

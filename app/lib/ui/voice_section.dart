@@ -279,7 +279,7 @@ class _VoiceCard extends StatelessWidget {
               icon: Icon(previewing ? Icons.volume_up : Icons.play_arrow),
               style: IconButton.styleFrom(
                 fixedSize: const Size.square(48),
-                backgroundColor: PanelColors.accent,
+                backgroundColor: PanelColors.text, // 黃色留給選中的那位
                 foregroundColor: PanelColors.onAccent,
                 disabledBackgroundColor: PanelColors.background,
                 disabledForegroundColor: PanelColors.textSoft,

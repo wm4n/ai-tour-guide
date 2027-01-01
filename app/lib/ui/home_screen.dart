@@ -445,8 +445,8 @@ String? _callsNote(ClaudeState claude) {
   final limits = claude.limits;
   if (limits == null || limits.totalLeft >= limits.perTrip) return null;
   return limits.totalLeft == 0
-      ? 'Claude 次數用完了，現在出發不會準備新的故事。到設定可以調高。'
-      : 'Claude 總共還可以用 ${limits.totalLeft} 次，可能不夠走完一趟。到設定可以調高。';
+      ? 'Claude 次數用完了，到設定調高才有新故事'
+      : 'Claude 只剩 ${limits.totalLeft} 次，可能不夠走完一趟';
 }
 
 /// 需要使用者知道的提醒與問題；沒有就不佔位置。

@@ -23,7 +23,7 @@ class ClaudeSection extends ConsumerWidget {
     if (limits.left == 0) return '已經準備好的會播完，之後不再準備，也不能問。調高就可以繼續。';
     if (limits.totalLeft < limits.tripLeft) {
       return limits.tripUsed == null
-          ? '可能不夠走完一趟（一趟最多 ${limits.perTrip} 次）。'
+          ? '一趟最多 ${limits.perTrip} 次，可能不夠走完。'
           : '總共剩下的比這一趟的少，可能不夠走完。';
     }
     return null;

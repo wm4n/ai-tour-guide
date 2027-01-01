@@ -503,7 +503,7 @@ void main() {
           (
             const ClaudeLimits(perTrip: 40, total: 200, totalUsed: 170),
             '總共還可以用 30 次',
-            '可能不夠走完一趟（一趟最多 40 次）。',
+            '一趟最多 40 次，可能不夠走完。',
           ),
           (
             const ClaudeLimits(perTrip: 40, total: 160, totalUsed: 166),

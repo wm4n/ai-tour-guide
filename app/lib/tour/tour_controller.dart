@@ -230,6 +230,7 @@ class TourController extends Notifier<TourState> {
   StreamSubscription<RawFix>? _positions;
   Timer? _timer;
   var _heading = HeadingTracker();
+  var _course = HeadingTracker(minMoveM: 40);
   var _rides = RideDetector();
   var _filter = PositionFilter();
   PositionFix? _position; // 最近一筆採用的定位
@@ -1217,6 +1218,7 @@ class TourController extends Notifier<TourState> {
       lon: raw.lon,
       time: _now,
       heading: _heading.update(raw.lat, raw.lon),
+      course: _course.update(raw.lat, raw.lon),
     );
     _position = fix;
     _rides.add(raw.lat, raw.lon, _now);
@@ -1479,6 +1481,7 @@ class TourController extends Notifier<TourState> {
 
   void _resetTour() {
     _heading = HeadingTracker();
+    _course = HeadingTracker(minMoveM: 40);
     _rides = RideDetector();
     _noteRiding();
     _filter = PositionFilter();

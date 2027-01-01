@@ -1943,6 +1943,54 @@ void main() {
     });
   });
 
+  group('a place further ahead, while he stands still', () {
+    /// 往北走到離 A 還有 300 公尺停下來；A 已經準備好了。
+    Future<Harness> waiting() async {
+      final h = await makeHarness();
+      h.location.first = farFix(600);
+      await h.tour.start();
+      for (var left = 600.0; left >= 300; left -= 12) {
+        await h.moveTo(farFix(left));
+      }
+      h.api.queue([info('A')]);
+      await h.tick();
+      expect(h.player.played, isEmpty);
+      return h;
+    }
+
+    test('a drifting position does not make it one he passed', () async {
+      final h = await waiting();
+      for (final left in [312.0, 298.0, 313.0, 300.0, 314.0]) {
+        await h.moveTo(farFix(left));
+        await h.tick();
+      }
+      expect(h.player.played, isEmpty);
+    });
+
+    test('crossing the street does not either', () async {
+      final h = await waiting();
+      final here = farFix(300);
+      await h.moveTo(RawFix(here.lat - 0.00003, here.lon + 0.00018));
+      await h.tick();
+      expect(h.player.played, isEmpty);
+    });
+
+    test('walking away from it does', () async {
+      final h = await waiting();
+      for (var left = 312.0; left <= 324; left += 12) {
+        await h.moveTo(farFix(left));
+      }
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      for (var left = 336.0; left <= 372; left += 12) {
+        await h.moveTo(farFix(left));
+      }
+      await h.tick();
+      expect(h.player.played, ['A']);
+    });
+  });
+
   group('on a bus, with walking chosen', () {
     /// 從 [from] 公尺外開始，以每秒 8 公尺往景點（負的是過了）開 [seconds] 秒。
     Future<double> ride(Harness h, double from, {int seconds = 60}) async {

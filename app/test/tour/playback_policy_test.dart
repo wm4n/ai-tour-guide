@@ -4,13 +4,19 @@ import 'package:flutter_test/flutter_test.dart';
 final t0 = DateTime(2026, 10, 20, 15, 0);
 
 // 25.0 / 121.5 往北每 0.0001 度約 11.1 公尺
-PositionFix at(double metersNorth, {DateTime? time, double? heading}) =>
-    PositionFix(
-      lat: 25.0 + metersNorth / 111195,
-      lon: 121.5,
-      time: time ?? t0,
-      heading: heading,
-    );
+/// 沒給 [course] 就是一直往同一個方向走。
+PositionFix at(
+  double metersNorth, {
+  DateTime? time,
+  double? heading,
+  double? course,
+}) => PositionFix(
+  lat: 25.0 + metersNorth / 111195,
+  lon: 121.5,
+  time: time ?? t0,
+  heading: heading,
+  course: course ?? heading,
+);
 
 QueuedNarration queued(
   String id, {
@@ -272,6 +278,18 @@ void main() {
     test('what is right here goes before what he passed', () {
       expect(first([-151, 149]), '149.0');
       expect(first([-400, -200, 300]), '-200.0');
+    });
+
+    test('it is passed only when he has walked away for a while too', () {
+      bool plays(double heading, double course) =>
+          decide(policy, [
+            queued('A', metersNorth: 400),
+          ], position: at(0, heading: heading, course: course)) !=
+          null;
+
+      expect(plays(180, 180), isTrue);
+      expect(plays(180, 0), isFalse); // 剛轉向、或只是定位飄了一下
+      expect(plays(0, 180), isFalse); // 轉身往回走：等靠近
     });
 
     test('without a heading only what is right here is told', () {

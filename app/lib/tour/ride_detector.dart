@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'geo.dart';
 
 /// 是不是在搭車：使用者選「走路」，中途上了公車或別人的車也不會去改設定。
@@ -24,7 +26,7 @@ class RideDetector {
     if (_isFast()) _until = at.add(_stillRiding);
   }
 
-  /// 前半段、後半段、頭尾都要夠快：只跳一次的、飄出去又飄回來的不算。
+  /// 前半段、後半段、頭尾都要夠快，而且不是靠一兩次跳動湊出來的：定位飄走、飄出去又飄回來的不算。
   bool _isFast() {
     final first = _fixes.first;
     final last = _fixes.last;
@@ -33,8 +35,22 @@ class RideDetector {
     final middle = _fixes.firstWhere((fix) => !fix.at.isBefore(half));
     return _speed(first, middle) >= _rideMps &&
         _speed(middle, last) >= _rideMps &&
-        _speed(first, last) >= _rideMps;
+        _speed(first, last) >= _rideMps &&
+        _biggestStep() <= _metres(first, last) * 0.4;
   }
+
+  double _biggestStep() {
+    var biggest = 0.0;
+    for (var i = 1; i < _fixes.length; i++) {
+      biggest = max(biggest, _metres(_fixes[i - 1], _fixes[i]));
+    }
+    return biggest;
+  }
+
+  static double _metres(
+    ({double lat, double lon, DateTime at}) from,
+    ({double lat, double lon, DateTime at}) to,
+  ) => haversineM(from.lat, from.lon, to.lat, to.lon);
 
   static double _speed(
     ({double lat, double lon, DateTime at}) from,
@@ -42,7 +58,7 @@ class RideDetector {
   ) {
     final seconds = to.at.difference(from.at).inMilliseconds / 1000;
     if (seconds <= 0) return 0;
-    return haversineM(from.lat, from.lon, to.lat, to.lon) / seconds;
+    return _metres(from, to) / seconds;
   }
 
   bool riding(DateTime now) => _until?.isAfter(now) ?? false;

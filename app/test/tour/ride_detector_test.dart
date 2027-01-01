@@ -66,6 +66,22 @@ void main() {
     expect(riding(410), isFalse);
   });
 
+  test('two big jumps in a row are not a ride', () {
+    for (final (second, metres) in [(0, 0), (25, 200), (50, 400)]) {
+      detector.add(
+        25 + metres / 111195,
+        121.5,
+        t0.add(Duration(seconds: second)),
+      );
+    }
+    expect(riding(50), isFalse);
+  });
+
+  test('a bus is noticed with a position every 20 seconds too', () {
+    go(0, from: 0, seconds: 120, mps: 8, every: 20);
+    expect(riding(120), isTrue);
+  });
+
   test('drifting far out and back is not a ride', () {
     // 2026-12-30 凌晨放在家裡的紀錄：飄出去兩百多公尺又飄回來
     final out = go(0, from: 0, seconds: 35, mps: 8);

@@ -9,6 +9,7 @@ class PositionFix {
     required this.lon,
     required this.time,
     this.heading,
+    this.course,
   });
 
   final double lat;
@@ -16,13 +17,26 @@ class PositionFix {
   final DateTime time;
   final double? heading;
 
+  /// 走了一段路（40 公尺）才更新的走向：站著時定位飄動、過個馬路都不會變，用來分「已經過了沒有」。
+  final double? course;
+
   /// 同一個位置換一個方向（拍照時用指南針方向取代走路的方向）；[heading] 為 null 就是不帶方向。
-  PositionFix withHeading(double? heading) =>
-      PositionFix(lat: lat, lon: lon, time: time, heading: heading);
+  PositionFix withHeading(double? heading) => PositionFix(
+    lat: lat,
+    lon: lon,
+    time: time,
+    heading: heading,
+    course: course,
+  );
 
   /// 人還在這個位置、時間換成現在：站著不動就沒有新的定位，主機卻要靠當地時間知道已經傍晚了。
-  PositionFix at(DateTime now) =>
-      PositionFix(lat: lat, lon: lon, time: now, heading: heading);
+  PositionFix at(DateTime now) => PositionFix(
+    lat: lat,
+    lon: lon,
+    time: now,
+    heading: heading,
+    course: course,
+  );
 }
 
 /// 銜接句：剛聽完 [after] 那個地方的 [version] 那一份稿子時，先說這一句再開始講。
@@ -188,22 +202,29 @@ class PlaybackPolicy {
   static double _distance(PositionFix position, NarrationInfo info) =>
       haversineM(position.lat, position.lon, info.lat, info.lon);
 
-  /// 景點是不是在行進方向前方（左右各 90 度以內）；還不知道行進方向是 null。
-  static bool? _isAhead(PositionFix position, NarrationInfo info) {
-    final heading = position.heading;
+  /// 景點是不是在 [heading] 的前方（左右各 90 度以內）；還不知道方向是 null。
+  static bool? _isAhead(
+    PositionFix position,
+    double? heading,
+    NarrationInfo info,
+  ) {
     if (heading == null) return null;
     final bearing = bearingDeg(position.lat, position.lon, info.lat, info.lon);
     return angleBetweenDeg(bearing, heading) <= 90;
   }
 
   /// 多優先講（小的先）；null＝現在不講。
-  int? _priority(double distance, bool? ahead) {
+  int? _priority(PositionFix position, NarrationInfo info, double distance) {
+    final ahead = _isAhead(position, position.heading, info);
     final aheadRadius = aheadRadiusM;
     if (aheadRadius != null && ahead == true && distance <= aheadRadius) {
       return 0;
     }
     if (distance <= triggerRadiusM) return 1;
-    return ahead == false && distance <= staleDistanceM ? 2 : null;
+    // 走了一段的走向也背對它才算過了；已經轉身往回走（現在的方向朝著它）就等靠近
+    final passed =
+        ahead == false && _isAhead(position, position.course, info) == false;
+    return passed && distance <= staleDistanceM ? 2 : null;
   }
 
   /// 現在該播哪一段；null＝先不播。
@@ -228,7 +249,7 @@ class PlaybackPolicy {
     for (final item in queue) {
       if (item.isStale(now) || (ready != null && !ready(item))) continue;
       final distance = _distance(position, item.info);
-      final priority = _priority(distance, _isAhead(position, item.info));
+      final priority = _priority(position, item.info, distance);
       if (priority == null) continue;
       if (best == null ||
           priority < bestPriority ||

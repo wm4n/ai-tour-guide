@@ -3,7 +3,7 @@ import httpx2
 from buddy_host.places.cache import JsonCache
 from buddy_host.places.fetch import RetryingHttp
 from buddy_host.places.geo import bounding_box
-from buddy_host.places.overpass import OverpassClient
+from buddy_host.places.overpass import OverpassClient, build_query
 
 BOX = bounding_box(25.0553, 121.5098, 500)
 
@@ -160,3 +160,49 @@ async def test_all_mirrors_down_raises(tmp_path):
 
 async def _noop() -> None:
     return None
+
+
+STREAM = {
+    "elements": [
+        {"type": "node", "id": 6, "lat": 25.0590, "lon": 121.5098, "tags": {"name": "廟"}},
+        {
+            "type": "relation",
+            "id": 7,
+            "center": {"lat": 25.02, "lon": 121.60},  # 整條溪的中心，在好幾公里外
+            "tags": {"name": "瑠公圳", "waterway": "canal", "wikidata": "Q1"},
+        },
+        {
+            "type": "way",
+            "id": 8,
+            "tags": {"name": "瑠公圳", "waterway": "canal"},
+            "geometry": [
+                None,
+                {"lat": 25.0590, "lon": 121.5098},
+                {"lat": 25.0563, "lon": 121.5098},
+            ],
+        },
+        {
+            "type": "way",
+            "id": 9,
+            "tags": {"name": "無名小溝", "waterway": "drain"},
+            "geometry": [{"lat": 25.0553, "lon": 121.5098}],
+        },
+    ]
+}
+
+
+async def test_a_stream_is_where_it_comes_closest_not_at_its_centre(tmp_path):
+    client = make_client(lambda r: httpx2.Response(200, json=STREAM), tmp_path)
+
+    # 只有走向的那幾段不是另外的地方；前面列了別的地方也不影響從哪裡看
+    [_, stream] = await client.nearby(BOX)
+
+    assert stream.id == "osm:waterway:Q1"  # 走到別段也認得；同名的另一條溪不會混在一起
+    assert (stream.lat, stream.lon) == (25.0563, 121.5098)
+
+
+async def test_the_query_asks_for_the_shape_of_streams_inside_the_bbox_only(tmp_path):
+    query = build_query(BOX)
+
+    assert 'way["name"]["waterway"]' in query
+    assert f"out tags geom({BOX.min_lat},{BOX.min_lon},{BOX.max_lat},{BOX.max_lon});" in query

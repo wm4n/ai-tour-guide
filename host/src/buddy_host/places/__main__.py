@@ -43,7 +43,7 @@ async def run(args: argparse.Namespace) -> None:
             article = await find_article(wiki, c)
             print(
                 f"\n#{i} {c.name}  [{c.id}]  距離 {r.distance_m:.0f} m  方位 {r.bearing_deg:.0f}°  "
-                f"分數 {r.score:.2f}  主題 {theme_of(c)}"
+                f"分數 {r.score:.2f}  主題 {theme_of(c) or '不明'}"
             )
             preview = article.text[:60] + "…" if article else "（沒有）"
             chars = len(article.text) if article else 0

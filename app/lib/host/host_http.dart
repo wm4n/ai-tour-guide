@@ -198,6 +198,8 @@ Map<String, Object> locationBody(
   'lat': fix.lat,
   'lon': fix.lon,
   if (fix.heading != null) 'heading_deg': fix.heading!,
+  if (traveler.mode == TravelMode.driving && fix.speedKmh != null)
+    'speed_kmh': fix.speedKmh!.round(),
   ...traveler.toJson(),
   'local_time': isoWithOffset(fix.time, offset: offset),
 };

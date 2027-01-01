@@ -7,7 +7,7 @@
 import asyncio
 import dataclasses
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from buddy_host.places.overpass import zh_wiki_title
@@ -16,6 +16,7 @@ from buddy_host.places.wikipedia import WikiArticle
 logger = logging.getLogger(__name__)
 
 TIMEOUT_S = 5.0
+STORY_TIMEOUT_S = 20.0  # 要講這一帶的故事時：沒有行政區就沒得講，多等一下
 BACKGROUND_CHARS = (600, 800)  # 在這個範圍裡最後一個句子的結尾切
 GRID_DECIMALS = 3  # 約 110 公尺；相近的位置共用同一份查詢與快取
 
@@ -24,6 +25,8 @@ GRID_DECIMALS = 3  # 約 110 公尺；相近的位置共用同一份查詢與快
 class District:
     name: str  # 縣市加上鄉鎮市區
     background: str | None = None
+    town: str = field(default="", compare=False)  # 只有鄉鎮市區（只查到縣市時就是縣市）
+    article: str | None = field(default=None, compare=False)  # `background` 沒有剪短的全文
 
 
 class AdminAreaSource(Protocol):
@@ -42,11 +45,13 @@ class DistrictFinder:
         self._wiki = wiki
         self._timeout_s = timeout_s
 
-    async def at(self, lat: float, lon: float) -> District | None:
+    async def at(
+        self, lat: float, lon: float, *, timeout_s: float | None = None
+    ) -> District | None:
         """不會丟例外，也不會超過 `timeout_s`；條目查不到時還是有名字。"""
         found = None
         try:
-            async with asyncio.timeout(self._timeout_s):
+            async with asyncio.timeout(timeout_s or self._timeout_s):
                 areas = await self._overpass.admin_areas(
                     round(lat, GRID_DECIMALS), round(lon, GRID_DECIMALS)
                 )
@@ -54,9 +59,9 @@ class DistrictFinder:
                     areas = sorted(areas, key=lambda tags: int(tags["admin_level"]))
                     county, town = areas[0], areas[-1]
                     names = dict.fromkeys((county["name"], town["name"]))  # 只有縣市時不重複
-                    found = District("".join(names))
-                    text = await self._article(county, town)
-                    found = dataclasses.replace(found, background=text)
+                    found = District("".join(names), town=town["name"])
+                    if text := await self._article(county, town):
+                        found = dataclasses.replace(found, background=_clip(text), article=text)
         except Exception as error:
             logger.info("行政區沒有查完整：%s", type(error).__name__)
         return found
@@ -69,7 +74,7 @@ class DistrictFinder:
         # 只憑名字找到的可能是別的城市的同名區（大同區、中山區）
         if not tagged and _plain(county["name"]) not in _plain(article.text[:200]):
             return None
-        return _clip(article.text)
+        return article.text
 
 
 def _plain(name: str) -> str:

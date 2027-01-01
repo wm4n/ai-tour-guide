@@ -273,3 +273,43 @@ def test_in_company_gloomy_and_adult_subjects_are_left_out(traveler):
 def test_alone_nothing_is_left_out(traveler):
     prompt = build_script_request("p", ctx(traveler=traveler)).prompt
     assert "墳墓" not in prompt and "略過" not in prompt
+
+
+def area_ctx(**kw) -> ScriptContext:
+    return ctx(
+        candidate=Candidate("area:臺北市萬華區:0", "萬華區一帶", 25.03, 121.5),
+        district=WANHUA,
+        nearby=("艋舺龍山寺", "剝皮寮"),
+        **kw,
+    )
+
+
+def test_a_story_about_the_area_is_a_story_not_a_description_of_the_district():
+    request = build_script_request("p", area_ctx())
+
+    for words in (
+        "臺北市萬華區",
+        "附近有艋舺龍山寺、剝皮寮",
+        "地名怎麼來的",
+        "不要介紹行政區",
+        LONG,
+    ):
+        assert words in request.prompt
+    assert "只當背景" not in request.prompt  # 條目是材料，不再附一次
+    assert request.allowed_tools == WEB_TOOLS
+
+
+def test_the_next_story_about_the_area_takes_another_direction():
+    prompt = build_script_request("p", area_ctx(told_before=("艋舺是獨木舟的意思。",))).prompt
+
+    assert "這一帶我們以前講過了：\n- 艋舺是獨木舟的意思。" in prompt
+    assert "換一個方向" in prompt
+
+
+def test_a_chain_is_asked_for_something_special_not_for_the_company_history():
+    branch = Candidate("osm:node:5", "全家便利商店", 25.0, 121.5, {"brand": "全家便利商店"})
+
+    request = build_script_request("p", ctx(candidate=branch, wiki_extract=None))
+
+    assert "公司怎麼創立、改名、合併、展店都不要講" in request.prompt
+    assert request.allowed_tools == WEB_TOOLS

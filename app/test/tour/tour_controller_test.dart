@@ -26,6 +26,7 @@ NarrationInfo info(
   double lat = placeLat,
   Duration? freshFor,
   bool? forCompany,
+  double? reachM,
 }) => NarrationInfo(
   seq: seq,
   id: id,
@@ -35,6 +36,7 @@ NarrationInfo info(
   audioSeconds: 30,
   freshFor: freshFor,
   forCompany: forCompany,
+  reachM: reachM,
 );
 
 class Harness {
@@ -2135,6 +2137,50 @@ void main() {
       }
       await h.tick();
       expect(h.player.played, ['A']);
+    });
+  });
+
+  group('on a fast road', () {
+    Future<(Harness, double)> drive(double metresPerSecond) async {
+      final h = await makeHarness();
+      await h.travelBy(TravelMode.driving);
+      var left = 900 + 80 * metresPerSecond;
+      h.location.first = farFix(left);
+      await h.tour.start();
+      for (var s = 0; s <= 80; s += 5) {
+        await h.moveTo(farFix(left));
+        h.now = h.now.add(const Duration(seconds: 5));
+        left -= 5 * metresPerSecond;
+      }
+      return (h, left);
+    }
+
+    test('a place 900 m ahead is told at 70 km/h, not in town', () async {
+      for (final (mps, told) in [
+        (19.5, ['A']),
+        (8.0, <String>[]),
+      ]) {
+        final (h, _) = await drive(mps);
+        h.api.queue([info('A')]);
+        await h.tick();
+
+        expect(h.player.played, told, reason: '$mps m/s');
+      }
+    });
+
+    test('the host is told how fast', () async {
+      final (h, _) = await drive(25);
+
+      expect(h.api.reported.last.$1.speedKmh, closeTo(90, 2));
+    });
+
+    test('a story about the area points nowhere', () async {
+      final (h, _) = await drive(25);
+      h.api.queue([info('A', reachM: 6000)]);
+      await h.tick();
+
+      expect(h.player.played, ['A']);
+      expect(h.state.placeAngle, isNull);
     });
   });
 

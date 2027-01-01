@@ -10,6 +10,7 @@ class PositionFix {
     required this.time,
     this.heading,
     this.course,
+    this.speedKmh,
   });
 
   final double lat;
@@ -20,6 +21,9 @@ class PositionFix {
   /// 走了一段路（40 公尺）才更新的走向：站著時定位飄動、過個馬路都不會變，用來分「已經過了沒有」。
   final double? course;
 
+  /// 最近幾分鐘的平均時速（`SpeedMeter`）；還不知道是 null。
+  final double? speedKmh;
+
   /// 同一個位置換一個方向（拍照時用指南針方向取代走路的方向）；[heading] 為 null 就是不帶方向。
   PositionFix withHeading(double? heading) => PositionFix(
     lat: lat,
@@ -27,6 +31,7 @@ class PositionFix {
     time: time,
     heading: heading,
     course: course,
+    speedKmh: speedKmh,
   );
 
   /// 人還在這個位置、時間換成現在：站著不動就沒有新的定位，主機卻要靠當地時間知道已經傍晚了。
@@ -36,6 +41,7 @@ class PositionFix {
     time: now,
     heading: heading,
     course: course,
+    speedKmh: speedKmh,
   );
 }
 
@@ -78,6 +84,7 @@ class NarrationInfo {
     this.freshFor,
     this.scriptVersion,
     this.forCompany,
+    this.reachM,
     this.links = const [],
   });
 
@@ -96,6 +103,7 @@ class NarrationInfo {
     freshFor: _freshFor(json),
     scriptVersion: json['script_version'] as String?,
     forCompany: json['for_company'] as bool?,
+    reachM: (json['reach_m'] as num?)?.toDouble(),
     links: [
       for (final link in json['links'] as List? ?? const [])
         NarrationLink(
@@ -135,6 +143,9 @@ class NarrationInfo {
   /// 是不是有別人一起聽時做的；null＝舊主機沒說。
   final bool? forCompany;
 
+  /// 講的是這一帶、不是某個地方：離 [lat]、[lon] 這麼遠以內都能講。null＝講的是一個地方。
+  final double? reachM;
+
   /// 可以接在哪幾段之後；舊主機沒給就是空的。
   final List<NarrationLink> links;
 
@@ -167,6 +178,8 @@ class QueuedNarration {
 /// - 眼前沒有的話，已經過了、但還沒走遠（[staleDistanceM]）的也講：準備一段要一兩分鐘，常常做好時
 ///   人已經過去了。稿子會說出地名，也不說前後左右，過了再講不會錯。前方還遠的等靠近再講。
 /// - 開車（[PlaybackPolicy.driving]）很快就經過：行進方向前方的放寬到 [aheadRadiusM]，而且先講前方的。
+/// - 開得快時（[at]）放得更寬；高速公路上少講一點。
+/// - 講這一帶的（[NarrationInfo.reachM]）在範圍裡都能講，有地方可講時先講地方。
 /// - 還不知道行進方向時分不出過了沒有，只看 [triggerRadiusM]。
 /// - 兩段之間至少隔 [minGap]，從上一段播完算起。
 /// - 暫停主動介紹、或正在播另一段時，不開始新的。
@@ -188,6 +201,25 @@ class PlaybackPolicy {
       staleDistanceM = 1500,
       returnDistanceM = 1200;
 
+  /// 郊區的路與高速公路：500 公尺十幾二十秒就過去了。
+  const PlaybackPolicy._fast(this.minGap)
+    : triggerRadiusM = 500,
+      aheadRadiusM = 1000,
+      staleDistanceM = 2500,
+      returnDistanceM = 2000;
+
+  // 和主機的 `OPEN_ROAD_KMH`、`HIGHWAY_KMH` 相同
+  static const _openRoadKmh = 45;
+  static const _highwayKmh = 75;
+  static const _highwayGap = Duration(minutes: 2);
+
+  /// 照平均時速 [kmh] 調整；走路的、還不知道多快的不變。
+  PlaybackPolicy at(double? kmh) {
+    if (aheadRadiusM == null || kmh == null || kmh < _openRoadKmh) return this;
+    final quiet = kmh >= _highwayKmh && minGap < _highwayGap;
+    return PlaybackPolicy._fast(quiet ? _highwayGap : minGap);
+  }
+
   final Duration minGap;
   final double triggerRadiusM;
 
@@ -199,10 +231,13 @@ class PlaybackPolicy {
   final double returnDistanceM;
 
   bool isTooFar(NarrationInfo info, PositionFix position) =>
-      _distance(position, info) > staleDistanceM;
+      _distance(position, info) > (info.reachM ?? staleDistanceM);
 
-  bool isBack(NarrationInfo info, PositionFix position) =>
-      _distance(position, info) <= returnDistanceM;
+  bool isBack(NarrationInfo info, PositionFix position) {
+    final reach = info.reachM;
+    return _distance(position, info) <=
+        (reach == null ? returnDistanceM : reach * 0.8);
+  }
 
   static double _distance(PositionFix position, NarrationInfo info) =>
       haversineM(position.lat, position.lon, info.lat, info.lon);
@@ -220,6 +255,8 @@ class PlaybackPolicy {
 
   /// 多優先講（小的先）；null＝現在不講。
   int? _priority(PositionFix position, NarrationInfo info, double distance) {
+    final reach = info.reachM;
+    if (reach != null) return distance <= reach ? 3 : null;
     final ahead = _isAhead(position, position.heading, info);
     final aheadRadius = aheadRadiusM;
     if (aheadRadius != null && ahead == true && distance <= aheadRadius) {

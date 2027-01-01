@@ -6,7 +6,11 @@
 
 import logging
 import re
-from collections import deque
+from collections import Counter, deque
+
+from buddy_host.narration.area import district_of, is_area
+from buddy_host.places.models import Candidate
+from buddy_host.places.ranking import is_chain, theme_of
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +23,8 @@ OPENINGS = (
     "從一個讓人想知道答案的問題開始，答案留到故事中間再揭曉。",
 )
 _RECENT = 3
+_RECENT_THEMES = 2
+_AREA_FAILURES = 2
 
 _SENTENCE_RE = re.compile(r"[^。！？\n]+[。！？]*[」』]?")
 # 對著他說的叮嚀；故事裡的人瞄一眼、慢慢走不算
@@ -97,11 +103,6 @@ def without_question_end(script: str, *, min_chars: int) -> str:
     return shorter
 
 
-def is_skip(script: str) -> bool:
-    """Claude 有時會多加符號或一句理由。"""
-    return len(script) < 60 and re.match(r"\W*略過(\W|$)", script) is not None
-
-
 class Storyteller:
     """這一趟寫過什麼：換一趟就重來。`trip` 是這趟的出發時間；不知道是哪一趟時是 None。"""
 
@@ -113,6 +114,10 @@ class Storyteller:
         self._trip = trip
         self._next = int(trip or 0) % len(OPENINGS)  # 不要每一趟的第一段都是同一種開頭
         self._lines: deque[tuple[str, str]] = deque(maxlen=_RECENT)
+        self._themes: deque[str] = deque(maxlen=_RECENT_THEMES)
+        self._last_was_area = False
+        self._tried_chain: str | None = None
+        self._area_failures: Counter[str] = Counter()
         self._without_story: set[str] = set()
         self._articles: dict[str, str] = {}  # 講過的條目標題 → 是哪個地方
 
@@ -141,6 +146,47 @@ class Storyteller:
     def without_story(self, trip: float | None) -> set[str]:
         self._on(trip)
         return set(self._without_story)
+
+    def chose(self, candidate: Candidate, trip: float | None) -> None:
+        """要講這個地方了。連鎖店不管後來有沒有故事都算試過：一趟只試一家。"""
+        self._on(trip)
+        if is_chain(candidate):
+            self._tried_chain = candidate.id
+
+    def made(self, candidate: Candidate, trip: float | None) -> None:
+        """真的做成聲音才算：還沒有的話，重試時要挑到同一個，才用得到寫好的稿子。"""
+        self._on(trip)
+        self.revoiced(candidate.id)
+        if theme := theme_of(candidate):
+            self._themes.append(theme)
+
+    def recent_themes(self, trip: float | None) -> tuple[str, ...]:
+        self._on(trip)
+        return tuple(self._themes)
+
+    def last_was_area(self, trip: float | None) -> bool:
+        self._on(trip)
+        return self._last_was_area
+
+    def failed(self, candidate: Candidate, trip: float | None) -> None:
+        """沒寫成或沒做成聲音。"""
+        self._on(trip)
+        if is_area(candidate.id):
+            self._area_failures[district_of(candidate.id)] += 1
+
+    def area_keeps_failing(self, candidate_id: str, trip: float | None) -> bool:
+        """這一帶跟著人走，不像一個地方會離開：一直先試它，別的地方就輪不到。"""
+        self._on(trip)
+        return self._area_failures[district_of(candidate_id)] >= _AREA_FAILURES
+
+    def revoiced(self, candidate_id: str) -> None:
+        self._last_was_area = is_area(candidate_id)
+        if self._last_was_area:
+            del self._area_failures[district_of(candidate_id)]
+
+    def tried_chain(self, trip: float | None) -> str | None:
+        self._on(trip)
+        return self._tried_chain
 
     def told_article(self, title: str, candidate_id: str, trip: float | None) -> None:
         self._on(trip)

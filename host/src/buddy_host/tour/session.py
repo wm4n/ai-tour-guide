@@ -39,6 +39,7 @@ from buddy_host.llm.budget import LlmBudgetExhaustedError
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError
 from buddy_host.llm.quota import QuotaGate
+from buddy_host.narration.area import is_area
 from buddy_host.narration.freshness import expires_at
 from buddy_host.narration.links import EarlierStory, version_of
 from buddy_host.narration.preparer import (
@@ -74,7 +75,15 @@ DEFAULT_QUOTA_RETRY_AFTER_S = 900.0  # 不知道額度何時恢復時，隔這�
 
 # 開車：做好一段時人已經開遠了，所以找前方的、一次一段，做完再看最新的位置
 DRIVE_AHEAD_M = 600.0  # 至少這麼遠；上一段準備期間開得更遠，就照那個距離
-DRIVE_AHEAD_MAX_M = 2500.0
+DRIVE_AHEAD_MAX_M = 3000.0
+DRIVE_PREPARE_S = 90.0  # 還沒做過時，當作準備一段要這麼久
+DRIVE_FROM_CACHE_S = 20.0  # 這麼快就好的是用快取，下一段不會這麼快
+# App 回報的平均時速到這裡算郊區的路、高速公路；和 App 的 `PlaybackPolicy.at` 相同
+OPEN_ROAD_KMH = 45.0
+HIGHWAY_KMH = 75.0
+OPEN_ROAD_REACH_M = 2500.0  # 過了這麼遠，App 還會播
+OPEN_ROAD_RADIUS_M = 1000.0  # 郊區的景點少，找遠一點
+AREA_REACH_M = 6000.0  # 講這一帶的故事，離這麼遠以內都能播
 DRIVE_NEXT_AFTER_M = 100.0  # 停著（停車、過夜）不會一直做
 DRIVE_NEXT_AFTER_MAX_M = 1000.0  # 連續沒有東西可講時，間隔加倍到這麼遠，免得把呼叫次數耗光
 DRIVE_WAITING = 2  # 手上有這麼多段還播得到，就先不做
@@ -112,6 +121,9 @@ class PreparerLike(Protocol):
         trip: float | None = None,
         only_ids: Collection[str] | None = None,
         limit: int | None = None,
+        radius_m: float | None = None,
+        area: bool = True,
+        area_only: bool = False,
     ) -> list[PreparedNarration]: ...
 
     async def district(self, location: Location) -> District | None: ...
@@ -131,6 +143,14 @@ class TourFix:
 
     location: Location
     traveler: TravelerContext
+    speed_kmh: float | None = None  # 開車時最近幾分鐘的平均時速；舊 App 沒給
+
+    @property
+    def driving(self) -> bool:
+        return self.traveler.mode is TravelMode.DRIVING
+
+    def at_least(self, kmh: float) -> bool:
+        return self.driving and self.speed_kmh is not None and self.speed_kmh >= kmh
 
 
 @dataclass(frozen=True)
@@ -210,6 +230,7 @@ class NarrationEvent:
     script_version: str = ""  # 是哪一份稿子：後面的銜接句認的是這個
     links: tuple[LinkEvent, ...] = ()
     for_company: bool = False  # 有別人一起聽時做的；不是的話 App 在有別人時不播
+    reach_m: float | None = None  # 講的是這一帶：這麼遠以內都能播。None＝講的是一個地方
 
 
 class TourSession:
@@ -259,6 +280,7 @@ class TourSession:
         self._expires: dict[str, float] = {}  # 會過期的稿子 → 什麼時候
         self._expired: set[str] = set()  # 過期撤下、還沒有新稿的
         self._drive_ahead_m = DRIVE_AHEAD_M
+        self._prepare_s = DRIVE_PREPARE_S  # 上一段準備了多久
         self._drive_next_after_m = DRIVE_NEXT_AFTER_M
         self._rewrites = 0  # 這一趟重寫過幾段（失敗的也算）
         self._latest_at = 0.0  # 收到 _latest 的時間
@@ -524,6 +546,7 @@ class TourSession:
         self._expires = {}
         self._expired = set()
         self._drive_ahead_m = DRIVE_AHEAD_M
+        self._prepare_s = DRIVE_PREPARE_S
         self._drive_next_after_m = DRIVE_NEXT_AFTER_M
         self._rewrites = 0
         self.active = False
@@ -584,15 +607,28 @@ class TourSession:
             return (
                 moved_m >= self._drive_next_after_m
                 and not self.preparing  # 做完再看還缺不缺
-                and self._waiting_on_the_road(here) < DRIVE_WAITING
+                and len(self._waiting_near(here, fix))
+                < (1 if fix.at_least(HIGHWAY_KMH) else DRIVE_WAITING)
             )
         return moved_m >= self._reprepare_distance_m
 
-    def _waiting_on_the_road(self, here: Location) -> int:
+    def _waiting_near(self, here: Location, fix: TourFix) -> list[str]:
+        """做好了、還沒播，開車時也還播得到的。"""
+        reach = OPEN_ROAD_REACH_M if fix.at_least(OPEN_ROAD_KMH) else DRIVE_REACH_M
         waiting = [self._published[id] for id in self._audio if id not in self._played]
-        return sum(
-            haversine_m(here.lat, here.lon, item.lat, item.lon) <= DRIVE_REACH_M for item in waiting
-        )
+        return [
+            item.candidate_id
+            for item in waiting
+            if haversine_m(here.lat, here.lon, item.lat, item.lon)
+            <= (AREA_REACH_M if is_area(item.candidate_id) else reach)
+        ]
+
+    def _ahead_m(self, fix: TourFix) -> float:
+        """往前多遠找：做好的時候差不多開到那裡。"""
+        if fix.speed_kmh is None:
+            return self._drive_ahead_m
+        ahead = fix.speed_kmh / 3.6 * self._prepare_s
+        return min(max(ahead, DRIVE_AHEAD_M), DRIVE_AHEAD_MAX_M)
 
     def claude_answered(self) -> None:
         """Claude 確實回應了（寫成一段稿，或答了一題）。"""
@@ -621,7 +657,7 @@ class TourSession:
             del self._audio[id], self._expires[id]
         self._events = [event for event in self._events if event.id not in expired]
         self._withdrawn -= expired
-        self._expired |= expired
+        self._expired |= {id for id in expired if not is_area(id)}  # 這一帶的不為了過期重寫
         logger.info("撤下過期的介紹：%s", "、".join(self._published[id].name for id in expired))
 
     def _fix_now(self) -> TourFix:
@@ -709,10 +745,10 @@ class TourSession:
                 note(item)  # 之後補做的是同一份稿子
                 kept.append(item)
 
-            driving = fix.traveler.mode is TravelMode.DRIVING
+            driving = fix.driving
             around = fix.location
             if driving and around.heading_deg is not None:
-                around = moved(around, around.heading_deg, self._drive_ahead_m)
+                around = moved(around, around.heading_deg, self._ahead_m(fix))
             self._failed_at = None  # 這次就是重試：進行中的回報照一般規則，不會再排一次
             try:
                 prepared = await self._preparer.prepare(
@@ -729,6 +765,10 @@ class TourSession:
                     trip=self._started_at,
                     only_ids=job.only_ids,
                     limit=1 if driving else None,
+                    radius_m=OPEN_ROAD_RADIUS_M if fix.at_least(OPEN_ROAD_KMH) else None,
+                    # 手上有一段這一帶的還沒聽，就先不做下一段：不花 Claude 做聽不完的
+                    area=not any(map(is_area, self._waiting_near(fix.location, fix))),
+                    area_only=fix.at_least(HIGHWAY_KMH),
                 )
             # 停止準備（清掉 _pending）之後仍回到迴圈：準備途中換了聲音的重做不呼叫 Claude，照樣做
             except LlmBudgetExhaustedError:
@@ -769,6 +809,8 @@ class TourSession:
                 now_at, began_at = self._fix_now().location, fix.location
                 drove = haversine_m(began_at.lat, began_at.lon, now_at.lat, now_at.lon)
                 self._drive_ahead_m = min(max(drove, DRIVE_AHEAD_M), DRIVE_AHEAD_MAX_M)
+                if self._elapsed(started) >= DRIVE_FROM_CACHE_S:
+                    self._prepare_s = self._elapsed(started)
             # 指定要重寫、卻已經找不到或沒東西可寫的：不再單獨要，之後照一般規則
             self._expired -= job.only_ids or set()
             logger.info("準備完成：花了 %.0f 秒，做好 %d 段", self._elapsed(started), len(prepared))
@@ -910,5 +952,6 @@ class TourSession:
                     for link in item.links
                 ),
                 self._in_company,
+                AREA_REACH_M if is_area(item.candidate_id) else None,
             )
         )

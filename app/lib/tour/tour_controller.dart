@@ -22,6 +22,7 @@ import 'location_source.dart';
 import 'playback_policy.dart';
 import 'position_filter.dart';
 import 'ride_detector.dart';
+import 'speed_meter.dart';
 import 'resume_point.dart';
 import 'stop_reminder.dart';
 import 'tour_api.dart';
@@ -232,6 +233,7 @@ class TourController extends Notifier<TourState> {
   var _heading = HeadingTracker();
   var _course = HeadingTracker(minMoveM: 40);
   var _rides = RideDetector();
+  var _speed = SpeedMeter();
   var _filter = PositionFilter();
   PositionFix? _position; // 最近一筆採用的定位
   bool _startPending = false; // 已經出發，但還沒有夠準的位置可以告訴主機
@@ -1176,9 +1178,12 @@ class TourController extends Notifier<TourState> {
     _evaluate();
   }
 
+  PlaybackPolicy get _policy =>
+      ref.read(playbackPolicyProvider).at(_position?.speedKmh);
+
   /// 太遠的收起來（音檔放掉，也不再重抓）、走回來的放回佇列。
   void _sortByDistance(PositionFix fix) {
-    final policy = ref.read(playbackPolicyProvider);
+    final policy = _policy;
     for (final item in _queue.toList()) {
       final id = item.info.id;
       if (!policy.isTooFar(item.info, fix)) {
@@ -1194,7 +1199,7 @@ class TourController extends Notifier<TourState> {
 
   /// 收起來的裡面，回到附近的放回佇列。
   void _takeBack(PositionFix fix) {
-    final policy = ref.read(playbackPolicyProvider);
+    final policy = _policy;
     final back = _setAside.where((i) => policy.isBack(i.info, fix)).toList();
     for (final item in back) {
       _setAside.remove(item);
@@ -1242,6 +1247,7 @@ class TourController extends Notifier<TourState> {
     final heading = here?.heading;
     // 定位不準時人可能已經走過頭，寧可不說左右
     if (_filter.poor || here == null || heading == null) return null;
+    if (info.reachM != null) return null; // 講的是這一帶，沒有方向
     final bearing = bearingDeg(here.lat, here.lon, info.lat, info.lon);
     return (relativeAngleDeg(bearing, heading) / 5).round() * 5.0;
   }
@@ -1262,6 +1268,7 @@ class TourController extends Notifier<TourState> {
       time: _now,
       heading: _heading.update(raw.lat, raw.lon),
       course: _course.update(raw.lat, raw.lon),
+      speedKmh: _speed.add(raw.lat, raw.lon, _now),
     );
     _position = fix;
     _rides.add(raw.lat, raw.lon, _now);
@@ -1326,8 +1333,7 @@ class TourController extends Notifier<TourState> {
       return;
     }
     _dropStale();
-    final policy = ref.read(playbackPolicyProvider);
-    final next = policy.decide(
+    final next = _policy.decide(
       now: _now,
       position: _position,
       queue: List.of(_queue),
@@ -1532,6 +1538,7 @@ class TourController extends Notifier<TourState> {
     _heading = HeadingTracker();
     _course = HeadingTracker(minMoveM: 40);
     _rides = RideDetector();
+    _speed = SpeedMeter();
     _noteRiding();
     _filter = PositionFilter();
     _position = null;

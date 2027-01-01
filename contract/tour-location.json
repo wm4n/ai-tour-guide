@@ -1,0 +1,10 @@
+{
+  "lat": 25.056,
+  "lon": 121.51,
+  "heading_deg": 200,
+  "speed_kmh": 72,
+  "mode": "driving",
+  "companions": "family",
+  "with_children": true,
+  "local_time": "2026-10-20T15:04:09+08:00"
+}

@@ -224,6 +224,8 @@ async def test_cancelling_the_call_kills_the_process(home, record, monkeypatch):
 
     with pytest.raises(ProcessLookupError):  # 行程已經被殺掉、也收掉了
         os.kill(pid, 0)
+    [entry] = (home / "usage.jsonl").read_text(encoding="utf-8").splitlines()
+    assert json.loads(entry)["error"] == "中途取消"  # 已經送出去了，要算一次
 
 
 async def test_each_call_is_independent(home, record):

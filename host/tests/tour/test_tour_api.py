@@ -129,6 +129,7 @@ def test_start_prepares_the_start_area_and_publishes_the_narration(client, prepa
             "links": [
                 {"after": "wiki:迪化街", "after_version": "0123456789ab", "audio_seconds": 5.2}
             ],
+            "for_company": True,
             "fresh_seconds": None,  # 稿子沒提到剛剛或時段：不會過期
         }
     ]

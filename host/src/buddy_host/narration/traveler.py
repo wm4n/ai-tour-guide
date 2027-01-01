@@ -66,6 +66,11 @@ class TravelerContext:
     with_children: bool = False
     local_time: datetime | None = None
 
+    @property
+    def in_company(self) -> bool:
+        """有別人一起聽：不講墓地、限制級場所這類話題。"""
+        return self.with_children or self.companions not in (None, Companions.SOLO)
+
     def describe(self) -> list[str]:
         lines: list[str] = []
         if self.local_time:

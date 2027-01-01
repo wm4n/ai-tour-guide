@@ -35,6 +35,37 @@ def first_and_last(script: str) -> tuple[str, str]:
     return (sentences[0], sentences[-1]) if sentences else ("", "")
 
 
+# 上網查過之後，Claude 有時先交代自己要怎麼寫才開始寫。只認「我」在寫這份稿的說法：故事裡也有人寫稿
+_ABOUT_WRITING_RE = re.compile(
+    r"^以下[是為][^，。]*(介紹|稿|內容|故事|旁白)[^，。]*[：:]$"
+    r"|^資料(已經|都)?(足?夠|齊)了?[，。！]"
+    r"|^(現在|接下來|那)?就?開始寫.{0,4}$"
+    r"|(^|，)(這|那)[份段篇]稿子?(會|將|要)"
+    r"|(^|，)我(現在|就|先|會|來|直接|接下來|開始|這就)+[^，。]*(寫稿|寫成|撰寫|寫介紹|寫這一?[段份篇])"
+)
+_OKAY_RE = re.compile(r"^(好的?|沒問題|了解|收到)[，。！!]?")
+_SENTENCE_RE = re.compile(r"[^。！？!?：:\n]*[。！？!?：:\n]?")
+
+
+def without_preamble(script: str) -> str:
+    """開頭交代怎麼寫稿的那幾句不念出來；沒有別的內容就不動，免得刪光。"""
+    kept = rest = script.strip()
+    while sentence := _SENTENCE_RE.match(rest)[0]:
+        after = rest[len(sentence) :].lstrip()
+        said = _OKAY_RE.sub("", sentence.strip())
+        if not said:  # 只說了「好的！」：看下一句是不是在交代
+            following = _SENTENCE_RE.match(after)[0].strip()
+            if not _ABOUT_WRITING_RE.search(following):
+                break
+        elif "「" in said or not _ABOUT_WRITING_RE.search(said):
+            break
+        rest = after
+    if not rest or rest == kept:
+        return kept
+    logger.warning("稿子開頭在交代怎麼寫，不念出來：%s", kept[: len(kept) - len(rest)].strip())
+    return rest
+
+
 def without_nagging_end(script: str) -> str:
     kept = script.strip()
     while True:

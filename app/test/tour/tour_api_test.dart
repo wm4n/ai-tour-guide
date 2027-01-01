@@ -248,6 +248,7 @@ void main() {
     expect(poll.narrations.single.id, 'wiki:霞海城隍廟');
     expect(poll.narrations.single.freshFor, isNull); // 稿子不會過期
     expect(poll.narrations.single.scriptVersion, 'acaaba4b3c94');
+    expect(poll.narrations.single.forCompany, isTrue);
     expect(poll.narrations.single.links, [
       const NarrationLink(
         after: 'wiki:迪化街',
@@ -365,6 +366,7 @@ void main() {
 
     expect(parsed.links, isEmpty);
     expect(parsed.scriptVersion, isNull);
+    expect(parsed.forCompany, isNull);
   });
 
   test('a non-200 answer is an error', () async {

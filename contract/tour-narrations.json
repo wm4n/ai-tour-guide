@@ -17,6 +17,7 @@
       "links": [
         { "after": "wiki:迪化街", "after_version": "0123456789ab", "audio_seconds": 5.2 }
       ],
+      "for_company": true,
       "fresh_seconds": null
     }
   ]

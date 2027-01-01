@@ -77,6 +77,7 @@ class NarrationInfo {
     this.voice,
     this.freshFor,
     this.scriptVersion,
+    this.forCompany,
     this.links = const [],
   });
 
@@ -94,6 +95,7 @@ class NarrationInfo {
     voice: json['voice'] as String?,
     freshFor: _freshFor(json),
     scriptVersion: json['script_version'] as String?,
+    forCompany: json['for_company'] as bool?,
     links: [
       for (final link in json['links'] as List? ?? const [])
         NarrationLink(
@@ -129,6 +131,9 @@ class NarrationInfo {
 
   /// 是哪一份稿子；舊主機沒給就是 null。
   final String? scriptVersion;
+
+  /// 是不是有別人一起聽時做的；null＝舊主機沒說。
+  final bool? forCompany;
 
   /// 可以接在哪幾段之後；舊主機沒給就是空的。
   final List<NarrationLink> links;

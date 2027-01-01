@@ -16,6 +16,9 @@ class TravelerState {
   final Companions companions;
   final bool withChildren;
 
+  /// 有別人一起聽：主機不講墓地、限制級場所這類話題。
+  bool get inCompany => withChildren || companions != Companions.solo;
+
   TravelerState copyWith({
     TravelMode? mode,
     Companions? companions,

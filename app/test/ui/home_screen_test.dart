@@ -477,6 +477,33 @@ void main() {
         expect(claudeApi.changes, [(35, 220)]);
       });
 
+      testWidgets('the buttons stay put whatever there is to say', (
+        tester,
+      ) async {
+        await pumpHome(
+          tester,
+          ConnectionStatus.connected,
+          claude: const ClaudeLimits(perTrip: 40, total: 160, totalUsed: 166),
+        );
+        await openSettings(tester);
+        await tester.ensureVisible(find.byKey(key('claude-total-up')));
+        await tester.pumpAndSettle();
+        final up = find.byKey(key('claude-total-up'));
+        final place = tester.getCenter(up);
+
+        for (var i = 0; i < 6; i++) {
+          await tester.tapAt(place); // 用完了 → 不夠 → 夠
+          await tester.pump();
+          expect(tester.getCenter(up), place);
+        }
+        claudeApi.changeError = TourApiException('no', statusCode: 500);
+        await tester.pump(ClaudeController.sendAfter);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(key('claude-failure')), findsOneWidget);
+        expect(tester.getCenter(up), place);
+      });
+
       testWidgets('leaving the app right after a tap still sends it', (
         tester,
       ) async {

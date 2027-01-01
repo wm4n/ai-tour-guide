@@ -38,12 +38,6 @@ class ClaudeSection extends ConsumerWidget {
     return PanelSection(
       title: 'Claude 次數',
       children: [
-        if (state.failure != null)
-          PanelNote(
-            state.failure!,
-            key: const Key('claude-failure'),
-            warning: true,
-          ),
         if (limits == null)
           PanelNote(
             state.unavailable ?? '讀取中…',
@@ -53,18 +47,21 @@ class ClaudeSection extends ConsumerWidget {
         else ...[
           Semantics(
             liveRegion: true,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(
-                headline(limits),
-                key: const Key('claude-left'),
-                style: TextStyle(
-                  fontSize: 32,
-                  fontWeight: FontWeight.w900,
-                  color: limits.left == 0
-                      ? PanelColors.warning
-                      : PanelColors.accent,
+            child: SizedBox(
+              height: 46, // 字放大、變長都不改高度，下面的按鈕才不會跑
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  headline(limits),
+                  key: const Key('claude-left'),
+                  style: TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w900,
+                    color: limits.left == 0
+                        ? PanelColors.warning
+                        : PanelColors.accent,
+                  ),
                 ),
               ),
             ),
@@ -83,17 +80,8 @@ class ClaudeSection extends ConsumerWidget {
                   : PanelColors.accent,
             ),
           ),
-          const SizedBox(height: 10),
-          PanelNote(
-            [
-              '總共用了 ${limits.totalUsed} 次',
-              if (limits.tripUsed != null) '這一趟 ${limits.tripUsed} 次',
-            ].join('，'),
-          ),
-          if (hint != null)
-            PanelNote(hint, key: const Key('claude-hint'), warning: true),
-          if (state.goingOn)
-            const PanelNote('調高了，接著準備。第一段要等幾分鐘。', key: Key('claude-going-on')),
+          const SizedBox(height: 14),
+          // 會變長變短的說明都放在按鈕下面：連按的時候按鈕不能跑掉
           _Stepper(
             id: 'total',
             label: '總共最多',
@@ -114,8 +102,24 @@ class ClaudeSection extends ConsumerWidget {
             onRaise: controller.raisePerTrip,
           ),
           const SizedBox(height: 12),
+          PanelNote(
+            [
+              '總共用了 ${limits.totalUsed} 次',
+              if (limits.tripUsed != null) '這一趟 ${limits.tripUsed} 次',
+            ].join('，'),
+          ),
+          if (hint != null)
+            PanelNote(hint, key: const Key('claude-hint'), warning: true),
+          if (state.goingOn)
+            const PanelNote('調高了，接著準備。第一段要等幾分鐘。', key: Key('claude-going-on')),
           const PanelNote('準備一段介紹或回答一題，大約用 1 次。'),
         ],
+        if (state.failure != null)
+          PanelNote(
+            state.failure!,
+            key: const Key('claude-failure'),
+            warning: true,
+          ),
       ],
     );
   }

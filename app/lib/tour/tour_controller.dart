@@ -112,12 +112,12 @@ class RidingNotifier extends Notifier<bool> {
 
 /// 實際上怎麼移動：選了走路、但正在搭車時，當作開車（講與準備的規則、告訴主機的都用這個）。
 /// 使用者選的本身不動，下車就恢復。
-final travellingProvider = Provider<TravelerState>((ref) {
-  final chosen = ref.watch(travelerProvider);
-  return ref.watch(ridingProvider)
-      ? chosen.copyWith(mode: TravelMode.driving)
-      : chosen;
-});
+final travellingProvider = Provider<TravelerState>(
+  (ref) => _travelling(ref.watch(travelerProvider), ref.watch(ridingProvider)),
+);
+
+TravelerState _travelling(TravelerState chosen, bool riding) =>
+    riding ? chosen.copyWith(mode: TravelMode.driving) : chosen;
 
 class TourState {
   const TourState({
@@ -677,7 +677,7 @@ class TourController extends Notifier<TourState> {
       if (session != _session) return; // 等的時候按了結束：這一趟不必開始了
     }
     final resting = _resting;
-    final traveler = ref.read(travellingProvider);
+    final traveler = _travellingNow;
     final starting = _starting = ref
         .read(tourApiProvider)
         .start(
@@ -1274,10 +1274,14 @@ class TourController extends Notifier<TourState> {
     ref.read(ridingProvider.notifier).set(riding: riding);
   }
 
+  /// 同 [travellingProvider]。`travelerProvider` 剛變就要回報時，那個 provider 還沒更新。
+  TravelerState get _travellingNow =>
+      _travelling(ref.read(travelerProvider), ref.read(ridingProvider));
+
   Future<void> _report(PositionFix fix) async {
     final session = _session;
     final resting = _toldResting = _resting;
-    final traveler = ref.read(travellingProvider);
+    final traveler = _travellingNow;
     try {
       await ref
           .read(tourApiProvider)

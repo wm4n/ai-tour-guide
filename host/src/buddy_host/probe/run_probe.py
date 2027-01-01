@@ -14,8 +14,11 @@ import zlib
 from pathlib import Path
 
 from buddy_host.config import default_home
+from buddy_host.llm.allowance import ClaudeAllowance
+from buddy_host.llm.budget import BudgetedLlm
 from buddy_host.llm.claude_cli import ClaudeCliClient, ClaudeSettings
 from buddy_host.llm.models import LlmRequest, Purpose
+from buddy_host.tour.journey import JourneyMemory
 
 PLANNED_CALLS = 4
 
@@ -40,7 +43,7 @@ def make_solid_png(path: Path, rgb: tuple[int, int, int], size: int = 64) -> Non
     path.write_bytes(png)
 
 
-async def timed(client: ClaudeCliClient, request: LlmRequest) -> dict:
+async def timed(client: BudgetedLlm, request: LlmRequest) -> dict:
     first_text: list[float] = []
     started = time.perf_counter()
 
@@ -59,7 +62,11 @@ async def timed(client: ClaudeCliClient, request: LlmRequest) -> dict:
 
 
 async def run(home: Path, *, skip_first_cold: bool = False) -> dict:
-    client = ClaudeCliClient(ClaudeSettings.for_home(home))
+    client = BudgetedLlm(  # 一樣算進使用者允許的總次數
+        ClaudeCliClient(ClaudeSettings.for_home(home)),
+        allowance=ClaudeAllowance(home, per_trip=PLANNED_CALLS, this_run=PLANNED_CALLS),
+        counter=JourneyMemory(),
+    )
     probe_dir = home / "workdir" / "probe"
     image = probe_dir / "probe.png"
     make_solid_png(image, (220, 20, 20))

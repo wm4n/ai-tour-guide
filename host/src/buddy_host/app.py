@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from buddy_host import __version__
 from buddy_host.config import HostConfig
+from buddy_host.llm.allowance import MAX_PER_TRIP, MAX_TOTAL, ClaudeAllowance
 from buddy_host.llm.quota import QuotaGate
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.models import Location
@@ -124,6 +125,13 @@ class VoiceBody(BaseModel):
     played_seconds_ago: dict[str, Annotated[float, Field(ge=0)]] = Field(default_factory=dict)
 
 
+class AllowanceBody(BaseModel):
+    """要改的上限；沒給的維持原樣。總次數設 0 就是完全不用 Claude。"""
+
+    per_trip: int | None = Field(default=None, ge=1, le=MAX_PER_TRIP, strict=True)
+    total: int | None = Field(default=None, ge=0, le=MAX_TOTAL, strict=True)
+
+
 AnswererFactory = Callable[[QuotaGate, JourneyMemory], QaService]
 PHOTO_PURGE_INTERVAL_S = 3600.0
 
@@ -148,6 +156,7 @@ def create_app(
     qa_latency_log_path: Path | None = None,
     journey: JourneyMemory | None = None,
     shelf: StoryShelf | None = None,
+    allowance: ClaudeAllowance | None = None,
     answerer_factory: AnswererFactory | None = None,
     photo_purge_interval_s: float = PHOTO_PURGE_INTERVAL_S,
     on_voice_change: Callable[[ReferenceVoice], None] | None = None,
@@ -162,6 +171,8 @@ def create_app(
     `on_shutdown` 在主機結束時呼叫（關掉合成引擎的後端）。
     """
     journey = journey if journey is not None else JourneyMemory()
+    if allowance is None:
+        allowance = ClaudeAllowance(None, per_trip=config.max_llm_calls)
     quota = QuotaGate()  # 旅程準備與問答共用：任一邊撞到額度，兩邊一起停
     session = (
         TourSession(preparer, journey=journey, shelf=shelf, quota=quota)
@@ -215,6 +226,27 @@ def create_app(
     @app.get("/v1/status", dependencies=[authed])
     def status() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
+
+    def claude_limits() -> dict[str, int | None]:
+        return {
+            "per_trip": allowance.per_trip,
+            "trip_used": journey.llm_calls if journey.open_trip else None,
+            "total": allowance.total,
+            "total_used": allowance.total_used,
+        }
+
+    @app.get("/v1/claude", dependencies=[authed])
+    async def claude() -> dict[str, int | None]:
+        """Claude 的次數上限與用了幾次；`trip_used` 沒有旅程時是 null。"""
+        return claude_limits()
+
+    @app.post("/v1/claude", dependencies=[authed])
+    async def change_claude(body: AllowanceBody) -> dict[str, int | None]:
+        """改上限，下一次呼叫就照新的算；因為次數用完而停下的旅程會接著準備。"""
+        allowance.change(per_trip=body.per_trip, total=body.total)
+        if session is not None:
+            session.allowance_changed()
+        return claude_limits()
 
     @app.get("/v1/voices", dependencies=[authed])
     def voices() -> dict:

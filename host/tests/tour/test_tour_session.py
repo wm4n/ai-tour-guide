@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from buddy_host.llm.budget import LlmBudgetExhaustedError
+from buddy_host.llm.budget import LlmBudgetExhaustedError, LlmTotalExhaustedError
 from buddy_host.llm.claude_cli import QuotaExceededError
+from buddy_host.llm.models import ForbiddenModelError
 from buddy_host.llm.quota import QuotaGate
 from buddy_host.narration.links import EarlierStory, StoryLink
 from buddy_host.narration.preparer import PreparedNarration, ScriptsFailedError, VoicesFailedError
@@ -666,6 +667,35 @@ async def test_the_call_limit_never_recovers_by_itself(tmp_path):
     await session.wait_idle()
 
     assert session.stopped_reason == "llm_budget"
+    assert len(preparer.calls) == 1
+
+
+@pytest.mark.parametrize("error", [LlmBudgetExhaustedError, LlmTotalExhaustedError])
+async def test_raising_the_call_limit_goes_on_without_leaving_again(tmp_path, error):
+    preparer = FakePreparer(tmp_path, [error("用完"), ["A"]])
+    session = TourSession(preparer)
+    session.start(fix())
+    await session.wait_idle()
+    assert session.stopped_reason == error.reason
+
+    session.allowance_changed()
+    await session.wait_idle()
+
+    assert session.stopped_reason is None
+    assert [event.id for event in session.narrations_after(0)] == ["wiki:A"]
+
+
+async def test_changing_the_limit_does_not_start_anything_that_was_not_stopped_by_it(tmp_path):
+    preparer = FakePreparer(tmp_path, [ForbiddenModelError("fable"), ["A"]])
+    session = TourSession(preparer)
+    session.allowance_changed()  # 還沒出發
+    session.start(fix())
+    await session.wait_idle()
+
+    session.allowance_changed()
+    await session.wait_idle()
+
+    assert session.stopped_reason == "forbidden_model"
     assert len(preparer.calls) == 1
 
 

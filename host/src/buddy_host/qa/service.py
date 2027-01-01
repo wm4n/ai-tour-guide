@@ -97,7 +97,8 @@ class Answer:
     segments: list[AnswerSegment] = field(default_factory=list)  # 已經可以下載的段落，依序
     first_segment_seconds: float | None = None  # 收到問題 → 第一段可下載
     searching_web: bool = False  # Claude 動用了上網工具：App 可以說「我上網查一下」
-    # failed 時：quota／llm_budget／forbidden_model／no_audio／cancelled（App 放棄）／error
+    # failed 時：quota／llm_budget／llm_total／forbidden_model／no_audio／error，
+    # 或 cancelled（App 放棄）
     reason: str | None = None
 
 
@@ -329,8 +330,10 @@ class QaService:
         """問 Claude、等每一段做完；回傳失敗原因，成功是 None。"""
         try:
             answer.text = await self._write(answer, asked, segments)
-        except LlmBudgetExhaustedError:  # 先於 QuotaExceededError：它是子類別，但永遠不會自己恢復
-            return "llm_budget"
+        except (
+            LlmBudgetExhaustedError
+        ) as error:  # 先於 QuotaExceededError：它是子類別，但不會自己恢復
+            return error.reason
         except QuotaExceededError as error:
             self._quota.trip(error.resets_at)
             return "quota"

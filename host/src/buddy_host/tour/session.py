@@ -35,7 +35,7 @@ from functools import partial
 from pathlib import Path
 from typing import Protocol
 
-from buddy_host.llm.budget import LlmBudgetExhaustedError
+from buddy_host.llm.budget import LlmBudgetExhaustedError, LlmTotalExhaustedError
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError
 from buddy_host.llm.quota import QuotaGate
@@ -359,6 +359,13 @@ class TourSession:
             self._schedule(job or _Job())
         elif job and self._stopped_reason is None and not self._quota.tripped:
             self._schedule(job)
+
+    def allowance_changed(self) -> None:
+        """使用者改了 Claude 的次數上限：因為次數用完而停下的接著準備，不必重新出發。還是不夠的話，
+        下一次要呼叫時會再停下來，不多花次數。"""
+        if self._stopped_reason in (LlmBudgetExhaustedError.reason, LlmTotalExhaustedError.reason):
+            self._stopped_reason = None
+            self.prepare_if_needed()
 
     def end(self) -> TourRecap | None:
         """結束這一趟；沒有進行中的旅程時回傳 None。
@@ -771,8 +778,8 @@ class TourSession:
                     area_only=fix.at_least(HIGHWAY_KMH),
                 )
             # 停止準備（清掉 _pending）之後仍回到迴圈：準備途中換了聲音的重做不呼叫 Claude，照樣做
-            except LlmBudgetExhaustedError:
-                self._stop(generation, job, "llm_budget", started)
+            except LlmBudgetExhaustedError as error:
+                self._stop(generation, job, error.reason, started)
                 continue
             except QuotaExceededError as error:
                 self._stop(generation, job, "quota", started, error.resets_at)

@@ -461,14 +461,16 @@ class TourController extends Notifier<TourState> {
   void _someoneJoined() {
     if (!state.active) return;
     _switches++;
-    for (final item in _queue.toList()) {
+    // 剛才就是為大家做的留著：只切到「一個人」一下子，主機不知道，不會重做
+    bool alone(QueuedNarration item) => item.info.forCompany != true;
+    for (final item in _queue.where(alone).toList()) {
       _drop(item, 'in_company');
       _seen.remove(item.info.id);
     }
-    for (final item in _setAside) {
+    for (final item in _setAside.where(alone)) {
       _seen.remove(item.info.id);
     }
-    _setAside.clear();
+    _setAside.removeWhere(alone);
     final position = _position;
     if (position != null) _reportNow(position);
   }

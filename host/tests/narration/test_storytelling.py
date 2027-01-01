@@ -8,6 +8,7 @@ from buddy_host.narration.storytelling import (
     first_and_last,
     is_skip,
     without_nagging_end,
+    without_preamble,
     without_question_end,
 )
 
@@ -172,3 +173,32 @@ def test_places_without_a_story_are_skipped_for_the_rest_of_the_trip():
 
     assert teller.without_story(trip=1.0) == {"osm:node:1"}
     assert teller.without_story(trip=2.0) == set()
+
+
+@pytest.mark.parametrize(
+    "preamble",
+    [
+        "查到公園旁邊以前是汽車廠，我現在依這段寫稿。",
+        "以下是介紹稿：",
+        "好的，我來根據查到的資料寫這一段。",
+        "資料夠了，這份稿子會從當年的工廠講起。",
+    ],
+)
+def test_talking_about_the_writing_is_not_read_out(preamble):
+    assert without_preamble(f"{preamble}\n\n那一年，工廠搬走了。\n\n後來有了一座湖。") == (
+        "那一年，工廠搬走了。\n\n後來有了一座湖。"
+    )
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "他依照師傅的寫法，把招牌重寫了一次。\n\n後來的事。",
+        "我讀過一篇文章說，這裡以前是汽車廠。\n\n後來的事。",
+        "好的木頭，要放三年才能用。\n\n後來的事。",
+        "我用手機寫下這間店的名字。",
+        "以下是介紹稿：",
+    ],
+)
+def test_a_story_keeps_its_first_paragraph(script):
+    assert without_preamble(script) == script

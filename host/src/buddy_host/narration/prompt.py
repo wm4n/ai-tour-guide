@@ -115,7 +115,9 @@ def build_script_request(
         "只挑一個故事，把來龍去脈講完整：誰、碰到什麼事、後來怎麼了。先講出結局，"
         "資料沒寫到就講到知道的最後一步，不要編；再用一句話收住，讓他聽得出來講完了。"
         "不要停在懸念，最後一句不要是問句、感想或叮嚀。\n"
-        "播出來的時候他已經移動了，所以不要說前後左右，也不要說離多遠。",
+        "播出來的時候他已經移動了，所以不要說前後左右，也不要說離多遠。\n"
+        "他可能第一次來，也沒有在看手機：前兩句之內就要講出這是什麼地方，用招牌上、"
+        "當地人會叫的名字，不要只說「這間學校」「這座廟」。",
         facts_text(ctx),
         *today_and_here(ctx.traveler, ctx.district),
     ]
@@ -141,6 +143,11 @@ def build_script_request(
             + "\n".join(f"- {line}" for line in state)
             + "\n請依這個狀態調整說法與內容。"
         )
+    if ctx.traveler and ctx.traveler.in_company:
+        parts.append(
+            "有別人一起聽：不要講墳墓、遺體、命案、鬼怪，也不要講色情或限制級的話題，"
+            "連順帶提到都不要。這個地方除了這些沒有別的可講，就只輸出「略過」兩個字。"
+        )
     if thin:
         parts.append(
             f"「{ctx.candidate.name}」的資料不多，先上網查這裡有什麼故事，查不到的事不要編。"
@@ -154,7 +161,9 @@ def build_script_request(
             "請用台灣的用語與繁體中文，把整份稿子重寫一次，其餘內容與長度維持。"
         )
     also = "（有銜接句的話接在最後）" if ctx.earlier else ""
-    parts.append(f"只輸出要唸出來的稿子{also}，不要任何前言、標題或說明。")
+    parts.append(
+        f"只輸出要唸出來的稿子{also}，不要任何前言、標題或說明，也不要交代查到什麼、打算怎麼寫。"
+    )
     return LlmRequest(
         prompt="\n\n".join(parts),
         purpose=Purpose.WRITE,

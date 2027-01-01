@@ -259,6 +259,7 @@ class TourSession:
         self._expired: set[str] = set()  # 過期撤下、還沒有新稿的
         self._drive_ahead_m = DRIVE_AHEAD_M
         self._drive_next_after_m = DRIVE_NEXT_AFTER_M
+        self._audience = 0  # 從一個人變成有別人一起聽幾次：之前做的不發布
         self._rewrites = 0  # 這一趟重寫過幾段（失敗的也算）
         self._latest_at = 0.0  # 收到 _latest 的時間
         self._district: tuple[Location, District] | None = None  # 最近查到的行政區與在哪裡查的
@@ -310,7 +311,10 @@ class TourSession:
             raise TourNotActiveError("還沒有出發")
         now = self._wall_clock()
         self._journey.touch(now)
+        joined = fix.traveler.in_company and not self._in_company
         self._latest, self._latest_at = fix, now
+        if joined:
+            self._take_back_for_company()
         self._listening = listening
         self.prepare_if_needed()
 
@@ -525,6 +529,24 @@ class TourSession:
         self.active = False
         self._stopped_reason = None
 
+    @property
+    def _in_company(self) -> bool:
+        return self._latest is not None and self._latest.traveler.in_company
+
+    def _take_back_for_company(self) -> None:
+        """一個人時做的可能不適合大家一起聽：還沒播的撤下，正在做的也不發布，改用新的狀態重新準備。
+        「還沒聽的故事」裡仍在，由使用者自己點。`_published` 留著：正在播的播完要記成講過。"""
+        self._audience += 1
+        waiting = {id for id in self._audio if id not in self._played}
+        for id in waiting:
+            del self._audio[id]
+            self._expires.pop(id, None)
+        self._events = [event for event in self._events if event.id not in waiting]
+        self._withdrawn -= self._redo.keys() | self._unvoiced.keys() | waiting
+        self._redo.clear()
+        self._unvoiced.clear()
+        logger.info("有別人一起聽了：撤下 %d 段", len(waiting))
+
     def _next_job(self, fix: TourFix) -> _Job | None:
         """現在該準備什麼：先是還沒準備的一帶，再來是附近過期的（一次兩段、近的先）。"""
         if self._failed_at is not None:  # 等重試的時候，走再遠也不提早
@@ -673,6 +695,7 @@ class TourSession:
             logger.info("開始準備介紹：%s", where)
             started = self._monotonic()
             unvoiced: list[PreparedNarration] = []
+            audience = self._audience
             just_told = self._journey.just_told(self._wall_clock())
             note_expiry = partial(
                 self._note_expiry,
@@ -682,7 +705,9 @@ class TourSession:
                 local_time=fix.traveler.local_time,
             )
 
-            def ready(item: PreparedNarration, note=note_expiry) -> None:
+            def ready(item: PreparedNarration, note=note_expiry, made_for=audience) -> None:
+                if made_for != self._audience:
+                    return
                 note(item)
                 self._publish_if_current(generation, item)
 
@@ -735,7 +760,8 @@ class TourSession:
                 self._failed(generation, job, _Broken.LOOKUP, started)
                 continue
             finally:
-                self._make_up_later(generation, unvoiced)
+                if audience == self._audience:
+                    self._make_up_later(generation, unvoiced)
             if generation != self._generation:
                 return
             self._recovered(_Broken.LOOKUP)
@@ -797,18 +823,25 @@ class TourSession:
     async def _revoice(self, generation: int) -> None:
         items, self._redo = list(self._redo.values()), {}
         unvoiced: list[PreparedNarration] = []
+        audience = self._audience
+
+        def ready(item: PreparedNarration) -> None:
+            if audience == self._audience:
+                self._publish_if_current(generation, item)
+
         try:
             redone = await self._preparer.revoice(
                 items,
-                on_ready=lambda item: self._publish_if_current(generation, item),
+                on_ready=ready,
                 on_unvoiced=unvoiced.append,
             )
         except Exception:
             logger.exception("重新合成介紹失敗")
             return
-        self._make_up_later(generation, unvoiced)
+        if audience == self._audience:
+            self._make_up_later(generation, unvoiced)
         for item in redone:
-            self._publish_if_current(generation, item)
+            ready(item)
 
     def _stop(
         self,

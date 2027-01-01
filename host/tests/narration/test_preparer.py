@@ -20,7 +20,7 @@ from buddy_host.narration.preparer import (
     VoicesFailedError,
     _Written,
 )
-from buddy_host.narration.traveler import TravelerContext
+from buddy_host.narration.traveler import Companions, TravelerContext
 from buddy_host.places.district import District
 from buddy_host.places.models import Candidate, Location
 from buddy_host.places.ranking import Ranked
@@ -118,13 +118,13 @@ def make(tmp_path: Path, candidates, wiki=None, llm=None, speech=None, limit=2, 
 
 
 async def test_prepares_the_top_ranked_places_with_audio_and_script(tmp_path):
-    wiki = FakeWiki(summaries={"霞海城隍廟": "霞海城隍廟是大稻埕的廟宇。" * 10})
-    cands = [osm("霞海城隍廟", 100, wiki_title="霞海城隍廟"), osm("普通景點", 300)]
+    wiki = FakeWiki(summaries={"甲": "甲是大稻埕的廟宇。" * 10})
+    cands = [osm("甲", 100, wiki_title="甲"), osm("乙", 300)]
     preparer, parts = make(tmp_path, cands, wiki)
 
     prepared = await preparer.prepare(HERE)
 
-    assert [p.name for p in prepared] == ["霞海城隍廟", "普通景點"]
+    assert [p.name for p in prepared] == ["甲", "乙"]
     first = prepared[0]
     assert first.wav_path.exists()
     assert first.audio_seconds == 3.0
@@ -145,7 +145,7 @@ async def test_cache_hit_keeps_the_place_coordinates(tmp_path):
 async def test_a_question_at_the_end_is_not_read_out(tmp_path):
     story = "他把香火袋掛在樹上，天黑了，袋子竟然發光。" * 8 + "後來大家就在這裡蓋了廟。"
     llm = FakeLlm(f"{story}\n\n你猜那棵樹現在在哪？")
-    preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100)], llm=llm, limit=1)
+    preparer, parts = make(tmp_path, [osm("甲", 100)], llm=llm, limit=1)
 
     prepared = await preparer.prepare(HERE)
 
@@ -177,7 +177,7 @@ async def test_what_is_judged_and_remembered_is_the_script_without_the_question(
 async def test_a_nag_before_the_question_is_not_read_out_either(tmp_path):
     story = "他把香火袋掛在樹上，天黑了，袋子竟然發光。" * 8 + "後來大家就在這裡蓋了廟。"
     preparer, _ = make(
-        tmp_path, [osm("霞海城隍廟", 100)], llm=FakeLlm(f"{story}你慢慢開。好不好？"), limit=1
+        tmp_path, [osm("甲", 100)], llm=FakeLlm(f"{story}你慢慢開。好不好？"), limit=1
     )
 
     prepared = await preparer.prepare(HERE)
@@ -260,14 +260,14 @@ async def test_empty_script_or_silent_speech_is_dropped(tmp_path):
 
 
 async def test_meta_file_records_the_script_and_the_ranking(tmp_path):
-    preparer, _ = make(tmp_path, [osm("霞海城隍廟", 100)], limit=1)
+    preparer, _ = make(tmp_path, [osm("甲", 100)], limit=1)
 
     [prepared] = await preparer.prepare(HERE)
 
     meta = json.loads(prepared.meta_path.read_text(encoding="utf-8"))
-    assert meta["name"] == "霞海城隍廟"
+    assert meta["name"] == "甲"
     assert meta["script"] == "你好，這是介紹稿。"
-    assert meta["candidate_id"] == "osm:node:霞海城隍廟"
+    assert meta["candidate_id"] == "osm:node:甲"
     assert meta["distance_m"] > 0
 
 
@@ -466,7 +466,7 @@ class ScriptedLlm(FakeLlm):
 
 async def test_mainland_wording_triggers_one_rewrite_and_the_clean_version_is_used(tmp_path):
     llm = ScriptedLlm("我們看這個視頻。", "我們看這個影片。")
-    preparer, _ = make(tmp_path, [osm("霞海城隍廟", 100)], llm=llm, limit=1)
+    preparer, _ = make(tmp_path, [osm("甲", 100)], llm=llm, limit=1)
 
     [prepared] = await preparer.prepare(HERE)
 
@@ -828,17 +828,13 @@ async def test_switching_voices_resynthesises_the_cached_script_without_claude(t
 
 
 async def test_the_script_is_stored_once_per_place_and_the_audio_once_per_voice(tmp_path):
-    [a] = await make(tmp_path, [osm("霞海城隍廟", 100)], limit=1, voice_key="F2@1.2")[0].prepare(
-        HERE
-    )
-    [b] = await make(tmp_path, [osm("霞海城隍廟", 100)], limit=1, voice_key="M1@1.2")[0].prepare(
-        HERE
-    )
+    [a] = await make(tmp_path, [osm("甲", 100)], limit=1, voice_key="F2@1.2")[0].prepare(HERE)
+    [b] = await make(tmp_path, [osm("甲", 100)], limit=1, voice_key="M1@1.2")[0].prepare(HERE)
 
     out = tmp_path / "out"
-    assert a.meta_path == b.meta_path == out / "osm_node_霞海城隍廟.meta.json"
-    assert a.wav_path == out / "F2@1.2" / "osm_node_霞海城隍廟.wav"
-    assert b.wav_path == out / "M1@1.2" / "osm_node_霞海城隍廟.wav"
+    assert a.meta_path == b.meta_path == out / "osm_node_甲.meta.json"
+    assert a.wav_path == out / "F2@1.2" / "osm_node_甲.wav"
+    assert b.wav_path == out / "M1@1.2" / "osm_node_甲.wav"
     assert a.wav_path.exists() and b.wav_path.exists()  # 兩個聲音的音檔並存
     assert a.wav_path.with_suffix(".log.json").exists()  # 合成紀錄跟著音檔
     meta = json.loads(a.meta_path.read_text(encoding="utf-8"))
@@ -874,7 +870,7 @@ async def test_switching_back_to_an_earlier_voice_hits_its_audio(tmp_path):
 
 
 async def test_the_voice_key_can_change_while_running(tmp_path):
-    preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100)], limit=1)
+    preparer, parts = make(tmp_path, [osm("甲", 100)], limit=1)
     await preparer.prepare(HERE)
 
     preparer.voice_key = "M1@1.2"
@@ -924,7 +920,7 @@ async def test_switching_away_and_back_during_synthesis_still_redoes_the_mixed_a
 
 
 async def test_a_script_finished_after_a_voice_change_is_synthesised_in_the_new_voice(tmp_path):
-    preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100)], limit=1, voice_key="F2@1.2")
+    preparer, parts = make(tmp_path, [osm("甲", 100)], limit=1, voice_key="F2@1.2")
     original_run = parts["llm"].run
 
     async def switch_while_writing(request, on_text=None):
@@ -961,7 +957,7 @@ async def test_a_cached_place_after_a_voice_change_in_the_same_batch_uses_the_ne
 
 
 async def test_the_script_is_kept_even_when_synthesis_fails(tmp_path):
-    preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100)], limit=1)
+    preparer, parts = make(tmp_path, [osm("甲", 100)], limit=1)
 
     def broken(text):
         raise RuntimeError("GPU 掛了")
@@ -1102,7 +1098,7 @@ async def test_a_new_script_is_still_written_when_the_place_changed_its_fingerpr
 
 async def test_audio_made_from_an_old_script_is_not_reused_after_the_script_is_rewritten(tmp_path):
     """指紋變了、稿子重寫之後，別的聲音底下用舊稿合成的音檔不能再被當成命中。"""
-    preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100)], limit=1, voice_key="F2@1.2")
+    preparer, parts = make(tmp_path, [osm("甲", 100)], limit=1, voice_key="F2@1.2")
     await preparer.prepare(HERE)
     preparer.voice_key = "M1@1.2"
     await preparer.prepare(HERE)
@@ -1799,3 +1795,48 @@ async def test_the_district_he_is_in_can_be_asked_for(tmp_path):
     parts["overpass"].areas = [{"admin_level": "4", "name": "臺北市"}]
 
     assert await preparer.district(HERE) == District("臺北市")
+
+
+async def test_a_script_that_never_says_where_we_are_gets_the_name_in_front(tmp_path):
+    llm = FakeLlm("有人捧著神像走了很遠。後來大家湊錢蓋了這間廟。")
+    speech = FakeSpeech()
+    preparer, _ = make(tmp_path, [osm("霞海城隍廟", 100)], llm=llm, speech=speech)
+
+    [made] = await preparer.prepare(HERE)
+
+    assert made.script.startswith("跟你說說霞海城隍廟。\n\n有人捧著神像")
+    assert speech.texts == [made.script]
+    assert len(llm.requests) == 1
+
+
+async def test_the_added_name_is_not_taken_for_how_the_story_began(tmp_path):
+    """「最近幾段怎麼開頭」是給 Claude 避開用的：主機補的那句不算。"""
+    llm = FakeLlm("有人捧著神像走了很遠。後來大家湊錢蓋了這間廟。")
+    places = [osm("霞海城隍廟", 100), osm("西門紅樓", 200)]
+    preparer, _ = make(tmp_path, places, llm=llm)
+
+    await preparer.prepare(HERE)
+
+    assert "開頭：有人捧著神像走了很遠。" in llm.requests[1].prompt
+
+
+@pytest.mark.parametrize(
+    ("traveler", "names"),
+    [
+        (TravelerContext(companions=Companions.SOLO), {"第一公墓", "西門紅樓"}),
+        (None, {"第一公墓", "西門紅樓"}),
+        (TravelerContext(companions=Companions.FRIENDS), {"西門紅樓", "霞海城隍廟"}),
+    ],
+)
+async def test_in_company_the_next_best_place_takes_the_cemetery_s_turn(tmp_path, traveler, names):
+    places = [osm("第一公墓", 50), osm("西門紅樓", 100), osm("霞海城隍廟", 300)]
+    preparer, _ = make(tmp_path, places)
+
+    made = await preparer.prepare(HERE, traveler=traveler)
+
+    assert {item.name for item in made} == names
+
+
+async def test_questions_still_know_every_place_nearby(tmp_path):
+    preparer, _ = make(tmp_path, [osm("第一公墓", 50)])
+    assert [c.candidate.name for c in await preparer.nearby(HERE)] == ["第一公墓"]

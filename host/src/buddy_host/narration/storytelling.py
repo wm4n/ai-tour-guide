@@ -35,6 +35,20 @@ def first_and_last(script: str) -> tuple[str, str]:
     return (sentences[0], sentences[-1]) if sentences else ("", "")
 
 
+# 上網查過之後，Claude 有時先交代自己要怎麼寫才開始寫
+_ABOUT_WRITING_RE = re.compile(
+    r"寫稿|寫成稿|(這|一)(份|段|篇)稿|稿子|口說介紹|介紹稿|^(好的?|了解|以下是)[，。：:]"
+    r"|我(現在|就|先|會|來|直接)*(依|依照|根據|照著|用)[^，。]*寫"
+)
+
+
+def without_preamble(script: str) -> str:
+    """開頭交代怎麼寫稿的那一段不念出來；整份只有一段就不動，免得刪光。"""
+    kept = script.strip()
+    first, _, rest = kept.partition("\n")
+    return rest.strip() if rest.strip() and _ABOUT_WRITING_RE.search(first) else kept
+
+
 def without_nagging_end(script: str) -> str:
     kept = script.strip()
     while True:

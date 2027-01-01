@@ -265,7 +265,8 @@ class TourController extends Notifier<TourState> {
 
   /// 佇列裡的介紹該是哪個聲音（聲音鍵）；舊主機沒有聲音鍵時是 null（什麼都收）。
   String? _voiceKey;
-  int _voiceSwitches = 0; // 每換一次聲音加一，讓換之前送出的請求自己作廢
+  // 每換一次聲音、或多了別人一起聽就加一，讓換之前送出的請求自己作廢
+  int _switches = 0;
 
   @override
   TourState build() {
@@ -287,6 +288,9 @@ class TourController extends Notifier<TourState> {
       (_) => _onHeadphonesLost(),
     );
     final interruptions = _interruptions.changes.listen(_onInterruption);
+    ref.listen(travelerProvider, (before, now) {
+      if (now.inCompany && before?.inCompany == false) _someoneJoined();
+    });
     ref.onDispose(() {
       commands.cancel();
       headphones.cancel();
@@ -413,7 +417,7 @@ class TourController extends Notifier<TourState> {
   /// 主機用新聲音重做的同一個景點（同一個 id）才進得來。被問題打斷的那段不接續、算講過。
   void _switchTo(String key, {List<String> reported = const []}) {
     _voiceKey = key;
-    _voiceSwitches++;
+    _switches++;
     if (!state.active) return;
     _dropInterrupted(reported);
     for (final item in _queue.where((q) => !_inCurrentVoice(q.info)).toList()) {
@@ -425,6 +429,23 @@ class TourController extends Notifier<TourState> {
       _seen.remove(item.info.id);
       return true;
     });
+  }
+
+  /// 一個人時做的可能不適合大家一起聽：還沒播的都丟掉，主機會用新的狀態重新準備（id 可能相同）。
+  /// 正在播的照常播完；丟掉的還在「還沒聽的故事」裡，由使用者自己點。
+  void _someoneJoined() {
+    if (!state.active) return;
+    _switches++;
+    for (final item in _queue.toList()) {
+      _drop(item, 'in_company');
+      _seen.remove(item.info.id);
+    }
+    for (final item in _setAside) {
+      _seen.remove(item.info.id);
+    }
+    _setAside.clear();
+    final position = _position;
+    if (position != null) _reportNow(position);
   }
 
   /// 換了聲音：被打斷的舊聲音介紹不接著講（也不用新聲音重講），當作講完了。
@@ -875,7 +896,7 @@ class TourController extends Notifier<TourState> {
   /// 回傳 false 代表這一輪已處理完畢（例如主機重新開始），不必再評估播放。
   Future<bool> _poll(int session) async {
     final settings = ref.read(settingsProvider);
-    final switches = _voiceSwitches;
+    final switches = _switches;
     try {
       final poll = await ref
           .read(tourApiProvider)
@@ -891,8 +912,8 @@ class TourController extends Notifier<TourState> {
       });
       _onHostReached();
       unawaited(_reportPlayed(session)); // 連得上了：把之前送不出去的補送
-      // 換聲音之前送出的：裡面可能有舊聲音的介紹、或把聲音拉回去。不採用，游標不動，下一輪重抓
-      if (switches != _voiceSwitches) return true;
+      // 換聲音（或多了別人一起聽）之前送出的：裡面可能有不能播的介紹、或把聲音拉回去。不採用，游標不動，下一輪重抓
+      if (switches != _switches) return true;
       state = state.copyWith(stoppedReason: poll.stoppedReason);
       if (!poll.active || _startPending) {
         await _restartOnHost(session);

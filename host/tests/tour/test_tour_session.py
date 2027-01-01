@@ -313,6 +313,72 @@ async def test_a_changed_traveler_state_prepares_again_even_without_moving(tmp_p
     assert preparer.calls[1]["traveler"].companions == Companions.FAMILY
 
 
+async def test_when_someone_joins_what_was_written_for_one_is_taken_back(tmp_path):
+    """一個人時做好的可能是公墓的故事：改成和朋友一起之後不能再自動播。"""
+    preparer = FakePreparer(tmp_path, [["A", "B"], ["B"]])
+    shelf = StoryShelf()
+    session = TourSession(preparer, shelf=shelf)
+    session.start(fix())
+    await session.wait_idle()
+    session.mark_played("wiki:A")
+    last = session.narrations_after(0)[-1].seq
+
+    session.report(fix(companions=Companions.FRIENDS))
+    assert [event.name for event in session.narrations_after(0)] == ["A"]
+    assert session.audio_path("wiki:B") is None
+    await session.wait_idle()
+
+    assert "wiki:B" not in preparer.calls[1]["exclude_ids"]
+    assert [event.name for event in session.narrations_after(last)] == ["B"]
+
+
+async def test_what_was_still_being_made_for_one_is_not_published_in_company(tmp_path):
+    preparer = FakePreparer(tmp_path, [["A"], ["C"]])
+    preparer.gate = asyncio.Event()
+    session = TourSession(preparer)
+    session.start(fix())
+    await asyncio.sleep(0)
+
+    session.report(fix(companions=Companions.FAMILY))
+    preparer.gate.set()
+    await session.wait_idle()
+
+    assert [event.name for event in session.narrations_after(0)] == ["C"]
+
+
+async def test_what_was_waiting_for_its_voice_is_not_made_up_in_company(tmp_path):
+    preparer = FakePreparer(tmp_path, [["A"], ["C"]])
+    preparer.unvoiced = [["B"]]
+    clock = [0.0]
+    session = TourSession(preparer, monotonic=lambda: clock[0])
+    session.start(fix())
+    await session.wait_idle()
+
+    session.report(fix(companions=Companions.FAMILY))
+    await session.wait_idle()
+    clock[0] = 3600
+    session.report(fix(companions=Companions.FAMILY))
+    await session.wait_idle()
+
+    assert preparer.revoiced == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [(Companions.FRIENDS, Companions.SOLO), (Companions.FAMILY, Companions.FRIENDS)],
+)
+async def test_what_was_written_for_company_stays(tmp_path, before, after):
+    preparer = FakePreparer(tmp_path, [["A"], []])
+    session = TourSession(preparer)
+    session.start(fix(companions=before))
+    await session.wait_idle()
+
+    session.report(fix(companions=after))
+    await session.wait_idle()
+
+    assert [event.name for event in session.narrations_after(0)] == ["A"]
+
+
 async def test_the_same_traveler_state_at_the_same_place_does_not_prepare_again(tmp_path):
     preparer = FakePreparer(tmp_path, [["A"]])
     session = TourSession(preparer)

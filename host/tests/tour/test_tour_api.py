@@ -21,6 +21,7 @@ from buddy_host.tour.journey import JourneyMemory
 from buddy_host.tour.session import TourSession
 from buddy_host.tour.shelf import StoryShelf
 
+CONTRACT = Path(__file__).parents[3] / "contract"
 BODY = {
     "lat": 25.056,
     "lon": 121.51,
@@ -726,3 +727,17 @@ def test_old_stories_are_cleared_while_the_host_runs(tmp_path, wav):
             time.sleep(0.02)
 
     assert not old.wav.exists()
+
+
+def test_the_limits_look_like_what_the_app_expects():
+    contract = json.loads((CONTRACT / "claude.json").read_text(encoding="utf-8"))
+    allowance = ClaudeAllowance(None, per_trip=contract["per_trip"])
+    for _ in range(contract["total_used"]):
+        allowance.take(trip_used=0)
+    journey = JourneyMemory()
+    journey.begin(1_000.0)
+    for _ in range(contract["trip_used"]):
+        journey.count_llm_call()
+
+    with TestClient(create_app(HostConfig(home=Path()), journey=journey, allowance=allowance)) as c:
+        assert c.get("/v1/claude").json() == contract

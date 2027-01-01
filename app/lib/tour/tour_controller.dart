@@ -880,6 +880,13 @@ class TourController extends Notifier<TourState> {
     unawaited(_reminder.remindPaused());
   }
 
+  /// 次數用完時提醒一次；調高之後收掉，下次再用完再提醒。
+  void _noteOutOfCalls(String? stoppedReason) {
+    final out = isOutOfCalls(stoppedReason);
+    if (out == isOutOfCalls(state.stoppedReason)) return;
+    unawaited(out ? _reminder.remindOutOfCalls() : _reminder.clearOutOfCalls());
+  }
+
   void _endQuiet() {
     _quietSince = _quietFrom = null;
     if (_pausedReminded) unawaited(_reminder.clearPaused());
@@ -959,6 +966,7 @@ class TourController extends Notifier<TourState> {
       unawaited(_reportPlayed(session)); // 連得上了：把之前送不出去的補送
       // 換聲音（或多了別人一起聽）之前送出的：裡面可能有不能播的介紹、或把聲音拉回去。不採用，游標不動，下一輪重抓
       if (switches != _switches) return true;
+      _noteOutOfCalls(poll.stoppedReason);
       state = state.copyWith(stoppedReason: poll.stoppedReason);
       if (!poll.active || _startPending) {
         await _restartOnHost(session);

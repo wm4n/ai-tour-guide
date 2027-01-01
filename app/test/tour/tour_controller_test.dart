@@ -362,6 +362,36 @@ void main() {
     });
   });
 
+  test('running out of calls in the pocket reminds once each time', () async {
+    final h = await makeHarness();
+    await h.tour.start();
+    await h.settle();
+
+    for (final reason in ['llm_total', 'llm_total', 'llm_budget']) {
+      h.api.queue([], stoppedReason: reason);
+      await h.tick();
+    }
+    expect(h.reminder.outOfCallsReminders, 1);
+    expect(h.reminder.outOfCallsShown, isTrue);
+
+    h.api.queue([]); // 調高了
+    await h.tick();
+    expect(h.reminder.outOfCallsShown, isFalse);
+
+    h.api.queue([], stoppedReason: 'llm_budget');
+    await h.tick();
+    expect(h.reminder.outOfCallsReminders, 2);
+  });
+
+  test('a used-up Claude quota is not about the user\'s limits', () async {
+    final h = await makeHarness();
+    await h.tour.start();
+    h.api.queue([], stoppedReason: 'quota');
+    await h.tick();
+
+    expect(h.reminder.outOfCallsReminders, 0);
+  });
+
   group('silent for a long time', () {
     const wait = Duration(minutes: 6);
 

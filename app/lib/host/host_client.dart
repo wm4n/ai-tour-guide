@@ -8,7 +8,16 @@ enum ConnectionStatus {
   checking,
   connected,
   unreachable,
-  unauthorized,
+  unauthorized;
+
+  /// 畫面上怎麼說。
+  String get label => switch (this) {
+    connected => '主機已連線',
+    unreachable => '主機未連線',
+    unauthorized => '主機未連線：token 不正確',
+    notConfigured => '尚未設定主機位址',
+    checking => '檢查主機中…',
+  };
 }
 
 class HostClient {

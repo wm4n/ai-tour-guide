@@ -22,6 +22,12 @@ abstract class StopReminder {
   /// 介紹又接著講了：把 [remindPaused] 的收掉。
   Future<void> clearPaused();
 
+  /// Claude 次數用完、不再準備介紹：手機在口袋裡的人只會覺得沒話講，提醒一次。
+  Future<void> remindOutOfCalls();
+
+  /// 又可以準備了：把 [remindOutOfCalls] 的收掉。
+  Future<void> clearOutOfCalls();
+
   /// 不提醒了；已經顯示的也收掉。
   Future<void> cancel();
 }
@@ -47,6 +53,12 @@ class NoStopReminder implements StopReminder {
   Future<void> clearPaused() async {}
 
   @override
+  Future<void> remindOutOfCalls() async {}
+
+  @override
+  Future<void> clearOutOfCalls() async {}
+
+  @override
   Future<void> cancel() async {}
 }
 
@@ -54,6 +66,7 @@ class LocalNotificationReminder implements StopReminder {
   final _plugin = IOSFlutterLocalNotificationsPlugin();
   static const _id = 1;
   static const _pausedId = 2;
+  static const _callsId = 3;
   Future<void>? _ready;
   Future<void> _tail = Future.value(); // 照順序來：結束時的取消不能被還沒排完的蓋過
 
@@ -98,9 +111,23 @@ class LocalNotificationReminder implements StopReminder {
   Future<void> clearPaused() => _run(() => _plugin.cancel(id: _pausedId));
 
   @override
+  Future<void> remindOutOfCalls() => _run(
+    () => _plugin.show(
+      id: _callsId,
+      title: 'Claude 次數用完了',
+      body: '準備好的會播完，之後先安靜陪你走。到設定調高就接著講。',
+      notificationDetails: const DarwinNotificationDetails(),
+    ),
+  );
+
+  @override
+  Future<void> clearOutOfCalls() => _run(() => _plugin.cancel(id: _callsId));
+
+  @override
   Future<void> cancel() => _run(() async {
     await _plugin.cancel(id: _id);
     await _plugin.cancel(id: _pausedId);
+    await _plugin.cancel(id: _callsId);
   });
 
   Future<void> _run(Future<void> Function() task) =>

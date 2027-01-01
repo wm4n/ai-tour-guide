@@ -11,6 +11,10 @@ import 'traveler_state.dart';
 
 export '../host/host_http.dart' show TourApiException;
 
+/// 停下來是因為使用者設的次數用完了；調高就會接著準備。
+bool isOutOfCalls(String? stoppedReason) =>
+    stoppedReason == 'llm_budget' || stoppedReason == 'llm_total';
+
 class NarrationPoll {
   const NarrationPoll({
     required this.active,
@@ -27,7 +31,7 @@ class NarrationPoll {
   final String? voice;
 
   /// 主機停止準備的原因：`quota`（Claude 額度用完）、`llm_budget`（這一趟的呼叫次數用完）、
-  /// `forbidden_model`、`llm_error`（寫稿連續失敗，主機仍在自己重試）。
+  /// `llm_total`（總次數用完）、`forbidden_model`、`llm_error`（寫稿連續失敗，主機仍在自己重試）。
   final String? stoppedReason;
   final List<NarrationInfo> narrations;
 }

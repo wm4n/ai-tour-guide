@@ -16,29 +16,24 @@ import '../tour/geo.dart';
 import '../tour/tour_api.dart';
 import '../tour/tour_controller.dart';
 import '../tour/traveler_state.dart';
+import '../usage/claude_controller.dart';
 import '../voice/voice_controller.dart';
 import 'companion/character.dart';
 import 'companion/companion_mood.dart';
 import 'companion/companion_view.dart';
 import 'companion/scene.dart';
 import 'panel_colors.dart';
+import 'panel_widgets.dart';
 import 'settings_screen.dart';
 import 'stories_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
-  static String statusLabel(ConnectionStatus status) => switch (status) {
-    ConnectionStatus.connected => '主機已連線',
-    ConnectionStatus.unreachable => '主機未連線',
-    ConnectionStatus.unauthorized => '主機未連線：token 不正確',
-    ConnectionStatus.notConfigured => '尚未設定主機位址',
-    ConnectionStatus.checking => '檢查主機中…',
-  };
-
   static String stoppedLabel(String reason) => switch (reason) {
     'quota' => 'Claude 額度用完了，先安靜陪你走',
-    'llm_budget' => '這一趟的 Claude 呼叫次數用完了，先安靜陪你走；下一趟會重新計算',
+    'llm_budget' => '這一趟的 Claude 次數用完了，先安靜陪你走。到設定調高就接著講',
+    'llm_total' => 'Claude 的總次數用完了，先安靜陪你走。到設定調高就接著講',
     'llm_error' => '準備介紹一直失敗，主機會自己再試',
     _ => '主機暫時停止準備介紹（$reason）',
   };
@@ -74,6 +69,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       _resumeTrip();
       unawaited(ref.read(tourProvider.notifier).refreshLocationAccess());
       unawaited(ref.read(storiesProvider.notifier).refresh());
+      unawaited(ref.read(claudeProvider.notifier).refresh());
+    } else {
+      // 剛調完次數就把手機收起來：背景裡的計時不可靠，馬上送
+      unawaited(ref.read(claudeProvider.notifier).flush());
     }
   }
 
@@ -86,10 +85,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         unawaited(ref.read(voiceProvider.notifier).refresh());
         unawaited(ref.read(tourProvider.notifier).sendPendingEnd());
         unawaited(ref.read(storiesProvider.notifier).refresh());
+        unawaited(ref.read(claudeProvider.notifier).refresh());
       }
     });
     ref.listen(tourProvider.select((tour) => tour.active), (_, active) {
-      if (!active) unawaited(ref.read(storiesProvider.notifier).refresh());
+      if (active) return;
+      unawaited(ref.read(storiesProvider.notifier).refresh());
+      unawaited(ref.read(claudeProvider.notifier).refresh());
     });
     final status = ref.watch(connectionProvider);
     final tour = ref.watch(tourProvider);
@@ -191,6 +193,7 @@ class _Panel extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tour = ref.watch(tourProvider);
+    final claude = ref.watch(claudeProvider);
     return SafeArea(
       top: false,
       minimum: const EdgeInsets.only(bottom: 16),
@@ -209,7 +212,9 @@ class _Panel extends ConsumerWidget {
                     children: [
                       _Notes(status: status),
                       if (status != ConnectionStatus.connected ||
-                          tour.error != null)
+                          tour.error != null ||
+                          claude.failure != null ||
+                          _callsNote(claude) != null)
                         const SizedBox(height: 12),
                       if (tour.summary != null) ...[
                         TourSummaryCard(summary: tour.summary!),
@@ -310,7 +315,7 @@ class _Headline extends ConsumerWidget {
     final story = stories.current;
     if (!tour.active) {
       if (story != null) return _story(stories);
-      final label = HomeScreen.statusLabel(status);
+      final label = status.label;
       return switch (status) {
         ConnectionStatus.connected => ('今天去哪走走？', label),
         ConnectionStatus.checking => (label, null),
@@ -435,6 +440,15 @@ class _Headline extends ConsumerWidget {
   }
 }
 
+/// 出發前先說 Claude 次數不夠，不要走了才發現；夠走一趟就是 null。
+String? _callsNote(ClaudeState claude) {
+  final limits = claude.limits;
+  if (limits == null || limits.totalLeft >= limits.perTrip) return null;
+  return limits.totalLeft == 0
+      ? 'Claude 次數用完了，現在出發不會準備新的故事。到設定可以調高。'
+      : 'Claude 總共還可以用 ${limits.totalLeft} 次，可能不夠走完一趟。到設定可以調高。';
+}
+
 /// 需要使用者知道的提醒與問題；沒有就不佔位置。
 class _Notes extends ConsumerWidget {
   const _Notes({required this.status});
@@ -449,6 +463,7 @@ class _Notes extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tour = ref.watch(tourProvider);
+    final claude = ref.watch(claudeProvider);
     final qa = ref.watch(qaProvider);
     final asking = qa.phase != QaPhase.idle;
     final checking = status == ConnectionStatus.checking;
@@ -471,8 +486,13 @@ class _Notes extends ConsumerWidget {
           note(qa.error!, id: 'qa-error', color: error),
         if (tour.error != null)
           note(tour.error!, id: 'tour-error', color: error),
+        if (claude.failure != null)
+          note(claude.failure!, id: 'claude-failure-note', color: error),
         if (status != ConnectionStatus.connected && !(checking && !tour.active))
-          note(HomeScreen.statusLabel(status)),
+          note(status.label),
+        if (!tour.active && status == ConnectionStatus.connected)
+          if (_callsNote(claude) case final calls?)
+            note(calls, id: 'claude-calls-note', color: error),
         if (tour.active && !tour.locationAccess.keepsWorkingWhenLocked)
           note(
             '定位目前只允許「使用 App 期間」：手機鎖定螢幕時可能收不到位置。'
@@ -506,18 +526,6 @@ class _Notes extends ConsumerWidget {
   }
 }
 
-ButtonStyle _pillStyle({bool selected = false}) => OutlinedButton.styleFrom(
-  minimumSize: const Size(0, 52),
-  padding: const EdgeInsets.symmetric(horizontal: 6),
-  side: BorderSide.none,
-  shape: const StadiumBorder(),
-  backgroundColor: selected ? PanelColors.text : PanelColors.pill,
-  foregroundColor: selected ? PanelColors.background : PanelColors.text,
-  disabledBackgroundColor: PanelColors.pill.withValues(alpha: 0.5),
-  disabledForegroundColor: PanelColors.text.withValues(alpha: 0.4),
-  textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-);
-
 /// 一排按鈕平分寬度；字太大就縮到放得下。
 Widget _pillLabel(String text, {IconData? icon}) => FittedBox(
   fit: BoxFit.scaleDown,
@@ -550,7 +558,7 @@ class _TourControls extends ConsumerWidget {
         Expanded(
           child: OutlinedButton(
             key: const Key('tour-pause'),
-            style: _pillStyle(),
+            style: pillStyle(),
             onPressed: switch ((story, quiet)) {
               (true, true) => player.resume,
               (true, false) => player.pause,
@@ -566,7 +574,7 @@ class _TourControls extends ConsumerWidget {
         Expanded(
           child: OutlinedButton(
             key: const Key('photo-button'),
-            style: _pillStyle(),
+            style: pillStyle(),
             onPressed: idle ? ref.read(qaProvider.notifier).askWithPhoto : null,
             child: _pillLabel('拍照問', icon: Icons.photo_camera),
           ),
@@ -574,7 +582,7 @@ class _TourControls extends ConsumerWidget {
         Expanded(
           child: OutlinedButton(
             key: const Key('tour-toggle'),
-            style: _pillStyle(),
+            style: pillStyle(),
             onPressed: controller.end,
             child: _pillLabel('結束'),
           ),
@@ -611,7 +619,7 @@ class TravelerPicker extends ConsumerWidget {
         selected: selected,
         child: OutlinedButton(
           key: key,
-          style: _pillStyle(selected: selected),
+          style: pillStyle(selected: selected),
           onPressed: () => notifier.save(change(current())),
           child: _pillLabel(label),
         ),

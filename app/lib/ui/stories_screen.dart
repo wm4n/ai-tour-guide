@@ -77,12 +77,7 @@ class _StoriesScreenState extends ConsumerState<StoriesScreen> {
       ...waiting,
     ];
     return Scaffold(
-      backgroundColor: PanelColors.background,
-      appBar: AppBar(
-        title: const Text('還沒聽的故事'),
-        backgroundColor: PanelColors.background,
-        foregroundColor: PanelColors.text,
-      ),
+      appBar: AppBar(title: const Text('還沒聽的故事')),
       body: SafeArea(
         child: RefreshIndicator(
           onRefresh: controller.refresh,

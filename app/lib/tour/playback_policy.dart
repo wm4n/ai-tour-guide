@@ -144,9 +144,11 @@ class QueuedNarration {
 
 /// 「什麼時候講」的規則（設計文件第 7 節步驟 4）：只看位置、時間與狀態，不碰音訊，方便單元測試。
 ///
-/// - 走到景點附近（[triggerRadiusM]）才講，同時有多段就先講最近的。
-/// - 開車（[PlaybackPolicy.driving]）很快就經過：行進方向前方的放寬到 [aheadRadiusM]，而且先講前方的；
-///   還不知道行進方向時，前後都用 [triggerRadiusM]。
+/// - 走到景點附近（[triggerRadiusM]）就講，同時有多段就先講最近的。
+/// - 眼前沒有的話，已經過了、但還沒走遠（[staleDistanceM]）的也講：準備一段要一兩分鐘，常常做好時
+///   人已經過去了。稿子會說出地名，也不說前後左右，過了再講不會錯。前方還遠的等靠近再講。
+/// - 開車（[PlaybackPolicy.driving]）很快就經過：行進方向前方的放寬到 [aheadRadiusM]，而且先講前方的。
+/// - 還不知道行進方向時分不出過了沒有，只看 [triggerRadiusM]。
 /// - 兩段之間至少隔 [minGap]，從上一段播完算起。
 /// - 暫停主動介紹、或正在播另一段時，不開始新的。
 /// - 音檔還沒抓好的先不排：不讓一段下載很慢的擋住別段。
@@ -155,13 +157,13 @@ class QueuedNarration {
 ///   由旅程控制器數。
 class PlaybackPolicy {
   const PlaybackPolicy({
-    this.minGap = const Duration(minutes: 3),
+    this.minGap = const Duration(seconds: 90),
     this.triggerRadiusM = 150,
     this.staleDistanceM = 500,
     this.returnDistanceM = 350,
   }) : aheadRadiusM = null;
 
-  const PlaybackPolicy.driving({this.minGap = const Duration(minutes: 1)})
+  const PlaybackPolicy.driving({this.minGap = const Duration(seconds: 30)})
     : triggerRadiusM = 300,
       aheadRadiusM = 500,
       staleDistanceM = 1500,
@@ -170,7 +172,7 @@ class PlaybackPolicy {
   final Duration minGap;
   final double triggerRadiusM;
 
-  /// 行進方向前方多遠就可以講；null＝不分前後，都看 [triggerRadiusM]。
+  /// 行進方向前方多遠就可以先講；null＝前方的也要走到 [triggerRadiusM] 內。
   final double? aheadRadiusM;
   final double staleDistanceM;
 
@@ -186,12 +188,22 @@ class PlaybackPolicy {
   static double _distance(PositionFix position, NarrationInfo info) =>
       haversineM(position.lat, position.lon, info.lat, info.lon);
 
-  /// 要分前後、也知道行進方向時，景點是不是在前方（左右各 90 度以內）。
-  bool _isAhead(PositionFix position, NarrationInfo info) {
+  /// 景點是不是在行進方向前方（左右各 90 度以內）；還不知道行進方向是 null。
+  static bool? _isAhead(PositionFix position, NarrationInfo info) {
     final heading = position.heading;
-    if (aheadRadiusM == null || heading == null) return false;
+    if (heading == null) return null;
     final bearing = bearingDeg(position.lat, position.lon, info.lat, info.lon);
     return angleBetweenDeg(bearing, heading) <= 90;
+  }
+
+  /// 多優先講（小的先）；null＝現在不講。
+  int? _priority(double distance, bool? ahead) {
+    final aheadRadius = aheadRadiusM;
+    if (aheadRadius != null && ahead == true && distance <= aheadRadius) {
+      return 0;
+    }
+    if (distance <= triggerRadiusM) return 1;
+    return ahead == false && distance <= staleDistanceM ? 2 : null;
   }
 
   /// 現在該播哪一段；null＝先不播。
@@ -211,17 +223,19 @@ class PlaybackPolicy {
     if (!gapElapsed) return null;
 
     QueuedNarration? best;
+    var bestPriority = 0;
     var bestDistance = double.infinity;
-    var bestAhead = false;
     for (final item in queue) {
       if (item.isStale(now) || (ready != null && !ready(item))) continue;
       final distance = _distance(position, item.info);
-      final ahead = _isAhead(position, item.info);
-      if (distance > (ahead ? aheadRadiusM! : triggerRadiusM)) continue;
-      if (ahead == bestAhead ? distance < bestDistance : ahead) {
+      final priority = _priority(distance, _isAhead(position, item.info));
+      if (priority == null) continue;
+      if (best == null ||
+          priority < bestPriority ||
+          (priority == bestPriority && distance < bestDistance)) {
         best = item;
+        bestPriority = priority;
         bestDistance = distance;
-        bestAhead = ahead;
       }
     }
     return best;

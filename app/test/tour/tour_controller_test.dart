@@ -1059,7 +1059,7 @@ void main() {
         expect(h.state.nowPlaying, isNull);
 
         h.api.queue([info('B', seq: 2)]);
-        await h.tick(after: const Duration(minutes: 2, seconds: 59));
+        await h.tick(after: const Duration(seconds: 89));
         expect(h.player.played, ['A']);
 
         await h.tick(after: const Duration(seconds: 1));
@@ -1606,19 +1606,22 @@ void main() {
       expect(h.phrases.played.last, FixedPhrase.hostUnreachable);
     });
 
-    test('walking past while it downloads: it is not played late', () async {
-      final h = await makeHarness();
-      await h.tour.start();
-      await h.moveTo(nearFix());
-      final gate = h.api.downloadGate = Completer<void>();
-      h.api.queue([info('A')]);
-      await h.tick();
-      await h.moveTo(farFix());
-      gate.complete();
-      await h.settle();
+    for (final (metres, told) in [(-330.0, true), (-600.0, false)]) {
+      test('walked ${-metres} m past it while it downloads: '
+          '${told ? 'still told' : 'not any more'}', () async {
+        final h = await makeHarness();
+        await h.tour.start();
+        await h.moveTo(nearFix());
+        final gate = h.api.downloadGate = Completer<void>();
+        h.api.queue([info('A')]);
+        await h.tick();
+        await h.moveTo(farFix(metres));
+        gate.complete();
+        await h.settle();
 
-      expect(h.player.played, isEmpty);
-    });
+        expect(h.player.played, told ? ['A'] : isEmpty);
+      });
+    }
 
     test('the log says how long it took and when it tries again', () async {
       final h = await makeHarness();
@@ -1937,6 +1940,66 @@ void main() {
       await h.travelBy(TravelMode.driving);
       await h.tick();
       expect(h.player.played, ['A', 'B']);
+    });
+  });
+
+  group('on a bus, with walking chosen', () {
+    /// 從 [from] 公尺外開始，以每秒 8 公尺往景點（負的是過了）開 [seconds] 秒。
+    Future<double> ride(Harness h, double from, {int seconds = 60}) async {
+      for (var s = 5; s <= seconds; s += 5) {
+        h.now = h.now.add(const Duration(seconds: 5));
+        await h.moveTo(farFix(from - s * 8));
+      }
+      return from - seconds * 8;
+    }
+
+    Future<Harness> onBoard() async {
+      final h = await makeHarness();
+      h.location.first = farFix(3000);
+      await h.tour.start();
+      await h.moveTo(farFix(3000));
+      return h;
+    }
+
+    test('the host hears it, and what he chose stays', () async {
+      final h = await onBoard();
+      expect(h.api.started.last.$2.mode, TravelMode.walking);
+      await ride(h, 3000);
+
+      expect(h.api.reported.last.$2.mode, TravelMode.driving);
+      expect(h.container.read(travelerProvider).mode, TravelMode.walking);
+      expect(h.log.of('riding'), [
+        {'riding': true},
+      ]);
+    });
+
+    test('it is told from further ahead, as when driving', () async {
+      final h = await onBoard();
+      final left = await ride(h, 3000, seconds: 310); // 剩 520 公尺
+      h.api.queue([info('A')]);
+      await h.tick();
+      expect(h.player.played, isEmpty);
+      await ride(h, left, seconds: 5);
+
+      expect(h.player.played, ['A']);
+    });
+
+    test(
+      'a while after getting off it is walking again, without moving',
+      () async {
+        final h = await onBoard();
+        await ride(h, 3000);
+        await h.tick(after: const Duration(minutes: 3));
+        expect(h.log.of('riding').last, {'riding': false});
+      },
+    );
+
+    test('the next tour starts without it', () async {
+      final h = await onBoard();
+      await ride(h, 3000);
+      await h.tour.end();
+      await h.tour.start();
+      expect(h.api.started.last.$2.mode, TravelMode.walking);
     });
   });
 

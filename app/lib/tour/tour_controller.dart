@@ -21,6 +21,7 @@ import 'location_permission.dart';
 import 'location_source.dart';
 import 'playback_policy.dart';
 import 'position_filter.dart';
+import 'ride_detector.dart';
 import 'resume_point.dart';
 import 'stop_reminder.dart';
 import 'tour_api.dart';
@@ -51,18 +52,18 @@ final remoteControlsProvider = Provider<RemoteControls>(
 final clockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
 
 /// 照目前選的走路／開車決定什麼時候講；旅程中切換了，下一次評估就用新的。
-/// 兩段介紹之間的最短間隔預設走路 3 分鐘、開車 1 分鐘；開發時可用
+/// 兩段介紹之間的最短間隔預設走路 90 秒、開車 30 秒；開發時可用
 /// `--dart-define=MIN_GAP_SECONDS=…` 調整（兩種都用它）。
 final playbackPolicyProvider = Provider<PlaybackPolicy>(
-  (ref) => switch (ref.watch(travelerProvider.select((t) => t.mode))) {
+  (ref) => switch (ref.watch(travellingProvider.select((t) => t.mode))) {
     TravelMode.walking => const PlaybackPolicy(
       minGap: Duration(
-        seconds: int.fromEnvironment('MIN_GAP_SECONDS', defaultValue: 180),
+        seconds: int.fromEnvironment('MIN_GAP_SECONDS', defaultValue: 90),
       ),
     ),
     TravelMode.driving => const PlaybackPolicy.driving(
       minGap: Duration(
-        seconds: int.fromEnvironment('MIN_GAP_SECONDS', defaultValue: 60),
+        seconds: int.fromEnvironment('MIN_GAP_SECONDS', defaultValue: 30),
       ),
     ),
   },
@@ -96,6 +97,27 @@ class TravelerNotifier extends Notifier<TravelerState> {
     state = value;
   }
 }
+
+/// 從定位看出正在搭車（[RideDetector]）；由旅程控制器更新。
+final ridingProvider = NotifierProvider<RidingNotifier, bool>(
+  RidingNotifier.new,
+);
+
+class RidingNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void set({required bool riding}) => state = riding;
+}
+
+/// 實際上怎麼移動：選了走路、但正在搭車時，當作開車（講與準備的規則、告訴主機的都用這個）。
+/// 使用者選的本身不動，下車就恢復。
+final travellingProvider = Provider<TravelerState>((ref) {
+  final chosen = ref.watch(travelerProvider);
+  return ref.watch(ridingProvider)
+      ? chosen.copyWith(mode: TravelMode.driving)
+      : chosen;
+});
 
 class TourState {
   const TourState({
@@ -208,6 +230,7 @@ class TourController extends Notifier<TourState> {
   StreamSubscription<RawFix>? _positions;
   Timer? _timer;
   var _heading = HeadingTracker();
+  var _rides = RideDetector();
   var _filter = PositionFilter();
   PositionFix? _position; // 最近一筆採用的定位
   bool _startPending = false; // 已經出發，但還沒有夠準的位置可以告訴主機
@@ -636,7 +659,7 @@ class TourController extends Notifier<TourState> {
         .start(
           ref.read(settingsProvider),
           fix.at(_now),
-          ref.read(travelerProvider),
+          ref.read(travellingProvider),
           listening: !resting,
         );
     try {
@@ -855,6 +878,7 @@ class TourController extends Notifier<TourState> {
     }
     unawaited(_checkHeadphonesBack());
     _watchQuiet();
+    _noteRiding(); // 下車後停著不動，不會有新的定位
     final session = _session;
     if (!_polling && _host.canTry(_now)) {
       _polling = true;
@@ -1195,7 +1219,16 @@ class TourController extends Notifier<TourState> {
       heading: _heading.update(raw.lat, raw.lon),
     );
     _position = fix;
+    _rides.add(raw.lat, raw.lon, _now);
+    _noteRiding();
     return fix;
+  }
+
+  void _noteRiding() {
+    final riding = _rides.riding(_now);
+    if (riding == ref.read(ridingProvider)) return;
+    _log.add('riding', {'riding': riding});
+    ref.read(ridingProvider.notifier).set(riding: riding);
   }
 
   Future<void> _report(PositionFix fix) async {
@@ -1207,7 +1240,7 @@ class TourController extends Notifier<TourState> {
           .reportLocation(
             ref.read(settingsProvider),
             fix,
-            ref.read(travelerProvider),
+            ref.read(travellingProvider),
             listening: !resting,
           );
     } on TourApiException catch (error) {
@@ -1446,6 +1479,8 @@ class TourController extends Notifier<TourState> {
 
   void _resetTour() {
     _heading = HeadingTracker();
+    _rides = RideDetector();
+    _noteRiding();
     _filter = PositionFilter();
     _position = null;
     _startPending = false;

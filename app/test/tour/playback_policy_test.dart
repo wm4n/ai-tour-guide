@@ -75,19 +75,19 @@ void main() {
   group('minimum gap between two narrations', () {
     final finished = t0;
 
-    test('waits until 3 minutes after the last one finished', () {
+    test('waits until 90 seconds after the last one finished', () {
       final queue = [queued('A')];
 
       final early = decide(
         policy,
         queue,
-        now: finished.add(const Duration(minutes: 2, seconds: 59)),
+        now: finished.add(const Duration(seconds: 89)),
         lastFinishedAt: finished,
       );
       final due = decide(
         policy,
         queue,
-        now: finished.add(const Duration(minutes: 3)),
+        now: finished.add(const Duration(seconds: 90)),
         lastFinishedAt: finished,
       );
 
@@ -110,10 +110,6 @@ void main() {
       );
 
       expect(result, isNotNull);
-    });
-
-    test('the default gap is 3 minutes', () {
-      expect(const PlaybackPolicy().minGap, const Duration(minutes: 3));
     });
   });
 
@@ -180,18 +176,19 @@ void main() {
       expect([plays(499), plays(501)], [true, false]);
     });
 
-    test('plays up to 300 m behind', () {
-      expect([plays(-299), plays(-301)], [true, false]);
+    test('what he already passed is told until it is put away', () {
+      expect([plays(-301), plays(-1500), plays(-1501)], [true, true, false]);
     });
 
     test('what is ahead follows the heading, also across north', () {
-      expect(plays(450, heading: 180), isFalse);
-      expect(plays(-450, heading: 180), isTrue);
-      expect(plays(450, heading: 350), isTrue);
-      expect([plays(450, heading: 85), plays(450, heading: 95)], [true, false]);
+      // 900 公尺：在前方的等靠近，已經過了的現在就講
+      expect(plays(900, heading: 180), isTrue);
+      expect(plays(-900, heading: 180), isFalse);
+      expect(plays(900, heading: 350), isFalse);
+      expect([plays(900, heading: 85), plays(900, heading: 95)], [false, true]);
       expect(
-        [plays(450, heading: 275), plays(450, heading: 265)],
-        [true, false],
+        [plays(900, heading: 275), plays(900, heading: 265)],
+        [false, true],
       );
     });
 
@@ -216,6 +213,10 @@ void main() {
       expect(first([400, -50]), '400.0');
     });
 
+    test('what is further ahead waits; meanwhile one behind is told', () {
+      expect(first([-900, 600]), '-900.0');
+    });
+
     test('in the same direction the nearest goes first', () {
       expect(first([400, 200, 300]), '200.0');
       expect(first([-250, -100, -200]), '-100.0');
@@ -233,7 +234,7 @@ void main() {
       expect([back(1199), back(1201)], [true, false]);
     });
 
-    test('waits 1 minute after the last one finished', () {
+    test('waits 30 seconds after the last one finished', () {
       QueuedNarration? after(int seconds) => decide(
         driving,
         [queued('A')],
@@ -241,23 +242,41 @@ void main() {
         lastFinishedAt: t0,
       );
 
-      expect([after(59), after(60)?.info.id], [null, 'A']);
+      expect([after(29), after(30)?.info.id], [null, 'A']);
     });
   });
 
-  test('walking does not care about the heading', () {
-    final result = decide(policy, [
-      queued('ahead', metersNorth: 140),
-      queued('behind', metersNorth: -30, seq: 2),
-    ], position: at(0, heading: 0));
+  group('walking, with a heading', () {
+    String? first(List<double> places, {double? heading = 0}) => decide(
+      policy,
+      [for (final m in places) queued('$m', metersNorth: m)],
+      position: at(0, heading: heading),
+    )?.info.id;
 
-    expect(result?.info.id, 'behind');
-    expect(
-      decide(policy, [
-        queued('A', metersNorth: 151),
-      ], position: at(0, heading: 0)),
-      isNull,
-    );
+    test('within 150 m the nearest goes first, whichever way he faces', () {
+      expect(first([140, -30]), '-30.0');
+      expect(first([30, -140]), '30.0');
+    });
+
+    test('further ahead waits until he gets there', () {
+      expect(first([151]), isNull);
+      expect(first([499]), isNull);
+    });
+
+    test('what he passed is told until it is put away', () {
+      expect(first([-151]), '-151.0');
+      expect(first([-500]), '-500.0');
+      expect(first([-501]), isNull);
+    });
+
+    test('what is right here goes before what he passed', () {
+      expect(first([-151, 149]), '149.0');
+      expect(first([-400, -200, 300]), '-200.0');
+    });
+
+    test('without a heading only what is right here is told', () {
+      expect(first([-151, 151], heading: null), isNull);
+    });
   });
 
   test('without a position nothing is played', () {

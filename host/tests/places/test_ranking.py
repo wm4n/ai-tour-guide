@@ -354,3 +354,11 @@ def test_a_place_is_listed_once_after_taking_the_id_it_was_heard_under():
     heard, by_name, by_article = at("1", "甲", "條目"), at("2", "甲", None), at("3", "丙", "條目")
 
     assert with_heard_ids([by_name, heard, by_article], {"1"}, ()) == [heard]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_of_two_with_the_same_id_the_one_with_an_article_is_kept(order):
+    bare = Candidate("osm:waterway:Q1", "大溪", HERE.lat, HERE.lon, {"wikidata": "Q1"})
+    listed = dataclasses.replace(bare, wiki_title="大溪 (某縣)")
+
+    assert with_heard_ids([bare, listed][::order], (), ()) == [listed]

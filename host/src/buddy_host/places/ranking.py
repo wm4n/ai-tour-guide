@@ -153,7 +153,8 @@ def with_heard_ids(
     once: dict[str, Candidate] = {}
     for candidate in candidates:
         renamed = known(candidate)
-        if renamed is candidate or renamed.id not in once:  # 原本就是那個 id 的優先
+        kept = once.get(renamed.id)
+        if kept is None or (renamed.wiki_title and not kept.wiki_title):  # 對得到條目的才有故事
             once[renamed.id] = renamed
     return list(once.values())
 

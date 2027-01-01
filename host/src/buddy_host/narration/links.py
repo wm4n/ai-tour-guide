@@ -19,19 +19,27 @@ MAX_LINE_CHARS = 60  # 提示要求四十字以內；超過太多的多半不是
 
 # 「銜接1：」以及 Claude 可能寫成的樣子：全形或中文數字、粗體、括號、「銜接句」、號碼後面註明地方。
 # 故事裡也可能用到「銜接」這個詞（「鐵路在這裡銜接：…」），所以寫在句子中間的要有號碼才算
-_NUMBER = r"([0-9０-９]{1,2}|[一二三四五六七八九])"
+_WORD = "[銜衔]接句?"
+_NUMBER = r"([0-9０-９]{1,2}|[①-⑨]|[一二三四五六七八九])"
 _OPEN, _CLOSE = r"[\[【(（]", r"[\]】)）]"
 _NUMBERED = (
-    rf"銜接句?\s*{_OPEN}?\s*{_NUMBER}\s*{_CLOSE}?\s*(?:{_OPEN}[^\]】)）\n]*{_CLOSE})?\s*\**\s*[：:]"
-    rf"|{_OPEN}\s*銜接句?\s*{_NUMBER}\s*{_CLOSE}"
+    rf"{_WORD}\s*{_OPEN}?\s*{_NUMBER}\s*{_CLOSE}?\s*(?:{_OPEN}[^\]】)）\n]*{_CLOSE})?\s*\**\s*[：:]"
+    rf"|{_WORD}\s*{_OPEN}\s*{_NUMBER}\s*{_CLOSE}[^，。：:\n]{{0,20}}[：:]"
+    rf"|{_OPEN}\s*{_WORD}\s*{_NUMBER}\s*{_CLOSE}"
 )
 _BEFORE = r"[\s>*#\-•「\[【(（]*"
 _IN_A_SENTENCE_RE = re.compile(rf"(?=(?<![\[【(（*]){_BEFORE}(?:{_NUMBERED}))")
+# 行首的可以沒有冒號（後面直接是「剛剛…」，或句子寫在下一行），也可以沒有號碼
 _MARKER_RE = re.compile(
-    rf"{_BEFORE}(?:{_NUMBERED}|銜接句?\s*([0-9０-９]{{1,2}})(?=\s|剛)|銜接句?\s*\**\s*[：:])[\s*：:]*"
+    rf"{_BEFORE}(?:{_NUMBERED}"
+    rf"|{_WORD}\s*{_OPEN}?\s*{_NUMBER}[^\w\n]*(?=$|剛[剛才])"
+    rf"|{_WORD}\s*\**\s*[：:])[\s*：:]*"
 )
-# 不是銜接句、但在講銜接句的：「（沒有銜接句）」「（無銜接）」
-_TALK_RE = re.compile(rf"銜接句|^\s*{_OPEN}[^\n]*銜接[^\n]*{_CLOSE}\s*$")
+# 不是銜接句、但在講銜接句的：「（沒有銜接句）」「不需要銜接。」「（31字）」。長的是故事
+_TALK_RE = re.compile(
+    rf"^(?=.{{0,30}}$)(?:.*[銜衔]接句.*|{_OPEN}.*{_WORD}.*{_CLOSE}\s*"
+    rf"|\W*(?:沒|無|不)[^，。]{{0,6}}{_WORD}\W*|\W*[0-9]+\s*字\W*)$"
+)
 _CHINESE_DIGITS = "一二三四五六七八九"
 _WRAPPING = ' \t*_「」『』"()（）[]【】'
 _NOTHING_CHARS = 6  # 標記下一行只有這麼短：「無」「沒有」

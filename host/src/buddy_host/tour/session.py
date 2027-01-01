@@ -48,7 +48,7 @@ from buddy_host.narration.preparer import (
 )
 from buddy_host.narration.traveler import TravelerContext, TravelMode
 from buddy_host.places.district import District
-from buddy_host.places.geo import angle_diff, bearing_deg, haversine_m, moved
+from buddy_host.places.geo import haversine_m, moved
 from buddy_host.places.models import Location
 from buddy_host.speech.units import unit_starts
 from buddy_host.tour.journey import JourneyMemory, Stop, Trip
@@ -78,8 +78,8 @@ DRIVE_AHEAD_MAX_M = 2500.0
 DRIVE_NEXT_AFTER_M = 100.0  # 停著（停車、過夜）不會一直做
 DRIVE_NEXT_AFTER_MAX_M = 1000.0  # 連續沒有東西可講時，間隔加倍到這麼遠，免得把呼叫次數耗光
 DRIVE_WAITING = 2  # 手上有這麼多段還播得到，就先不做
-# App 開車時：前方超過 1500 公尺收起來，後方 300 公尺內還會播（`PlaybackPolicy.driving()`）
-DRIVE_REACH_AHEAD_M, DRIVE_REACH_BEHIND_M = 1500.0, 300.0
+# App 開車時超過 1500 公尺收起來；沒超過的，經過了也還會播（`PlaybackPolicy.driving()`）
+DRIVE_REACH_M = 1500.0
 
 
 class TourNotActiveError(RuntimeError):
@@ -589,16 +589,10 @@ class TourSession:
         return moved_m >= self._reprepare_distance_m
 
     def _waiting_on_the_road(self, here: Location) -> int:
-        def within_reach(item: PreparedNarration) -> bool:
-            away = haversine_m(here.lat, here.lon, item.lat, item.lon)
-            if here.heading_deg is None:
-                return away <= DRIVE_REACH_BEHIND_M
-            to_item = bearing_deg(here.lat, here.lon, item.lat, item.lon)
-            ahead = angle_diff(to_item, here.heading_deg) <= 90
-            return away <= (DRIVE_REACH_AHEAD_M if ahead else DRIVE_REACH_BEHIND_M)
-
         waiting = [self._published[id] for id in self._audio if id not in self._played]
-        return sum(within_reach(item) for item in waiting)
+        return sum(
+            haversine_m(here.lat, here.lon, item.lat, item.lon) <= DRIVE_REACH_M for item in waiting
+        )
 
     def claude_answered(self) -> None:
         """Claude 確實回應了（寫成一段稿，或答了一題）。"""

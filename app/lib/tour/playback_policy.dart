@@ -9,6 +9,7 @@ class PositionFix {
     required this.lon,
     required this.time,
     this.heading,
+    this.course,
   });
 
   final double lat;
@@ -16,13 +17,26 @@ class PositionFix {
   final DateTime time;
   final double? heading;
 
+  /// 走了一段路（40 公尺）才更新的走向：站著時定位飄動、過個馬路都不會變，用來分「已經過了沒有」。
+  final double? course;
+
   /// 同一個位置換一個方向（拍照時用指南針方向取代走路的方向）；[heading] 為 null 就是不帶方向。
-  PositionFix withHeading(double? heading) =>
-      PositionFix(lat: lat, lon: lon, time: time, heading: heading);
+  PositionFix withHeading(double? heading) => PositionFix(
+    lat: lat,
+    lon: lon,
+    time: time,
+    heading: heading,
+    course: course,
+  );
 
   /// 人還在這個位置、時間換成現在：站著不動就沒有新的定位，主機卻要靠當地時間知道已經傍晚了。
-  PositionFix at(DateTime now) =>
-      PositionFix(lat: lat, lon: lon, time: now, heading: heading);
+  PositionFix at(DateTime now) => PositionFix(
+    lat: lat,
+    lon: lon,
+    time: now,
+    heading: heading,
+    course: course,
+  );
 }
 
 /// 銜接句：剛聽完 [after] 那個地方的 [version] 那一份稿子時，先說這一句再開始講。
@@ -149,9 +163,11 @@ class QueuedNarration {
 
 /// 「什麼時候講」的規則（設計文件第 7 節步驟 4）：只看位置、時間與狀態，不碰音訊，方便單元測試。
 ///
-/// - 走到景點附近（[triggerRadiusM]）才講，同時有多段就先講最近的。
-/// - 開車（[PlaybackPolicy.driving]）很快就經過：行進方向前方的放寬到 [aheadRadiusM]，而且先講前方的；
-///   還不知道行進方向時，前後都用 [triggerRadiusM]。
+/// - 走到景點附近（[triggerRadiusM]）就講，同時有多段就先講最近的。
+/// - 眼前沒有的話，已經過了、但還沒走遠（[staleDistanceM]）的也講：準備一段要一兩分鐘，常常做好時
+///   人已經過去了。稿子會說出地名，也不說前後左右，過了再講不會錯。前方還遠的等靠近再講。
+/// - 開車（[PlaybackPolicy.driving]）很快就經過：行進方向前方的放寬到 [aheadRadiusM]，而且先講前方的。
+/// - 還不知道行進方向時分不出過了沒有，只看 [triggerRadiusM]。
 /// - 兩段之間至少隔 [minGap]，從上一段播完算起。
 /// - 暫停主動介紹、或正在播另一段時，不開始新的。
 /// - 音檔還沒抓好的先不排：不讓一段下載很慢的擋住別段。
@@ -160,13 +176,13 @@ class QueuedNarration {
 ///   由旅程控制器數。
 class PlaybackPolicy {
   const PlaybackPolicy({
-    this.minGap = const Duration(minutes: 3),
+    this.minGap = const Duration(seconds: 90),
     this.triggerRadiusM = 150,
     this.staleDistanceM = 500,
     this.returnDistanceM = 350,
   }) : aheadRadiusM = null;
 
-  const PlaybackPolicy.driving({this.minGap = const Duration(minutes: 1)})
+  const PlaybackPolicy.driving({this.minGap = const Duration(seconds: 30)})
     : triggerRadiusM = 300,
       aheadRadiusM = 500,
       staleDistanceM = 1500,
@@ -175,7 +191,7 @@ class PlaybackPolicy {
   final Duration minGap;
   final double triggerRadiusM;
 
-  /// 行進方向前方多遠就可以講；null＝不分前後，都看 [triggerRadiusM]。
+  /// 行進方向前方多遠就可以先講；null＝前方的也要走到 [triggerRadiusM] 內。
   final double? aheadRadiusM;
   final double staleDistanceM;
 
@@ -191,12 +207,29 @@ class PlaybackPolicy {
   static double _distance(PositionFix position, NarrationInfo info) =>
       haversineM(position.lat, position.lon, info.lat, info.lon);
 
-  /// 要分前後、也知道行進方向時，景點是不是在前方（左右各 90 度以內）。
-  bool _isAhead(PositionFix position, NarrationInfo info) {
-    final heading = position.heading;
-    if (aheadRadiusM == null || heading == null) return false;
+  /// 景點是不是在 [heading] 的前方（左右各 90 度以內）；還不知道方向是 null。
+  static bool? _isAhead(
+    PositionFix position,
+    double? heading,
+    NarrationInfo info,
+  ) {
+    if (heading == null) return null;
     final bearing = bearingDeg(position.lat, position.lon, info.lat, info.lon);
     return angleBetweenDeg(bearing, heading) <= 90;
+  }
+
+  /// 多優先講（小的先）；null＝現在不講。
+  int? _priority(PositionFix position, NarrationInfo info, double distance) {
+    final ahead = _isAhead(position, position.heading, info);
+    final aheadRadius = aheadRadiusM;
+    if (aheadRadius != null && ahead == true && distance <= aheadRadius) {
+      return 0;
+    }
+    if (distance <= triggerRadiusM) return 1;
+    // 走了一段的走向也背對它才算過了；已經轉身往回走（現在的方向朝著它）就等靠近
+    final passed =
+        ahead == false && _isAhead(position, position.course, info) == false;
+    return passed && distance <= staleDistanceM ? 2 : null;
   }
 
   /// 現在該播哪一段；null＝先不播。
@@ -216,17 +249,19 @@ class PlaybackPolicy {
     if (!gapElapsed) return null;
 
     QueuedNarration? best;
+    var bestPriority = 0;
     var bestDistance = double.infinity;
-    var bestAhead = false;
     for (final item in queue) {
       if (item.isStale(now) || (ready != null && !ready(item))) continue;
       final distance = _distance(position, item.info);
-      final ahead = _isAhead(position, item.info);
-      if (distance > (ahead ? aheadRadiusM! : triggerRadiusM)) continue;
-      if (ahead == bestAhead ? distance < bestDistance : ahead) {
+      final priority = _priority(position, item.info, distance);
+      if (priority == null) continue;
+      if (best == null ||
+          priority < bestPriority ||
+          (priority == bestPriority && distance < bestDistance)) {
         best = item;
+        bestPriority = priority;
         bestDistance = distance;
-        bestAhead = ahead;
       }
     }
     return best;

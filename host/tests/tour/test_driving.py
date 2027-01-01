@@ -108,18 +108,21 @@ async def test_driving_prepares_the_next_one_after_a_short_way_until_two_are_wai
     assert len(preparer.calls) == 3
 
 
-async def test_places_already_driven_past_do_not_count_as_waiting(tmp_path):
+async def test_places_driven_past_still_count_as_waiting_until_far_away(tmp_path):
+    """App 經過之後也還會播：手上有兩段就不多做。"""
     preparer = FakePreparer(
         tmp_path, [[placed("A", tmp_path, 100)], [placed("B", tmp_path, 200)], []]
     )
     session = TourSession(preparer)
     session.start(driving())
     await session.wait_idle()
-    for meters in (120, 700):
+    calls = []
+    for meters in (120, 700, 1590, 1610):
         session.report(driving(north_of(NORTH, meters)))
         await session.wait_idle()
+        calls.append(len(preparer.calls))
 
-    assert len(preparer.calls) == 3
+    assert calls == [2, 2, 2, 3]
 
 
 async def test_a_new_time_of_day_alone_does_not_prepare_again(tmp_path):
@@ -229,24 +232,24 @@ class Drive:
                     continue
                 away = haversine_m(here.lat, here.lon, event.lat, event.lon)
                 ahead = angle_diff(bearing_deg(here.lat, here.lon, event.lat, event.lon), 0) <= 90
-                if away <= (500 if ahead else 300):
+                if away <= (500 if ahead else 1500):
                     playable.append((not ahead, away, event))
             if playable:
                 behind, away, event = min(playable, key=lambda p: p[:2])
                 self.heard.append((self.clock.now - start, -away if behind else away))
                 session.mark_played(event.id)
                 played.add(event.id)
-                quiet_until = self.clock.now + event.audio_seconds + 60
+                quiet_until = self.clock.now + event.audio_seconds + 30
         session.end()
 
 
 @pytest.mark.parametrize("speed", [5.0, 8.0, 12.0])  # 每小時 18、29、43 公里
-async def test_ten_minutes_of_driving_has_at_least_three_stories(tmp_path, speed):
+async def test_ten_minutes_of_driving_has_at_least_five_stories(tmp_path, speed):
     drive = Drive(tmp_path, speed=speed, rtf=0.95)
 
     await drive.run(10)
 
-    assert len(drive.heard) >= 3, drive.heard
+    assert len(drive.heard) >= 5, drive.heard
 
 
 async def test_a_slow_voice_still_leaves_something_to_hear(tmp_path):
@@ -254,7 +257,7 @@ async def test_a_slow_voice_still_leaves_something_to_hear(tmp_path):
 
     await drive.run(10)
 
-    assert len(drive.heard) >= 2, drive.heard
+    assert len(drive.heard) >= 3, drive.heard
 
 
 async def test_where_nothing_has_a_story_claude_is_asked_less_and_less(tmp_path):

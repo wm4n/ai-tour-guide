@@ -597,8 +597,8 @@ class AreaPreparer:
         for _ in range(self._max_rewrites):
             if not script or not issues:
                 break
-            script, again = await self._ask(request(revise=(script, issues)), min_chars, earlier)
-            links = again or links
+            # 銜接句用第一次寫的：重寫只是換用語
+            script, _ = await self._ask(request(revise=(script, issues)), min_chars, earlier)
             issues = find_issues(script, self._terms)
         if is_skip(script):
             logger.info("沒有故事可講，略過：%s", candidate.name)

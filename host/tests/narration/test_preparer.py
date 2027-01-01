@@ -646,6 +646,24 @@ async def test_a_link_with_mainland_wording_is_dropped_without_a_rewrite(tmp_pat
     assert made.links == () and len(llm.requests) == 1
 
 
+@pytest.mark.parametrize(
+    "second", ["新的故事。", f"新的故事。\n銜接1：{LINK}"], ids=["without", "with"]
+)
+async def test_a_link_survives_a_rewrite_of_the_story_for_its_wording(tmp_path, second):
+    class Rewrites(FakeLlm):
+        async def run(self, request, on_text=None):
+            self.text = second if self.requests else f"這段視頻。\n銜接1：{LINK}"
+            return await super().run(request, on_text)
+
+    llm = Rewrites()
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=llm)
+
+    [made] = await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    assert len(llm.requests) == 2 and made.script == "新的故事。"
+    assert [link.line for link in made.links] == [LINK]
+
+
 async def test_a_new_script_discards_the_old_link_audio(tmp_path):
     llm = FakeLlm(f"這是故事。\n銜接1：{LINK}")
     preparer, _ = make(tmp_path, [osm("B", 100)], llm=llm)

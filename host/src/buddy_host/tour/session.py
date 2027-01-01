@@ -40,7 +40,7 @@ from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError
 from buddy_host.llm.quota import QuotaGate
 from buddy_host.narration.freshness import expires_at
-from buddy_host.narration.links import EarlierStory
+from buddy_host.narration.links import EarlierStory, version_of
 from buddy_host.narration.preparer import (
     PreparedNarration,
     ScriptsFailedError,
@@ -188,9 +188,10 @@ def split_story(script: str, fraction: float) -> tuple[str, str]:
 
 @dataclass(frozen=True)
 class LinkEvent:
-    """剛播完 `after` 那一段時，先播這一小段再開始講。"""
+    """剛播完 `after` 那個地方的這一份稿子（`after_version`）時，先播這一小段再開始講。"""
 
     after: str
+    after_version: str
     audio_seconds: float
 
 
@@ -206,6 +207,7 @@ class NarrationEvent:
     # 各個合成單位（句）開始播放的秒數：被問題打斷時，App 回到被打斷那一句的開頭
     unit_starts: tuple[float, ...] = ()
     expires_at: float | None = None  # 稿子到什麼時候會說錯（epoch 秒）；None＝不會
+    script_version: str = ""  # 是哪一份稿子：後面的銜接句認的是這個
     links: tuple[LinkEvent, ...] = ()
 
 
@@ -882,6 +884,10 @@ class TourSession:
                 item.voice,
                 starts,
                 self._expires.get(item.candidate_id),
-                tuple(LinkEvent(link.after, link.audio_seconds) for link in item.links),
+                version_of(item.script),
+                tuple(
+                    LinkEvent(link.after, link.after_version, link.audio_seconds)
+                    for link in item.links
+                ),
             )
         )

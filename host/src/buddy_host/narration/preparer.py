@@ -17,8 +17,8 @@ from typing import Protocol
 from buddy_host.files import replacing
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
-from buddy_host.narration.freshness import only_today
-from buddy_host.narration.links import EarlierStory, StoryLink, split_links
+from buddy_host.narration.freshness import only_for_now, only_today, says_just_now
+from buddy_host.narration.links import EarlierStory, StoryLink, split_links, version_of
 from buddy_host.narration.prompt import (
     ScriptContext,
     build_script_request,
@@ -162,7 +162,10 @@ def _fingerprint(
 
 
 def _links_in(meta: dict) -> tuple[StoryLink, ...]:
-    return tuple(StoryLink(link["after"], link["line"]) for link in meta.get("links", []))
+    return tuple(
+        StoryLink(link["after"], link["line"], link["after_version"])
+        for link in meta.get("links", [])
+    )
 
 
 def _local_date(traveler: TravelerContext | None) -> date | None:
@@ -467,10 +470,12 @@ class AreaPreparer:
     def _cached_meta(
         self, candidate: Candidate, fingerprint: str, today: str | None
     ) -> dict | None:
-        """稿子還能用的快取（指紋相同，提到今天或節慶的還要是同一天）；與聲音無關，音檔是否存在
-        另外判斷。"""
+        """稿子還能用的快取（指紋相同，提到今天或節慶的還要是同一天；漏寫「剛剛」的不再用，換個時候
+        聽就錯了）；與聲音無關，音檔是否存在另外判斷。"""
         meta = _read_meta(self._meta_path(candidate))
         if not meta or meta.get("fingerprint") != fingerprint:
+            return None
+        if says_just_now(meta.get("script") or ""):
             return None
         return meta if meta.get("only_on") in (None, today) else None  # 舊檔沒有這個欄位
 
@@ -500,14 +505,15 @@ class AreaPreparer:
             item, wav_path=wav, audio_seconds=seconds, voice=self.voice_key, links=links
         )
 
-    def _link_wav_path(self, candidate_id: str, number: int, voice_key: str) -> Path:
-        return self._out_dir / voice_key / f"{_safe(candidate_id)}.link{number}.wav"
+    def _link_wav_path(self, candidate_id: str, line: str, voice_key: str) -> Path:
+        """檔名跟著句子走：不會拿到別句的聲音。"""
+        return self._out_dir / voice_key / f"{_safe(candidate_id)}.link-{version_of(line)}.wav"
 
     def _voiced_links(
         self, candidate_id: str, links: tuple[StoryLink, ...], voice_key: str
     ) -> tuple[StoryLink, ...]:
         """這個聲音已經有音檔的銜接句；沒有的就不接，不為了一句話重做整段。"""
-        wavs = [self._link_wav_path(candidate_id, n, voice_key) for n in range(len(links))]
+        wavs = [self._link_wav_path(candidate_id, link.line, voice_key) for link in links]
         return tuple(
             dataclasses.replace(link, wav_path=wav, audio_seconds=seconds)
             for link, wav in zip(links, wavs, strict=True)
@@ -611,8 +617,13 @@ class AreaPreparer:
             logger.warning("%s 的稿子仍有非台灣用語：%s", candidate.name, issues)
         day = _local_date(traveler)
         only_on = day.isoformat() if day and only_today(script, day) else None
-        # 一句話不值得為了用語再請 Claude 重寫：有問題就不要了
-        links = tuple(link for link in links if not find_issues(link.line, self._terms))
+        # 一句話不值得再請 Claude 重寫：用語有問題、或以後再用會說錯時間的就不要了
+        today = day or datetime.now().date()
+        links = tuple(
+            link
+            for link in links
+            if not find_issues(link.line, self._terms) and not only_for_now(link.line, today)
+        )
         return _Written(script, issues, only_on, links)
 
     def _save_script(
@@ -635,7 +646,10 @@ class AreaPreparer:
             "bearing_deg": round(item.bearing_deg, 1),
             "score": round(item.score, 3),
             "script": written.script,
-            "links": [{"after": link.after, "line": link.line} for link in written.links],
+            "links": [
+                {"after": link.after, "after_version": link.after_version, "line": link.line}
+                for link in written.links
+            ],
             "fingerprint": fingerprint,
             "only_on": written.only_on,
             "wording_issues": [
@@ -664,11 +678,14 @@ class AreaPreparer:
         self._voice_is_slow = speech.wall_seconds > SLOW_VOICE * speech.audio_seconds
         wav = self._wav_path(base.candidate_id, voice_key)
         write_speech(speech, wav.parent, wav.stem)  # 音檔與合成紀錄依聲音分開
-        for number, said in enumerate(links):
-            path = self._link_wav_path(base.candidate_id, number, voice_key)
-            path.unlink(missing_ok=True)
-            if said is not None:
+        for link, said in zip(base.links, links, strict=True):
+            if said is None:
+                continue
+            path = self._link_wav_path(base.candidate_id, link.line, voice_key)
+            try:
                 write_speech(said, path.parent, path.stem)
+            except Exception:  # 磁碟滿：故事已經存好了，照常發布
+                logger.exception("銜接句存檔失敗：%s", base.name)
         return dataclasses.replace(
             base,
             wav_path=wav,

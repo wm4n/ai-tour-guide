@@ -5,6 +5,7 @@
 播完才接上去。故事本身因此可以單獨聽，也不會過期。
 """
 
+import hashlib
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -16,13 +17,24 @@ from buddy_host.narration.freshness import says_just_now
 MAX_LINKS = 2
 MAX_LINE_CHARS = 60  # 提示要求四十字以內；超過太多的多半不是一句銜接，而是另一段故事
 
-# 「銜接1：」以及 Claude 可能寫成的樣子（全形數字、粗體、「銜接句[1]」）。故事裡也可能用到「銜接」
-# 這個詞，所以後面要緊接著號碼或冒號才算
-_MARKER_RE = re.compile(
-    r"[ \t>*#\-•]*銜接句?\s*"
-    r"[\[【(（]?\s*([0-9０-９一二三四五六七八九]{0,2})\s*[\]】)）]?\s*[*]*[：:]"
+# 「銜接1：」以及 Claude 可能寫成的樣子：全形或中文數字、粗體、括號、「銜接句」、號碼後面註明地方。
+# 故事裡也可能用到「銜接」這個詞（「鐵路在這裡銜接：…」），所以寫在句子中間的要有號碼才算
+_NUMBER = r"([0-9０-９]{1,2}|[一二三四五六七八九])"
+_OPEN, _CLOSE = r"[\[【(（]", r"[\]】)）]"
+_NUMBERED = (
+    rf"銜接句?\s*{_OPEN}?\s*{_NUMBER}\s*{_CLOSE}?\s*(?:{_OPEN}[^\]】)）\n]*{_CLOSE})?\s*\**\s*[：:]"
+    rf"|{_OPEN}\s*銜接句?\s*{_NUMBER}\s*{_CLOSE}"
 )
+_BEFORE = r"[\s>*#\-•「\[【(（]*"
+_IN_A_SENTENCE_RE = re.compile(rf"(?=(?<![\[【(（*]){_BEFORE}(?:{_NUMBERED}))")
+_MARKER_RE = re.compile(
+    rf"{_BEFORE}(?:{_NUMBERED}|銜接句?\s*([0-9０-９]{{1,2}})(?=\s|剛)|銜接句?\s*\**\s*[：:])[\s*：:]*"
+)
+# 不是銜接句、但在講銜接句的：「（沒有銜接句）」「（無銜接）」
+_TALK_RE = re.compile(rf"銜接句|^\s*{_OPEN}[^\n]*銜接[^\n]*{_CLOSE}\s*$")
 _CHINESE_DIGITS = "一二三四五六七八九"
+_WRAPPING = ' \t*_「」『』"()（）[]【】'
+_NOTHING_CHARS = 6  # 標記下一行只有這麼短：「無」「沒有」
 
 
 @dataclass(frozen=True)
@@ -33,11 +45,21 @@ class EarlierStory:
     name: str
     script: str
 
+    @property
+    def version(self) -> str:
+        return version_of(self.script)
+
+
+def version_of(script: str) -> str:
+    """是哪一份稿子：同一個地方會換個角度重寫，銜接句講的是當初看到的那一份。"""
+    return hashlib.sha256(script.encode("utf-8")).hexdigest()[:12]
+
 
 @dataclass(frozen=True)
 class StoryLink:
-    after: str  # 剛聽完這一段才播
+    after: str  # 剛聽完這個地方的介紹才播
     line: str
+    after_version: str = ""  # 而且聽的要是這一份稿子
     wav_path: Path = Path()  # 合成之後才有
     audio_seconds: float = 0.0
 
@@ -63,25 +85,42 @@ def describe_earlier(earlier: Sequence[EarlierStory]) -> str:
 
 def split_links(text: str, earlier: Sequence[EarlierStory]) -> tuple[str, tuple[StoryLink, ...]]:
     """把 Claude 回的文字分成故事與銜接句。不能用的銜接句直接丟掉：標記無論如何不能唸出來。"""
-    markers = list(_MARKER_RE.finditer(text))
-    if not markers:
-        return text, ()
-    story = [text[: markers[0].start()]]
+    lines = _IN_A_SENTENCE_RE.sub("\n", text).split("\n")
+    story: list[str] = []
     links: dict[str, StoryLink] = {}
-    for marker, following in zip(markers, [*markers[1:], None], strict=True):
-        written = text[marker.end() : following.start() if following else None]
-        line, _, rest = written.partition("\n")
-        story.append(rest)
-        target = _numbered(marker[1], earlier)
-        line = line.strip(' \t*「」『』"')
+    found = False
+    while lines:
+        line = lines.pop(0)
+        marker = _MARKER_RE.match(line)
+        if marker is None:
+            if _TALK_RE.search(line):
+                found = True
+            else:
+                story.append(line)
+            continue
+        found = True
+        written = line[marker.end() :]
+        if not written.strip(_WRAPPING):  # 句子寫在下一行
+            following = next((n for n, text in enumerate(lines) if text.strip()), None)
+            if following is not None and _MARKER_RE.match(lines[following]) is None:
+                below = lines[following]
+                if says_just_now(below) or len(below.strip()) <= _NOTHING_CHARS:
+                    written = below
+                    del lines[: following + 1]
+        target = _numbered(next((n for n in marker.groups() if n), ""), earlier)
+        said = written.strip(_WRAPPING)
         if target is None or target.id in links or len(links) == MAX_LINKS:
             continue
-        if len(line) > MAX_LINE_CHARS or not says_just_now(line):
+        if len(said) > MAX_LINE_CHARS or not says_just_now(said):
             continue
-        if line[-1] not in "。！？":
-            line += "。"
-        links[target.id] = StoryLink(target.id, line)
-    return "\n".join(part.strip() for part in story if part.strip()), tuple(links.values())
+        if said[-1] not in "。！？":
+            said += "。"
+        links[target.id] = StoryLink(target.id, said, target.version)
+    if not found:
+        return text, ()
+    # 標記旁邊的分隔線、落單的括號也不能唸
+    kept = [line.rstrip() if re.search(r"\w", line) else "" for line in story]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip(), tuple(links.values())
 
 
 def _numbered(written: str, earlier: Sequence[EarlierStory]) -> EarlierStory | None:

@@ -17,6 +17,7 @@ NarrationInfo info(
   List<String> after = const [],
   List<double> unitStarts = const [],
   String? voice,
+  String? version = 'v1',
 }) => NarrationInfo(
   seq: seq,
   id: id,
@@ -26,7 +27,11 @@ NarrationInfo info(
   audioSeconds: 1,
   unitStarts: unitStarts,
   voice: voice,
-  links: [for (final id in after) NarrationLink(after: id, audioSeconds: 1)],
+  scriptVersion: version,
+  links: [
+    for (final id in after)
+      NarrationLink(after: id, version: 'v1', audioSeconds: 1),
+  ],
 );
 
 void main() {
@@ -44,8 +49,13 @@ void main() {
     return h;
   }
 
-  Future<void> hear(Harness h, String id, {int seq = 1}) async {
-    h.api.queue([info(id, seq: seq)]);
+  Future<void> hear(
+    Harness h,
+    String id, {
+    int seq = 1,
+    String? version = 'v1',
+  }) async {
+    h.api.queue([info(id, seq: seq, version: version)]);
     await h.tick();
     h.player.finish();
     await h.settle();
@@ -79,6 +89,42 @@ void main() {
 
     expect(lastPlayed(h), story);
     expect(h.log.of('play_start').last.containsKey('after'), isFalse);
+  });
+
+  for (final version in ['v2', null]) {
+    test('a story told from another angle ($version) is not what the link is '
+        'about', () async {
+      final h = await near(linkWait: const Duration(hours: 1));
+      h.api.linkGate = Completer<void>(); // 用不到，也就不必等它
+      await hear(h, 'A', version: version);
+      await h.tick(after: const Duration(minutes: 4));
+      h.api.queue([
+        info('B', seq: 2, after: ['A']),
+      ]);
+      await h.tick();
+
+      expect(lastPlayed(h), story);
+    });
+  }
+
+  test('a story dropped halfway for a new voice was not heard', () async {
+    final h = await near();
+    h.api.queue([info('A', voice: 'old')], voice: 'old');
+    await h.tick();
+    h.tour.beginQuestion();
+    await h.settle();
+    h.tour.useVoice('new', reported: const []);
+    h.tour.endQuestion();
+    await h.settle();
+    expect(h.api.played, ['A']); // 主機當它講過了，不再重講
+
+    h.api.queue([
+      info('B', seq: 2, after: ['A'], voice: 'new'),
+    ], voice: 'new');
+    await h.tick();
+    await h.tick(after: const Duration(minutes: 4));
+
+    expect(lastPlayed(h), story);
   });
 
   test('a story that was cut off was not heard', () async {

@@ -247,8 +247,9 @@ class TourController extends Notifier<TourState> {
   static const _farFixesToDrop = 3; // 一兩筆可能只是漂移
   final _setAside = <QueuedNarration>[]; // 走遠了收起來的：走回來再抓一次音檔
   final _seen = <String>{};
-  final _heard = <String, DateTime>{}; // 這趟自動播完的 → 播完的時間（新的在後）
-  static const _justHeard = Duration(minutes: 30); // 這麼久以內才能說「剛剛」
+  // 這趟自動播完的 → 哪一份稿子、什麼時候播完（新的在後）
+  final _heard = <String, ({String? version, DateTime at})>{};
+  static const _justHeardFor = Duration(minutes: 30); // 這麼久以內才能說「剛剛」
   static const _linkGap = Duration(milliseconds: 750); // 銜接句與故事之間
   // 使用者正在發問、等答案或聽答案、試聽、聽清單上的故事：不開始新的主動介紹。
   // 每個占用都會自己放開，所以出發／結束時不歸零：歸零的話，上一趟晚到的放開會扣掉這一趟的
@@ -436,7 +437,7 @@ class TourController extends Notifier<TourState> {
     final id = playing.item.info.id;
     _logDropped(playing.item, 'voice_changed');
     if (!reported.contains(id)) _notePlayed(id, _session);
-    // 被打斷時 _playBytes 刻意沒收尾（還在「講」這一段）：替它收尾，下一段才開得了
+    // 被打斷時 _playClip 刻意沒收尾（還在「講」這一段）：替它收尾，下一段才開得了
     _finishPlaying(playing);
   }
 
@@ -1023,7 +1024,7 @@ class TourController extends Notifier<TourState> {
   Future<void> _downloadLinks(String id, _Audio audio) async {
     final info = _queue.firstWhere((item) => item.info.id == id).info;
     final fetching = _fetchLinks(info, audio);
-    if (info.links.any((link) => _heard.containsKey(link.after))) {
+    if (info.links.any(_justHeard)) {
       await fetching.timeout(ref.read(linkWaitProvider), onTimeout: () {});
     }
   }
@@ -1048,14 +1049,24 @@ class TourController extends Notifier<TourState> {
     }
   }
 
+  /// 這句接的那一份稿子，這趟剛聽完。
+  bool _justHeard(NarrationLink link) {
+    final heard = _heard[link.after];
+    return heard != null &&
+        heard.version == link.version &&
+        _since(heard.at) <= _justHeardFor;
+  }
+
   /// 開播時決定：剛聽完的裡面，最近的一段有銜接句就接在前面。
   _Clip _clipFor(QueuedNarration item, _Audio audio) {
     final story = audio.bytes!;
     final unitStarts = item.info.unitStarts;
-    for (final MapEntry(key: after, value: at)
-        in _heard.entries.toList().reversed) {
+    final usable = {
+      for (final link in item.info.links.where(_justHeard)) link.after,
+    };
+    for (final after in _heard.keys.toList().reversed.where(usable.contains)) {
       final link = audio.links[after];
-      if (link == null || _since(at) > _justHeard) continue;
+      if (link == null) continue;
       final joined = joinWav(link, story, gap: _linkGap);
       if (joined == null) continue;
       final lead = joined.lead.inMicroseconds / Duration.microsecondsPerSecond;
@@ -1308,6 +1319,8 @@ class TourController extends Notifier<TourState> {
         if (_interrupted?.playing == playing) _interrupted = null;
         // 播到最後才算講過（被打斷、結束時被停掉的不算）
         _notePlayed(item.info.id, session);
+        _heard.remove(item.info.id); // 再聽一次的排到最後
+        _heard[item.info.id] = (version: item.info.scriptVersion, at: _now);
       }
     } on Exception catch (error) {
       _log.add('play_end', {
@@ -1371,8 +1384,6 @@ class TourController extends Notifier<TourState> {
   /// 告訴主機這段講過了；主機一直不收就只留最近的，不無限累積。
   void _notePlayed(String id, int session) {
     _unreportedPlayed[id] = _now;
-    _heard.remove(id); // 重播過的排到最後
-    _heard[id] = _now;
     ref.read(storiesProvider.notifier).toldOnTour(id);
     if (_unreportedPlayed.length > _maxUnreportedPlayed) {
       _unreportedPlayed.remove(_unreportedPlayed.keys.first);

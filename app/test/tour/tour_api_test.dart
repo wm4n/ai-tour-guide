@@ -247,8 +247,13 @@ void main() {
     expect(poll.narrations.single.voice, 'F2@1.2');
     expect(poll.narrations.single.id, 'wiki:霞海城隍廟');
     expect(poll.narrations.single.freshFor, isNull); // 稿子不會過期
+    expect(poll.narrations.single.scriptVersion, 'acaaba4b3c94');
     expect(poll.narrations.single.links, [
-      const NarrationLink(after: 'wiki:迪化街', audioSeconds: 5.2),
+      const NarrationLink(
+        after: 'wiki:迪化街',
+        version: '0123456789ab',
+        audioSeconds: 5.2,
+      ),
     ]);
   });
 
@@ -359,6 +364,7 @@ void main() {
     });
 
     expect(parsed.links, isEmpty);
+    expect(parsed.scriptVersion, isNull);
   });
 
   test('a non-200 answer is an error', () async {

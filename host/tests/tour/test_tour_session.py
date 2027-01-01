@@ -2257,14 +2257,17 @@ async def test_what_was_heard_before_the_host_restarted_can_still_be_linked_to(t
 async def test_links_are_published_with_the_story_and_their_audio_can_be_fetched(tmp_path):
     wav = tmp_path / "link.wav"
     wav.write_bytes(b"RIFF")
-    link = StoryLink("wiki:A", "剛剛的 A 也是他蓋的。", wav, 4.5)
+    link = StoryLink("wiki:A", "剛剛的 A 也是他蓋的。", "v1", wav, 4.5)
     item = dataclasses.replace(narration("B", tmp_path), links=(link,))
     session = TourSession(FakePreparer(tmp_path, [[item]]), journey=JourneyMemory(None))
     session.start(fix())
     await session.wait_idle()
 
     [event] = session.narrations_after(0)
-    assert session.describe(event)["links"] == [{"after": "wiki:A", "audio_seconds": 4.5}]
+    assert session.describe(event)["links"] == [
+        {"after": "wiki:A", "after_version": "v1", "audio_seconds": 4.5}
+    ]
+    assert event.script_version == EarlierStory("", "", "B的稿子").version
     assert session.audio_path("wiki:B", after="wiki:A") == wav
     assert session.audio_path("wiki:B", after="wiki:別的") is None
     assert session.audio_path("wiki:沒有", after="wiki:A") is None

@@ -22,7 +22,7 @@ def test_a_link_is_taken_out_of_the_script():
     script, links = split_links(f"第一句。\n\n最後一句。\n\n銜接1：{LINE}", EARLIER)
 
     assert script == "第一句。\n\n最後一句。"
-    assert links == (StoryLink("osm:1", LINE),)
+    assert links == (StoryLink("osm:1", LINE, CLOTH.version),)
 
 
 def test_a_script_without_links_is_left_alone():
@@ -38,16 +38,30 @@ def test_a_script_without_links_is_left_alone():
         f"故事。\n銜接二：「{LINE}」",
         f"故事。銜接2：{LINE}",
         f"銜接2：{LINE}\n\n故事。",
+        f"故事。\n銜接2：\n{LINE}",
+        f"故事。\n【銜接2】{LINE}",
+        f"故事。【銜接2】{LINE}",
+        f"故事。\n銜接2 {LINE}",
+        f"故事。\n銜接2（霞海城隍廟）：{LINE}",
+        f"故事。\n\n---\n\n銜接2：{LINE}",
+        f"故事。\n（銜接2：{LINE}）",
+        f"故事。（銜接2：{LINE}）",
+        f"故事。\n**銜接句**\n銜接2：{LINE}",
     ],
 )
 def test_small_variations_of_the_format_are_understood(written):
-    assert split_links(written, EARLIER) == ("故事。", (StoryLink("osm:2", LINE),))
+    assert split_links(written, EARLIER) == ("故事。", (StoryLink("osm:2", LINE, TEMPLE.version),))
 
 
 @pytest.mark.parametrize(
     "line",
     [
         "銜接：無",
+        "銜接：\n無",
+        "（沒有銜接句）",
+        "沒有銜接句。",
+        "（無銜接）",
+        "---\n銜接1：無",
         "銜接1：",
         "銜接1：沒有關係，所以不用接。",  # 沒有帶出「剛剛」那一段
         "銜接3：" + LINE,  # 沒有這一段
@@ -63,7 +77,10 @@ def test_at_most_two_links_one_for_each_story():
     other = "剛剛在迪化街講過他。"
     written = f"故事。\n銜接1：{LINE}\n銜接1：{other}\n銜接2：{LINE}"
 
-    assert split_links(written, EARLIER)[1] == (StoryLink("osm:1", LINE), StoryLink("osm:2", LINE))
+    assert split_links(written, EARLIER)[1] == (
+        StoryLink("osm:1", LINE, CLOTH.version),
+        StoryLink("osm:2", LINE, TEMPLE.version),
+    )
 
 
 def test_a_link_without_a_full_stop_gets_one():
@@ -74,6 +91,28 @@ def test_without_earlier_stories_a_stray_marker_is_still_removed():
     assert split_links(f"故事。\n銜接1：{LINE}", ()) == ("故事。", ())
 
 
-def test_a_story_may_use_the_word_itself():
-    story = "這座橋銜接兩岸：一邊是老街。"
+@pytest.mark.parametrize(
+    "story",
+    [
+        "這座橋銜接兩岸：一邊是老街。",
+        "兩條鐵路就在這裡銜接：北邊是客車，南邊是貨車。\n\n後來都拆了。",
+        "銜接兩岸的，是一座木橋。",
+        "銜接一條水圳和一條路。",
+        "第一句。\n\n……\n\n最後一句。",
+    ],
+)
+def test_a_story_may_use_the_word_itself(story):
     assert split_links(story, EARLIER) == (story, ())
+
+
+def test_an_empty_marker_in_front_does_not_eat_the_story():
+    assert split_links("銜接1：\n\n這是故事的第一句話。\n\n第二句。", EARLIER) == (
+        "這是故事的第一句話。\n\n第二句。",
+        (),
+    )
+
+
+def test_a_rewritten_story_is_another_version():
+    rewritten = EarlierStory(CLOTH.id, CLOTH.name, "換個角度的故事。")
+    assert rewritten.version != CLOTH.version
+    assert EarlierStory("osm:3", "別的名字", CLOTH.script).version == CLOTH.version

@@ -13,7 +13,10 @@
       "audio_seconds": 34.7,
       "voice": "F2@1.2",
       "unit_starts": [],
-      "links": [{ "after": "wiki:迪化街", "audio_seconds": 5.2 }],
+      "script_version": "acaaba4b3c94",
+      "links": [
+        { "after": "wiki:迪化街", "after_version": "0123456789ab", "audio_seconds": 5.2 }
+      ],
       "fresh_seconds": null
     }
   ]

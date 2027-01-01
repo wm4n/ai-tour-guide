@@ -72,5 +72,10 @@ def only_today(script: str, day: date) -> bool:
     return re.search(names, re.sub(f"{_SOME_OTHER_YEAR}({names})", "", script)) is not None
 
 
+def only_for_now(text: str, day: date) -> bool:
+    """說到時段、今天或當天的節慶：存起來以後再用就可能不對。"""
+    return _TIME_OF_DAY.search(_IN_THE_STORY.sub("", text)) is not None or only_today(text, day)
+
+
 def says_just_now(script: str) -> bool:
     return _JUST_NOW.search(script) is not None

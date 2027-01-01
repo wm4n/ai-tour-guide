@@ -57,7 +57,11 @@ class FakePreparer:
                 25.0556,
                 121.5103,
                 self.voice_key,
-                links=(StoryLink("wiki:迪化街", "剛剛那條街的老闆也來拜過。", self.link, 5.2),),
+                links=(
+                    StoryLink(
+                        "wiki:迪化街", "剛剛那條街的老闆也來拜過。", "0123456789ab", self.link, 5.2
+                    ),
+                ),
             )
         ]
 
@@ -121,7 +125,10 @@ def test_start_prepares_the_start_area_and_publishes_the_narration(client, prepa
             "audio_seconds": 34.7,
             "voice": "F2@1.2",
             "unit_starts": [],  # 測試用的假 wav 讀不出來：沒有各句的起點
-            "links": [{"after": "wiki:迪化街", "audio_seconds": 5.2}],
+            "script_version": "acaaba4b3c94",
+            "links": [
+                {"after": "wiki:迪化街", "after_version": "0123456789ab", "audio_seconds": 5.2}
+            ],
             "fresh_seconds": None,  # 稿子沒提到剛剛或時段：不會過期
         }
     ]

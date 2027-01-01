@@ -12,6 +12,7 @@ import pytest
 
 from buddy_host.llm.models import LlmResult
 from buddy_host.llm.quota import QuotaGate
+from buddy_host.narration import preparer as preparer_module
 from buddy_host.narration.links import EarlierStory
 from buddy_host.narration.preparer import (
     AreaPreparer,
@@ -524,6 +525,9 @@ def told(name, script="甲的故事。"):
     return EarlierStory(f"osm:node:{name}", name, script)
 
 
+AFTERNOON = TravelerContext(
+    local_time=datetime(2026, 10, 20, 15, 0, tzinfo=timezone(timedelta(hours=8)))
+)
 LINK = "剛剛甲那裡的老闆，年輕時就住在這裡。"
 
 
@@ -548,6 +552,7 @@ async def test_a_link_becomes_its_own_audio_and_is_not_in_the_story(tmp_path):
     assert parts["speech"].texts == ["這是故事。", LINK]
     [link] = made.links
     assert (link.after, link.line, link.audio_seconds) == ("osm:node:甲", LINK, 3.0)
+    assert link.after_version == told("甲").version
     assert link.wav_path.exists() and link.wav_path != made.wav_path
     assert len(llm.requests) == 1  # 同一次呼叫寫好
 
@@ -662,6 +667,64 @@ async def test_a_link_survives_a_rewrite_of_the_story_for_its_wording(tmp_path, 
 
     assert len(llm.requests) == 2 and made.script == "新的故事。"
     assert [link.line for link in made.links] == [LINK]
+
+
+@pytest.mark.parametrize(
+    "line", ["剛剛甲那位老闆，今天晚上也會來這裡拜拜。", "剛剛甲那位老闆，傍晚會走到這裡。"]
+)
+async def test_a_link_that_is_only_true_for_now_is_dropped(tmp_path, line):
+    """銜接句跟著稿子存著，可能好幾天後才用到。"""
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=FakeLlm(f"這是故事。\n銜接1：{line}"))
+
+    [made] = await preparer.prepare(HERE, earlier=(told("甲"),), traveler=AFTERNOON)
+
+    assert made.links == ()
+
+
+async def test_a_link_that_cannot_be_saved_does_not_cost_the_story(tmp_path, monkeypatch):
+    llm = FakeLlm(f"這是故事。\n銜接1：{LINK}")
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=llm)
+    real = preparer_module.write_speech
+
+    def disk_full(speech, out_dir, name):
+        if ".link" in name:
+            raise OSError("No space left on device")
+        return real(speech, out_dir, name)
+
+    monkeypatch.setattr(preparer_module, "write_speech", disk_full)
+
+    [made] = await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    assert made.wav_path.exists() and made.links == ()
+
+
+async def test_links_keep_their_own_audio_when_one_could_not_be_voiced(tmp_path):
+    other = "剛剛乙那位老師，也在這裡教過書。"
+    llm = FakeLlm(f"這是故事。\n銜接1：{LINK}\n銜接2：{other}")
+    speech = LinkBreaks(RuntimeError("壞了"))
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=llm, speech=speech)
+    both = (told("甲"), told("乙"))
+    [made] = await preparer.prepare(HERE, earlier=both)
+    [link] = made.links
+    assert link.line == other
+
+    preparer.voice_key = "M1@1"
+    await preparer.revoice([made])
+    preparer.voice_key = "F2@1"
+
+    [again] = await preparer.prepare(HERE, earlier=both)
+    assert again.links == (link,)
+
+
+async def test_a_script_that_still_says_just_now_is_never_reused(tmp_path):
+    llm = FakeLlm("這間廟跟剛剛那間不一樣。")
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=llm)
+    await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    llm.text = "這間廟有兩百年了。"
+    [made] = await preparer.prepare(HERE, only_ids={"osm:node:B"})
+
+    assert made.script == "這間廟有兩百年了。"
 
 
 async def test_a_new_script_discards_the_old_link_audio(tmp_path):

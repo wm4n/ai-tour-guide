@@ -228,9 +228,10 @@ def create_app(
         return {"status": "ok", "version": __version__}
 
     def claude_limits() -> dict[str, int | None]:
+        touring = session is not None and session.active  # 久坐不動時，旅程記憶會以為放太久了
         return {
             "per_trip": allowance.per_trip,
-            "trip_used": journey.calls_this_trip(time.time()),
+            "trip_used": (journey.llm_calls if touring else journey.calls_this_trip(time.time())),
             "total": allowance.total,
             "total_used": allowance.total_used,
         }

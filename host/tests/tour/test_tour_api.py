@@ -656,6 +656,16 @@ def test_a_trip_left_open_too_long_to_continue_is_not_counted_as_this_trip(tmp_p
         assert client.get("/v1/claude").json()["trip_used"] is None
 
 
+def test_sitting_still_for_hours_does_not_hide_what_this_trip_used(tmp_path, wav):
+    journey = JourneyMemory(resume_window_s=0)  # 沒有新的位置回報，很快就算放太久
+    app = create_app(HostConfig(home=tmp_path), preparer=FakePreparer(wav), journey=journey)
+
+    with TestClient(app) as client:
+        client.post("/v1/tour/start", json=BODY)
+
+        assert client.get("/v1/claude").json()["trip_used"] == 0
+
+
 @pytest.mark.parametrize(
     "body",
     [{"per_trip": 0}, {"per_trip": 201}, {"total": -1}, {"total": 10_001}, {"total": True}],

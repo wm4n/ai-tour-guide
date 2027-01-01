@@ -211,6 +211,22 @@ void main() {
     expect(container.read(claudeProvider).limits!.total, 190);
   });
 
+  test('saving the same address reads the numbers again', () async {
+    final (container, api) = await make();
+    final claude = container.read(claudeProvider.notifier);
+    api.readError = TourApiException('unreachable');
+    await claude.refresh();
+    expect(container.read(claudeProvider).unavailable, isNotNull);
+
+    api.readError = null;
+    await container
+        .read(settingsProvider.notifier)
+        .save(const HostSettings(url: 'http://h:1', token: ''));
+    await pumpEventQueue();
+
+    expect(container.read(claudeProvider).limits!.total, 200);
+  });
+
   test('saving the same address keeps what was just pressed', () async {
     final (container, api) = await make();
     final claude = container.read(claudeProvider.notifier)..raiseTotal();

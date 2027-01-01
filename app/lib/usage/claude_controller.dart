@@ -58,8 +58,10 @@ class ClaudeController extends Notifier<ClaudeState> {
   ClaudeState build() {
     ref.onDispose(() => _timer?.cancel());
     ref.listen(settingsProvider, (before, after) {
-      // 位址沒變的「儲存」：剛按的調整照樣要送
-      if (before?.url == after.url && before?.token == after.token) return;
+      if (before?.url == after.url && before?.token == after.token) {
+        unawaited(refresh()); // 位址沒變的「儲存」：剛按的調整照樣要送
+        return;
+      }
       _host++;
       _timer?.cancel();
       _sending = false; // 還沒回來的是之前那台的，不擋新的

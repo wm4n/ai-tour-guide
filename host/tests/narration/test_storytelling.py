@@ -8,6 +8,7 @@ from buddy_host.narration.storytelling import (
     first_and_last,
     is_skip,
     without_nagging_end,
+    without_preamble,
     without_question_end,
 )
 
@@ -172,3 +173,53 @@ def test_places_without_a_story_are_skipped_for_the_rest_of_the_trip():
 
     assert teller.without_story(trip=1.0) == {"osm:node:1"}
     assert teller.without_story(trip=2.0) == set()
+
+
+@pytest.mark.parametrize(
+    "preamble",
+    [
+        "查到公園旁邊以前是汽車廠，我現在依這段寫稿。\n\n",
+        "查到公園旁邊以前是汽車廠，我現在依這段寫稿。",
+        "以下是介紹稿：\n\n",
+        "以下是這一段的介紹：",
+        "好的，我來根據查到的資料寫這一段。\n\n",
+        "好的！以下是為您撰寫的內容：\n",
+        "資料夠了，開始寫。",
+        "查到的資料足夠了，下面是這一段：\n\n",
+        "以下是介紹稿：\n\n---\n\n",
+        "資料夠了，這份稿子會從當年的工廠講起。",
+    ],
+)
+def test_talking_about_the_writing_is_not_read_out(preamble, caplog):
+    assert without_preamble(f"{preamble}那一年，工廠搬走了。\n\n後來有了一座湖。") == (
+        "那一年，工廠搬走了。\n\n後來有了一座湖。"
+    )
+    assert "不念出來" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "他依照師傅的寫法，把招牌重寫了一次。\n\n後來的事。",
+        "我讀過一篇文章說，這裡以前是汽車廠。\n\n後來的事。",
+        "清晨四點，林語堂故居二樓還亮著燈，他坐在窗邊寫稿。\n\n他寫了一輩子。",
+        "這間報社的稿子，以前都用鴿子送。\n\n後來的事。",
+        "好，先說結局：這棟樓沒有拆。\n\n後來的事。",
+        "好的木頭，要放三年才能用。\n\n後來的事。",
+        "他在信裡說：「我現在開始寫這份稿。」\n\n後來的事。",
+        "我用手機寫下這間店的名字。",
+        "資料齊了，他才敢動工。\n\n後來的事。",
+        "這篇稿會害死人，總編輯說。\n\n後來的事。",
+        "以下是介紹稿：",
+    ],
+)
+def test_a_story_keeps_its_beginning(script):
+    assert without_preamble(script) == script
+
+
+def test_what_someone_says_stays_one_sentence():
+    script = "廟公說：「先拜再走。」\n\n後來他真的問了一句：「還要等多久？」"
+    assert first_and_last(script) == (
+        "廟公說：「先拜再走。」",
+        "後來他真的問了一句：「還要等多久？」",
+    )

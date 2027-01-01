@@ -13,7 +13,7 @@ from buddy_host.narration.prompt import (
     load_persona,
     script_chars,
 )
-from buddy_host.narration.traveler import TravelerContext
+from buddy_host.narration.traveler import Companions, TravelerContext
 from buddy_host.places.district import District
 from buddy_host.places.models import Candidate
 
@@ -247,3 +247,29 @@ def test_the_district_does_not_count_as_material_about_the_place():
 
     assert request.allowed_tools == WEB_TOOLS
     assert "205" in request.prompt
+
+
+def test_the_listener_is_told_early_which_place_it_is():
+    prompt = build_script_request("p", ctx()).prompt
+    assert "前兩句之內" in prompt and "第一次來" in prompt
+
+
+@pytest.mark.parametrize(
+    "traveler",
+    [
+        TravelerContext(companions=Companions.COUPLE),
+        TravelerContext(companions=Companions.FAMILY),
+        TravelerContext(companions=Companions.FRIENDS),
+        TravelerContext(companions=Companions.SOLO, with_children=True),
+    ],
+)
+def test_in_company_gloomy_and_adult_subjects_are_left_out(traveler):
+    """資料很多的地方平常不會略過；有別人一起聽時，只剩這些可講就略過。"""
+    prompt = build_script_request("p", ctx(traveler=traveler)).prompt
+    assert "墳墓" in prompt and "色情" in prompt and "略過" in prompt
+
+
+@pytest.mark.parametrize("traveler", [None, TravelerContext(companions=Companions.SOLO)])
+def test_alone_nothing_is_left_out(traveler):
+    prompt = build_script_request("p", ctx(traveler=traveler)).prompt
+    assert "墳墓" not in prompt and "略過" not in prompt

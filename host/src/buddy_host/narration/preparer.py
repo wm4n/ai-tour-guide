@@ -19,6 +19,7 @@ from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
 from buddy_host.narration.freshness import only_for_now, only_today, says_just_now
 from buddy_host.narration.links import EarlierStory, StoryLink, split_links, version_of
+from buddy_host.narration.naming import with_name
 from buddy_host.narration.prompt import (
     ScriptContext,
     build_script_request,
@@ -29,10 +30,12 @@ from buddy_host.narration.storytelling import (
     Storyteller,
     is_skip,
     without_nagging_end,
+    without_preamble,
     without_question_end,
 )
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.narration.wording import DEFAULT_TERMS_FILE, Finding, find_issues, load_terms
+from buddy_host.places.company import fit_for_company
 from buddy_host.places.district import District, DistrictFinder
 from buddy_host.places.gather import gather_candidates
 from buddy_host.places.models import BBox, Candidate, Location
@@ -263,8 +266,17 @@ class AreaPreparer:
             exclude_ids=set(exclude_ids) | self._teller.without_story(trip),
             recent_themes=recent_themes,
         )
-        pool = await self._ranked(location, max(limit, STORY_POOL), only_ids=only_ids, **chosen_by)
+        in_company = traveler is not None and traveler.in_company
+        pool = await self._ranked(
+            location,
+            max(limit, STORY_POOL),
+            only_ids=only_ids,
+            in_company=in_company,
+            **chosen_by,
+        )
         pool, failed = await with_articles(self._wiki, pool)
+        if in_company:  # 地圖上看不出來，對到的條目才說是公墓
+            pool = [item for item in pool if fit_for_company(item.candidate)]
         told_more = [item.candidate for item in pool if item.candidate.id not in failed]
         if failed and (not told_more or only_ids is not None):
             raise next(iter(failed.values()))  # 呼叫端會重試；現在寫只會花 Claude 寫出沒故事的
@@ -446,12 +458,15 @@ class AreaPreparer:
         exclude_ids: Collection[str] = (),
         recent_themes: Collection[str] = (),
         only_ids: Collection[str] | None = None,
+        in_company: bool = False,
     ) -> list[Ranked]:
         snapped = (round(location.lat, SNAP_DECIMALS), round(location.lon, SNAP_DECIMALS))
         query_radius = self._radius_m + SNAP_MARGIN_M
         merged = await gather_candidates(self._overpass, self._wiki, *snapped, query_radius)
         if only_ids is not None:
             merged = [candidate for candidate in merged if candidate.id in only_ids]
+        if in_company:
+            merged = [candidate for candidate in merged if fit_for_company(candidate)]
         return rank(
             merged,
             location,
@@ -547,9 +562,9 @@ class AreaPreparer:
     async def _ask(
         self, request: LlmRequest, min_chars: int, earlier: tuple[EarlierStory, ...]
     ) -> tuple[str, tuple[StoryLink, ...]]:
-        """寫一份稿子，分出銜接句，去掉不該念出來的結尾。`min_chars`：這份稿子的字數下限。"""
+        """寫一份稿子，分出銜接句，去掉不該念出來的開頭與結尾。`min_chars`：這份稿子的字數下限。"""
         story, links = split_links((await self._llm.run(request)).text, earlier)
-        script = without_nagging_end(story)
+        script = without_nagging_end(without_preamble(story))
         if is_skip(script):
             return script, ()
         return without_nagging_end(without_question_end(script, min_chars=min_chars)), links
@@ -612,6 +627,7 @@ class AreaPreparer:
             return _Written("")
         if script:
             self._teller.wrote(script, trip)
+            script = with_name(script, candidate.name)
             before.append(EarlierStory(candidate.id, candidate.name, script))
         if issues:
             logger.warning("%s 的稿子仍有非台灣用語：%s", candidate.name, issues)

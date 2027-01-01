@@ -209,6 +209,7 @@ class NarrationEvent:
     expires_at: float | None = None  # 稿子到什麼時候會說錯（epoch 秒）；None＝不會
     script_version: str = ""  # 是哪一份稿子：後面的銜接句認的是這個
     links: tuple[LinkEvent, ...] = ()
+    for_company: bool = False  # 有別人一起聽時做的；不是的話 App 在有別人時不播
 
 
 class TourSession:
@@ -310,7 +311,10 @@ class TourSession:
             raise TourNotActiveError("還沒有出發")
         now = self._wall_clock()
         self._journey.touch(now)
+        joined = fix.traveler.in_company and not self._in_company
         self._latest, self._latest_at = fix, now
+        if joined:
+            self._take_back_for_company()
         self._listening = listening
         self.prepare_if_needed()
 
@@ -524,6 +528,27 @@ class TourSession:
         self._rewrites = 0
         self.active = False
         self._stopped_reason = None
+
+    @property
+    def _in_company(self) -> bool:
+        return self._latest is not None and self._latest.traveler.in_company
+
+    def _take_back_for_company(self) -> None:
+        """一個人時做的可能不適合大家一起聽：還沒播的撤下，正在做的停掉，改用新的狀態重新準備。
+        「還沒聽的故事」裡仍在，由使用者自己點。`_published` 留著：正在播的播完要記成講過。"""
+        self._generation += 1  # 正在做的做完也不算數
+        waiting = {id for id in self._audio if id not in self._played}
+        for id in waiting:
+            del self._audio[id]
+            self._expires.pop(id, None)
+        self._events = [event for event in self._events if event.id not in waiting]
+        self._withdrawn &= self._played  # 換聲音撤下、正在重做的也重新準備；聽過的不必
+        self._redo.clear()
+        self._unvoiced.clear()
+        if self._worker is not None:  # 做完也不能播：不再為它請 Claude 寫下一段
+            self._worker.cancel()
+        self._worker = self._pending = self._anchor = None
+        logger.info("有別人一起聽了：撤下 %d 段", len(waiting))
 
     def _next_job(self, fix: TourFix) -> _Job | None:
         """現在該準備什麼：先是還沒準備的一帶，再來是附近過期的（一次兩段、近的先）。"""
@@ -797,10 +822,11 @@ class TourSession:
     async def _revoice(self, generation: int) -> None:
         items, self._redo = list(self._redo.values()), {}
         unvoiced: list[PreparedNarration] = []
+        ready = partial(self._publish_if_current, generation)
         try:
             redone = await self._preparer.revoice(
                 items,
-                on_ready=lambda item: self._publish_if_current(generation, item),
+                on_ready=ready,
                 on_unvoiced=unvoiced.append,
             )
         except Exception:
@@ -808,7 +834,7 @@ class TourSession:
             return
         self._make_up_later(generation, unvoiced)
         for item in redone:
-            self._publish_if_current(generation, item)
+            ready(item)
 
     def _stop(
         self,
@@ -889,5 +915,6 @@ class TourSession:
                     LinkEvent(link.after, link.after_version, link.audio_seconds)
                     for link in item.links
                 ),
+                self._in_company,
             )
         )

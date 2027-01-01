@@ -25,6 +25,7 @@ NarrationInfo info(
   int seq = 1,
   double lat = placeLat,
   Duration? freshFor,
+  bool? forCompany,
 }) => NarrationInfo(
   seq: seq,
   id: id,
@@ -33,6 +34,7 @@ NarrationInfo info(
   lon: placeLon,
   audioSeconds: 30,
   freshFor: freshFor,
+  forCompany: forCompany,
 );
 
 class Harness {
@@ -1856,6 +1858,151 @@ void main() {
       await h.tick();
 
       expect(h.api.downloads, ['A']);
+    });
+  });
+
+  group('someone joins along the way', () {
+    /// 一個人出發，手上有兩段還沒到的：[near] 那段走到就會播。
+    Future<Harness> alone() async {
+      final h = await makeHarness();
+      h.location.first = farFix(1000);
+      await h.tour.start();
+      h.api.queue([info('A'), info('B', seq: 2)]);
+      await h.tick();
+      expect(h.log.of('narration_ready'), hasLength(2));
+      return h;
+    }
+
+    Future<void> goWith(Harness h, Companions companions) => h.container
+        .read(travelerProvider.notifier)
+        .save(
+          h.container.read(travelerProvider).copyWith(companions: companions),
+        );
+
+    test('what was written for one is not played; the new ones are', () async {
+      final h = await alone();
+      final told = h.api.reported.length;
+      await goWith(h, Companions.friends);
+      await h.settle();
+
+      expect(h.api.reported.length, told + 1); // 馬上告訴主機，不等下一次定位
+      expect(h.api.reported.last.$2.companions, Companions.friends);
+      expect(
+        [for (final e in h.log.of('narration_dropped')) e['reason']],
+        ['in_company', 'in_company'],
+      );
+      await h.moveTo(nearFix());
+      await h.tick();
+      expect(h.player.played, isEmpty);
+
+      h.api.queue([info('B', seq: 3)]);
+      await h.tick();
+      expect(h.player.played, ['B']);
+    });
+
+    test('what was put away does not come back either', () async {
+      final h = await alone();
+      for (var i = 0; i < 3; i++) {
+        await h.moveTo(farFix(1000));
+      }
+      expect(h.log.of('narration_dropped'), hasLength(2));
+      await goWith(h, Companions.family);
+
+      await h.moveTo(nearFix());
+      await h.tick();
+
+      expect(h.log.of('narration_back'), isEmpty);
+      expect(h.player.played, isEmpty);
+    });
+
+    test(
+      'what the host still made for one is not taken; it is told again',
+      () async {
+        final h = await alone();
+        h.api.reportError = TourApiException('down'); // 這次回報沒送到
+        await goWith(h, Companions.friends);
+        await h.settle();
+        h.api.reportError = null;
+
+        h.api.queue([info('C', seq: 3, forCompany: false)]);
+        await h.tick(after: const Duration(seconds: 5));
+        await h.moveTo(nearFix());
+        await h.tick();
+        expect(h.player.played, isEmpty);
+        expect(h.api.reported.last.$2.companions, Companions.friends);
+
+        h.api.queue([info('C', seq: 4, forCompany: true)]);
+        await h.tick();
+        expect(h.player.played, ['C']);
+      },
+    );
+
+    test('standing still, the host is told until it hears it', () async {
+      final h = await alone();
+      h.api.reportError = TourApiException('down');
+      await goWith(h, Companions.friends);
+      await h.settle();
+      h.api.reportError = null;
+      final told = h.api.reported.length;
+
+      await h.tick(after: const Duration(seconds: 10));
+      await h.tick(after: const Duration(seconds: 10));
+      expect(h.api.reported.length, told + 1); // 送到了就不再送
+      expect(h.api.reported.last.$2.companions, Companions.friends);
+    });
+
+    test(
+      'joining while setting off is told as soon as it has set off',
+      () async {
+        final h = await makeHarness();
+        final gate = h.api.startGate = Completer<void>();
+        final starting = h.tour.start();
+        await h.settle();
+        await goWith(h, Companions.friends);
+        gate.complete();
+        await starting;
+        await h.tick(after: const Duration(seconds: 10));
+
+        expect(h.api.reported.last.$2.companions, Companions.friends);
+      },
+    );
+
+    test(
+      'alone for a moment and back: what was made for company stays',
+      () async {
+        final h = await makeHarness();
+        await goWith(h, Companions.friends);
+        h.location.first = farFix(1000);
+        await h.tour.start();
+        h.api.queue([
+          info('A', forCompany: true),
+          info('B', seq: 2, lat: placeLat + 0.02, forCompany: true),
+        ]);
+        await h.tick();
+        await goWith(h, Companions.solo); // 主機可能根本沒聽到這一次
+        await goWith(h, Companions.friends);
+        await h.moveTo(nearFix());
+        await h.tick();
+
+        expect(h.player.played, ['A']);
+        expect(h.log.of('narration_dropped'), isEmpty);
+      },
+    );
+
+    test('from company to alone, or to other company, keeps them', () async {
+      final h = await makeHarness();
+      await goWith(h, Companions.couple);
+      h.location.first = farFix(1000);
+      await h.tour.start();
+      h.api.queue([info('A')]);
+      await h.tick();
+
+      await goWith(h, Companions.friends);
+      await goWith(h, Companions.solo);
+      await h.moveTo(nearFix());
+      await h.tick();
+
+      expect(h.player.played, ['A']);
     });
   });
 

@@ -147,6 +147,10 @@ class ClaudeCliClient:
         stderr = ""
         try:
             returncode, stderr = await self._spawn(request, model, token, stream)
+        except asyncio.CancelledError:
+            # 已經送出去了，一樣要算一次
+            self._log_call(request, model, stream, started, "中途取消")
+            raise
         except TimeoutError:
             error = f"claude 逾時（{request.timeout or self._s.default_timeout} 秒）"
 
@@ -161,22 +165,7 @@ class ClaudeCliClient:
         error = self._scrub(error, token) if error else None
 
         model_usage = result.get("modelUsage", {})
-        self._usage.append(
-            {
-                "timestamp": datetime.now(UTC).isoformat(),
-                "purpose": request.purpose.value,
-                "model_requested": model,
-                "modelUsage": model_usage,
-                "usage": result.get("usage", {}),
-                "reported_cost_usd": result.get("total_cost_usd"),
-                "rate_limit_events": stream.rate_limits,
-                "unparsed_lines": stream.unparsed_lines,
-                "duration_ms": result.get("duration_ms"),
-                "wall_ms": round((time.perf_counter() - started) * 1000),
-                "is_error": is_error,
-                "error": error,
-            }
-        )
+        self._log_call(request, model, stream, started, error)
 
         if any(is_fable(name) for name in model_usage):
             raise ForbiddenModelError(f"modelUsage 出現 Fable：{sorted(model_usage)}")
@@ -192,6 +181,27 @@ class ClaudeCliClient:
             model_usage=model_usage,
             rate_limit=stream.rate_limits[-1] if stream.rate_limits else {},
             duration_ms=result.get("duration_ms"),
+        )
+
+    def _log_call(
+        self, request: LlmRequest, model: str, stream: _Stream, started: float, error: str | None
+    ) -> None:
+        result = stream.result or {}
+        self._usage.append(
+            {
+                "timestamp": datetime.now(UTC).isoformat(),
+                "purpose": request.purpose.value,
+                "model_requested": model,
+                "modelUsage": result.get("modelUsage", {}),
+                "usage": result.get("usage", {}),
+                "reported_cost_usd": result.get("total_cost_usd"),
+                "rate_limit_events": stream.rate_limits,
+                "unparsed_lines": stream.unparsed_lines,
+                "duration_ms": result.get("duration_ms"),
+                "wall_ms": round((time.perf_counter() - started) * 1000),
+                "is_error": error is not None,
+                "error": error,
+            }
         )
 
     def _read_token(self) -> str:

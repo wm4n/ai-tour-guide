@@ -40,6 +40,7 @@ from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError
 from buddy_host.llm.quota import QuotaGate
 from buddy_host.narration.freshness import expires_at
+from buddy_host.narration.links import EarlierStory, version_of
 from buddy_host.narration.preparer import (
     PreparedNarration,
     ScriptsFailedError,
@@ -50,7 +51,7 @@ from buddy_host.places.district import District
 from buddy_host.places.geo import angle_diff, bearing_deg, haversine_m, moved
 from buddy_host.places.models import Location
 from buddy_host.speech.units import unit_starts
-from buddy_host.tour.journey import JourneyMemory, Trip
+from buddy_host.tour.journey import JourneyMemory, Stop, Trip
 from buddy_host.tour.shelf import Story, StoryShelf
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ DEFAULT_REPREPARE_DISTANCE_M = 250.0
 DEFAULT_RETRY_AFTER_FAILURE_S = 60.0
 FAILURES_TO_TELL = 3  # 連續幾次準備失敗才告訴使用者：偶爾一次不打擾
 MAX_RETRY_DOUBLINGS = 3  # 重試間隔 60、60、120、240 秒，之後都是 480 秒
+EARLIER_STORIES = 3  # 寫稿時附上剛播完的與等著播的，各最近幾段
 REWRITE_WITHIN_M = 300.0  # 只重寫眼前的；再遠的走回來時照一般規則準備
 REWRITES_AT_ONCE = 2  # 和一般準備一次的段數相同
 # 久坐或一直寫不成時，不把這一趟的呼叫次數耗在重寫上。失敗的也算，所以要夠撐過短暫的故障：
@@ -101,7 +103,7 @@ class PreparerLike(Protocol):
         *,
         exclude_ids: Collection[str] = (),
         traveler: TravelerContext | None = None,
-        recent_topics: tuple[str, ...] = (),
+        earlier: tuple[EarlierStory, ...] = (),
         told_before: Mapping[str, tuple[str, ...]] | None = None,
         on_ready: Callable[[PreparedNarration], None] | None = None,
         on_written: Callable[[], None] | None = None,
@@ -185,6 +187,15 @@ def split_story(script: str, fraction: float) -> tuple[str, str]:
 
 
 @dataclass(frozen=True)
+class LinkEvent:
+    """剛播完 `after` 那個地方的這一份稿子（`after_version`）時，先播這一小段再開始講。"""
+
+    after: str
+    after_version: str
+    audio_seconds: float
+
+
+@dataclass(frozen=True)
 class NarrationEvent:
     seq: int
     id: str
@@ -196,6 +207,8 @@ class NarrationEvent:
     # 各個合成單位（句）開始播放的秒數：被問題打斷時，App 回到被打斷那一句的開頭
     unit_starts: tuple[float, ...] = ()
     expires_at: float | None = None  # 稿子到什麼時候會說錯（epoch 秒）；None＝不會
+    script_version: str = ""  # 是哪一份稿子：後面的銜接句認的是這個
+    links: tuple[LinkEvent, ...] = ()
 
 
 class TourSession:
@@ -446,10 +459,15 @@ class TourSession:
         fields = dataclasses.asdict(event)
         expires = fields.pop("expires_at")
         left = None if expires is None else max(0, int(expires - self._wall_clock()))
-        return {**fields, "fresh_seconds": left}
+        return {**fields, "links": list(fields["links"]), "fresh_seconds": left}
 
-    def audio_path(self, narration_id: str) -> Path | None:
-        return self._audio.get(narration_id)
+    def audio_path(self, narration_id: str, *, after: str | None = None) -> Path | None:
+        """`after`：要的是接在那一段之後的銜接句，不是介紹本身。"""
+        wav = self._audio.get(narration_id)
+        if wav is None or after is None:
+            return wav
+        links = self._published[narration_id].links
+        return next((link.wav_path for link in links if link.after == after), None)
 
     def district_near(self, here: Location) -> District | None:
         """這趟最近查到的行政區，給問答用；離查的位置太遠就不算。"""
@@ -660,7 +678,7 @@ class TourSession:
                 self._note_expiry,
                 generation,
                 now=self._wall_clock(),
-                told_at=min((stop.at for stop in just_told), default=None),
+                told_at=min((stop.at for stop in just_told), default=self._wall_clock()),
                 local_time=fix.traveler.local_time,
             )
 
@@ -682,7 +700,7 @@ class TourSession:
                     around,
                     exclude_ids=set(self._audio) | self._withdrawn | self._journey.done_ids(),
                     traveler=fix.traveler,
-                    recent_topics=tuple(stop.name for stop in just_told),
+                    earlier=self._earlier(just_told),
                     told_before=self._journey.told_before(),
                     # 準備一段要數分鐘：做好一段就通知一段，不等整批
                     on_ready=ready,
@@ -735,6 +753,22 @@ class TourSession:
             # 指定要重寫、卻已經找不到或沒東西可寫的：不再單獨要，之後照一般規則
             self._expired -= job.only_ids or set()
             logger.info("準備完成：花了 %.0f 秒，做好 %d 段", self._elapsed(started), len(prepared))
+
+    def _earlier(self, just_told: tuple[Stop, ...]) -> tuple[EarlierStory, ...]:
+        """下一段之前他可能聽過的：剛播完的，和做好等著播的，各最近幾段。"""
+        heard = [
+            EarlierStory(stop.id, stop.name, script)
+            for stop in just_told[-EARLIER_STORIES:]
+            if (script := self._journey.last_script(stop.id))
+        ]
+        waiting = [self._published[id] for id in self._audio if id not in self._played]
+        return (
+            *heard,
+            *(
+                EarlierStory(item.candidate_id, item.name, item.script)
+                for item in waiting[-EARLIER_STORIES:]
+            ),
+        )
 
     def _not_prepared(self, job: _Job) -> None:
         """這次沒準備成。這一帶要再準備一次，不必等人走滿重新準備的距離；準備途中走到的新位置也
@@ -850,5 +884,10 @@ class TourSession:
                 item.voice,
                 starts,
                 self._expires.get(item.candidate_id),
+                version_of(item.script),
+                tuple(
+                    LinkEvent(link.after, link.after_version, link.audio_seconds)
+                    for link in item.links
+                ),
             )
         )

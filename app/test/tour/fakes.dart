@@ -136,17 +136,25 @@ class FakeTourApi implements TourApi {
     return polled.removeAt(0);
   }
 
+  /// 這幾段（銜接句是「介紹<接在哪一段之後」）給指定的內容；沒列的給 id 的字。
+  final audio = <String, Uint8List>{};
+  Object? linkError;
+  Completer<void>? linkGate;
+
   @override
-  Future<Uint8List> downloadAudio(s, String id) async {
-    downloads.add(id);
+  Future<Uint8List> downloadAudio(s, String id, {String? after}) async {
+    final key = after == null ? id : '$id<$after';
+    downloads.add(key);
     await downloadGate?.future;
+    if (after != null) await linkGate?.future;
+    if (after != null && linkError != null) throw linkError!;
     final once = downloadErrorOnce;
     if (once != null) {
       downloadErrorOnce = null;
       throw once;
     }
     if (downloadError != null) throw downloadError!;
-    return Uint8List.fromList(id.codeUnits);
+    return audio[key] ?? Uint8List.fromList(id.codeUnits);
   }
 }
 
@@ -231,6 +239,7 @@ class FakeReminder implements StopReminder {
 
 class FakePlayer implements NarrationPlayer {
   final played = <String>[];
+  final bytes = <Uint8List>[];
   final events = <String>[];
 
   /// 每次 play 給的各句起點。
@@ -256,6 +265,7 @@ class FakePlayer implements NarrationPlayer {
   }) {
     unitStartsGiven.add(unitStarts);
     played.add(String.fromCharCodes(wav));
+    bytes.add(wav);
     events.add('play:$title');
     starts.add(start);
     focusReleasedAfter.add(releaseFocus);
@@ -347,6 +357,6 @@ class FakePhrases implements PhrasePlayer {
 
 class FakeTourApiFailingDownload extends FakeTourApi {
   @override
-  Future<Uint8List> downloadAudio(s, String id) async =>
+  Future<Uint8List> downloadAudio(s, String id, {String? after}) async =>
       throw TourApiException('gone');
 }

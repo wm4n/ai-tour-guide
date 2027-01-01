@@ -160,10 +160,15 @@ class JourneyMemory:
         return tuple(stop.name for stop in stops[-self._max_recent :])
 
     def just_told(self, now: float) -> tuple[Stop, ...]:
-        """同上，但只算剛講完不久的：給寫稿用，停下來吃頓飯之後就沒有什麼是「剛剛」的了。"""
+        """同上，但只算剛講完不久的：給寫銜接句用，停下來吃頓飯之後就沒有什麼是「剛剛」的了。"""
         stops = self._trip.stops if self._trip else []
         recent = [stop for stop in stops if now - stop.at <= JUST_TOLD_WINDOW_S]
         return tuple(recent[-self._max_recent :])
+
+    def last_script(self, place_id: str) -> str | None:
+        """這個地方最近一次講過的稿子（全文）。"""
+        told = self._visited.get(place_id, {}).get("told")
+        return told[-1]["script"] if told else None
 
     def last_told(self, *, since: float | None = None) -> tuple[str, str] | None:
         """這趟最近一段播完的介紹（地方名、截斷的稿子）。「再多說一點」要接著它講。

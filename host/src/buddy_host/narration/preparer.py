@@ -8,7 +8,7 @@ import logging
 import re
 import wave
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
@@ -17,7 +17,8 @@ from typing import Protocol
 from buddy_host.files import replacing
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
-from buddy_host.narration.freshness import only_today, says_just_now
+from buddy_host.narration.freshness import only_for_now, only_today, says_just_now
+from buddy_host.narration.links import EarlierStory, StoryLink, split_links, version_of
 from buddy_host.narration.prompt import (
     ScriptContext,
     build_script_request,
@@ -38,14 +39,20 @@ from buddy_host.places.models import BBox, Candidate, Location
 from buddy_host.places.ranking import DEFAULT_RADIUS_M, Ranked, rank
 from buddy_host.places.stories import with_articles
 from buddy_host.places.wikipedia import WikiArticle, WikiHit
-from buddy_host.speech.pipeline import SpeechResult
+from buddy_host.speech.pipeline import ChunkResult, SpeechResult
 from buddy_host.speech.pipeline import write_outputs as write_speech
 
 logger = logging.getLogger(__name__)
 
 
-# 一份寫好的稿子：內文、還沒改掉的非台灣用語、只限哪一天（同 `PreparedNarration.only_on`）
-_Written = tuple[str, list[Finding], str | None]
+@dataclass(frozen=True)
+class _Written:
+    """一份寫好的稿子。"""
+
+    script: str  # 空的＝沒有故事可講
+    issues: list[Finding] = field(default_factory=list)  # 還沒改掉的非台灣用語
+    only_on: str | None = None  # 同 `PreparedNarration.only_on`
+    links: tuple[StoryLink, ...] = ()  # 還沒合成的
 
 
 class OverpassLike(Protocol):
@@ -92,6 +99,11 @@ class PreparedNarration:
     lon: float
     voice: str = DEFAULT_VOICE_KEY  # 音檔是哪個聲音（聲音鍵）
     only_on: str | None = None  # 稿子只有這一天說才對（ISO 日期）；None＝哪一天都行
+    links: tuple[StoryLink, ...] = ()  # 剛聽完某一段時，先說的那一句
+
+
+def _all_said(chunks: list[ChunkResult]) -> bool:
+    return all(chunk.status != "skipped" and _all_said(chunk.pieces) for chunk in chunks)
 
 
 def _safe(candidate_id: str) -> str:
@@ -113,23 +125,13 @@ def _readable_seconds(path: Path) -> float | None:
 
 @dataclass(frozen=True)
 class _Unvoiced:
-    """寫好了、還沒做成聲音的稿子。磁碟滿時存不進快取，等重試時「剛講過什麼」也可能變了、快取的
-    指紋對不上；為此重寫只是白花一次 Claude。"""
+    """寫好了、還沒做成聲音的稿子。磁碟滿時存不進快取；為此重寫只是白花一次 Claude。"""
 
-    # 要完全相同才能用：哪一趟（稿子會說「剛剛的 A」）、個性檔、這裡講過的稿子、旅人狀態
-    fits: tuple
-    script: str
-    issues: list[Finding]
-    recent_topics: tuple[str, ...]  # 寫稿時「這趟剛介紹過」的
-    only_on: str | None
+    fits: tuple  # 要完全相同才能用：哪一趟、個性檔、這裡講過的稿子、旅人狀態
+    written: _Written
 
-    def still_true(self, fits: tuple, recent_topics: tuple[str, ...], today: str | None) -> bool:
-        """之後又講了別的地方沒關係；說「剛剛的 A」的，A 要還是剛講過的。"""
-        return (
-            self.fits == fits
-            and self.only_on in (None, today)
-            and (not says_just_now(self.script) or set(self.recent_topics) <= set(recent_topics))
-        )
+    def still_true(self, fits: tuple, today: str | None) -> bool:
+        return self.fits == fits and self.written.only_on in (None, today)
 
 
 def _read_meta(path: Path) -> dict | None:
@@ -151,14 +153,19 @@ def _fingerprint(
     persona: str,
     told_before: tuple[str, ...],
     traveler_key: str,
-    recent_topics: tuple[str, ...],
 ) -> str:
-    # 個性檔、「講過什麼」、「這趟剛講過什麼」或使用者的狀態變了，舊稿就不能再用
-    # （設計文件 6.2：改了下次呼叫就生效；稿子會寫「剛剛的 A」，不能用在沒去過 A 的另一趟）
-    payload = json.dumps(
-        [persona, list(told_before), traveler_key, list(recent_topics)], ensure_ascii=False
-    )
+    # 個性檔、這裡講過什麼或使用者的狀態變了，舊稿就不能再用（設計文件 6.2：改了下次呼叫就生效）。
+    # 前面聽過哪些不算：那只影響銜接句，播的時候才決定要不要用。最後的空清單以前是「這趟剛講過
+    # 什麼」，留著讓已經寫好的稿子繼續能用
+    payload = json.dumps([persona, list(told_before), traveler_key, []], ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _links_in(meta: dict) -> tuple[StoryLink, ...]:
+    return tuple(
+        StoryLink(link["after"], link["line"], link["after_version"])
+        for link in meta.get("links", [])
+    )
 
 
 def _local_date(traveler: TravelerContext | None) -> date | None:
@@ -221,7 +228,7 @@ class AreaPreparer:
         *,
         exclude_ids: Collection[str] = (),
         recent_themes: Collection[str] = (),
-        recent_topics: tuple[str, ...] = (),
+        earlier: tuple[EarlierStory, ...] = (),
         told_before: Mapping[str, tuple[str, ...]] | None = None,
         traveler: TravelerContext | None = None,
         on_ready: Callable[[PreparedNarration], None] | None = None,
@@ -237,6 +244,8 @@ class AreaPreparer:
         on_written：Claude 真的寫成一段稿就呼叫（用快取的不算），呼叫端藉此知道 Claude 是好的。
         on_voiced：真的合成並存好一段就呼叫（用快取的不算），同理。
         on_unvoiced：有稿子、但合成或存檔失敗的那一段（沒有音檔）；之後交給 `revoice` 就能補做。
+        earlier：這趟前面的幾段（剛聽完的、等著播的），寫稿時看得到內容，有關的會寫成 `links`；
+        同一批先寫好的也會加進去。
         trip：哪一趟；沒做成聲音的稿子只留給同一趟用。
         limit：這次最多幾段；不給就用建立時的設定。
         only_ids：只準備這幾個地方（稿子過期要重寫的），不順便挑別的。
@@ -277,30 +286,30 @@ class AreaPreparer:
             )
             for item in ranked
         }
-        prints = {
-            item.candidate.id: _fingerprint(*fits[item.candidate.id][1:], tuple(recent_topics))
-            for item in ranked
-        }
+        prints = {item.candidate.id: _fingerprint(*fits[item.candidate.id][1:]) for item in ranked}
         kept = {
-            item.candidate.id: (unvoiced.script, unvoiced.issues, unvoiced.only_on)
+            item.candidate.id: unvoiced.written
             for item in ranked
             if (unvoiced := self._unvoiced.get(item.candidate.id))
-            and unvoiced.still_true(fits[item.candidate.id], tuple(recent_topics), today)
+            and unvoiced.still_true(fits[item.candidate.id], today)
         }
         # 稿子還能用的不必再寫（有這個聲音的音檔就直接用，沒有就拿舊稿重新合成）；其餘的稿子
         # 一份接一份寫，後面的才看得到前面怎麼開頭收尾；寫下一份時，前一份已經在合成
         scripts: dict[str, asyncio.Task[_Written]] = {}
         previous: asyncio.Task | None = None
+        before = list(earlier)  # 寫好一份就加一份，後面的才接得到
         for item in ranked:
             id = item.candidate.id
-            if id in kept or self._cached_script(item.candidate, prints[id], today) is not None:
+            ready = kept.get(id) or self._cached_script(item.candidate, prints[id], today)
+            if ready is not None:
+                before.append(EarlierStory(id, item.candidate.name, ready.script))
                 continue
             previous = scripts[id] = asyncio.create_task(
                 self._write_script(
                     item,
                     location,
                     persona,
-                    recent_topics,
+                    before,
                     told.get(id, ()),
                     traveler,
                     trip,
@@ -320,7 +329,7 @@ class AreaPreparer:
                         on_ready(hit)
                     continue
                 try:
-                    script, issues, only_on = (
+                    written = (
                         kept.get(item.candidate.id)
                         or self._cached_script(item.candidate, fingerprint, today)
                         or await scripts[item.candidate.id]
@@ -333,31 +342,30 @@ class AreaPreparer:
                     continue
                 no_story = item.candidate.id in self._teller.without_story(trip)
                 skipped += no_story
-                if on_written and item.candidate.id in scripts and (script or no_story):
+                if on_written and item.candidate.id in scripts and (written.script or no_story):
                     on_written()
-                if not script:
+                if not written.script:
                     continue
                 if item.candidate.wiki_title:
                     self._teller.told_article(item.candidate.wiki_title, item.candidate.id, trip)
                 candidate = item.candidate
-                self._unvoiced[candidate.id] = _Unvoiced(
-                    fits[candidate.id], script, issues, tuple(recent_topics), only_on
-                )
+                self._unvoiced[candidate.id] = _Unvoiced(fits[candidate.id], written)
                 base = PreparedNarration(  # 音檔與秒數由合成填上
                     candidate.id,
                     candidate.name,
-                    script,
+                    written.script,
                     Path(),
                     self._meta_path(candidate),
                     0.0,
                     round(item.distance_m, 1),
                     candidate.lat,
                     candidate.lon,
-                    only_on=only_on,
+                    only_on=written.only_on,
+                    links=written.links,
                 )
                 try:
                     # 先存稿再合成：合成失敗或換了聲音，之後都只要重新合成、不必再找 Claude
-                    self._save_script(item, script, fingerprint, issues, only_on)
+                    self._save_script(item, written, fingerprint)
                     made = await self._synthesize(base)
                 except Exception:  # 只略過這一段：同一批其他段的 Claude 呼叫已經送出去了
                     logger.exception("合成或存檔失敗：%s", candidate.name)
@@ -462,10 +470,12 @@ class AreaPreparer:
     def _cached_meta(
         self, candidate: Candidate, fingerprint: str, today: str | None
     ) -> dict | None:
-        """稿子還能用的快取（指紋相同，提到今天或節慶的還要是同一天）；與聲音無關，音檔是否存在
-        另外判斷。"""
+        """稿子還能用的快取（指紋相同，提到今天或節慶的還要是同一天；漏寫「剛剛」的不再用，換個時候
+        聽就錯了）；與聲音無關，音檔是否存在另外判斷。"""
         meta = _read_meta(self._meta_path(candidate))
         if not meta or meta.get("fingerprint") != fingerprint:
+            return None
+        if says_just_now(meta.get("script") or ""):
             return None
         return meta if meta.get("only_on") in (None, today) else None  # 舊檔沒有這個欄位
 
@@ -480,7 +490,7 @@ class AreaPreparer:
         return PreparedNarration(
             candidate.id, meta["name"], meta["script"], wav, self._meta_path(candidate),
             seconds, meta["distance_m"], candidate.lat, candidate.lon, voice_key,
-            meta.get("only_on"),
+            meta.get("only_on"), self._voiced_links(candidate.id, _links_in(meta), voice_key),
         )  # fmt: skip
 
     def _cached_audio(self, item: PreparedNarration) -> PreparedNarration | None:
@@ -490,7 +500,25 @@ class AreaPreparer:
         seconds = _readable_seconds(wav)
         if seconds is None or meta is None or meta.get("script") != item.script:
             return None
-        return dataclasses.replace(item, wav_path=wav, audio_seconds=seconds, voice=self.voice_key)
+        links = self._voiced_links(item.candidate_id, _links_in(meta), self.voice_key)
+        return dataclasses.replace(
+            item, wav_path=wav, audio_seconds=seconds, voice=self.voice_key, links=links
+        )
+
+    def _link_wav_path(self, candidate_id: str, line: str, voice_key: str) -> Path:
+        """檔名跟著句子走：不會拿到別句的聲音。"""
+        return self._out_dir / voice_key / f"{_safe(candidate_id)}.link-{version_of(line)}.wav"
+
+    def _voiced_links(
+        self, candidate_id: str, links: tuple[StoryLink, ...], voice_key: str
+    ) -> tuple[StoryLink, ...]:
+        """這個聲音已經有音檔的銜接句；沒有的就不接，不為了一句話重做整段。"""
+        wavs = [self._link_wav_path(candidate_id, link.line, voice_key) for link in links]
+        return tuple(
+            dataclasses.replace(link, wav_path=wav, audio_seconds=seconds)
+            for link, wav in zip(links, wavs, strict=True)
+            if (seconds := _readable_seconds(wav))
+        )
 
     def _discard_audio_of_other_scripts(self, candidate: Candidate, script: str) -> None:
         """稿子重寫了（或舊稿根本沒存成）：各聲音底下用舊稿合成的音檔作廢，不然切回那個聲音會播出
@@ -503,6 +531,8 @@ class AreaPreparer:
                 stem = _safe(candidate.id)
                 for suffix in (".wav", ".log.json"):
                     (voice_dir / f"{stem}{suffix}").unlink(missing_ok=True)
+                for link in voice_dir.glob(f"{stem}.link*"):
+                    link.unlink(missing_ok=True)
 
     def _cached_script(
         self, candidate: Candidate, fingerprint: str, today: str | None
@@ -512,27 +542,31 @@ class AreaPreparer:
         if meta is None or not meta.get("script"):
             return None
         issues = [Finding(i["term"], i["suggestion"]) for i in meta.get("wording_issues", [])]
-        return meta["script"], issues, meta.get("only_on")
+        return _Written(meta["script"], issues, meta.get("only_on"), _links_in(meta))
 
-    async def _ask(self, request: LlmRequest, min_chars: int) -> str:
-        """寫一份稿子，去掉不該念出來的結尾。`min_chars`：這份稿子的字數下限。"""
-        script = without_nagging_end((await self._llm.run(request)).text)
+    async def _ask(
+        self, request: LlmRequest, min_chars: int, earlier: tuple[EarlierStory, ...]
+    ) -> tuple[str, tuple[StoryLink, ...]]:
+        """寫一份稿子，分出銜接句，去掉不該念出來的結尾。`min_chars`：這份稿子的字數下限。"""
+        story, links = split_links((await self._llm.run(request)).text, earlier)
+        script = without_nagging_end(story)
         if is_skip(script):
-            return script
-        return without_nagging_end(without_question_end(script, min_chars=min_chars))
+            return script, ()
+        return without_nagging_end(without_question_end(script, min_chars=min_chars)), links
 
     async def _write_script(
         self,
         item: Ranked,
         location: Location,
         persona: str,
-        recent_topics: tuple[str, ...],
+        before: list[EarlierStory],
         told_before: tuple[str, ...],
         traveler: TravelerContext | None,
         trip: float | None,
         after: asyncio.Task | None = None,
     ) -> _Written:
-        """`after`：同一批的前一份，等它寫完（或失敗）才開始。沒有故事可講時回空字串。"""
+        """`after`：同一批的前一份，等它寫完（或失敗）才開始。沒有故事可講時稿子是空的。
+        `before`：前面的幾段；寫好之後把自己加進去。"""
         candidate = item.candidate
 
         async def previous_done() -> None:
@@ -543,13 +577,14 @@ class AreaPreparer:
         district, _ = await asyncio.gather(
             self._districts.at(candidate.lat, candidate.lon), previous_done()
         )
+        earlier = tuple(story for story in before if story.id != candidate.id)
         context = ScriptContext(
             candidate=candidate,
             wiki_extract=candidate.wiki_extract,
             distance_m=item.distance_m,
             bearing_relative_deg=_relative_bearing(location, item.bearing_deg),
             told_before=told_before,
-            recent_topics=recent_topics,
+            earlier=earlier,
             traveler=traveler,
             district=district,
         )
@@ -563,37 +598,44 @@ class AreaPreparer:
             brief=brief,
         )
         min_chars, _ = script_chars(context, brief)
-        script = await self._ask(request(), min_chars)
+        script, links = await self._ask(request(), min_chars, earlier)
         issues = find_issues(script, self._terms)
         for _ in range(self._max_rewrites):
             if not script or not issues:
                 break
-            script = await self._ask(request(revise=(script, issues)), min_chars)
+            # 銜接句用第一次寫的：重寫只是換用語
+            script, _ = await self._ask(request(revise=(script, issues)), min_chars, earlier)
             issues = find_issues(script, self._terms)
         if is_skip(script):
             logger.info("沒有故事可講，略過：%s", candidate.name)
             self._teller.no_story(candidate.id, trip)
-            return "", [], None
+            return _Written("")
         if script:
             self._teller.wrote(script, trip)
+            before.append(EarlierStory(candidate.id, candidate.name, script))
         if issues:
             logger.warning("%s 的稿子仍有非台灣用語：%s", candidate.name, issues)
         day = _local_date(traveler)
         only_on = day.isoformat() if day and only_today(script, day) else None
-        return script, issues, only_on
+        # 一句話不值得再請 Claude 重寫：用語有問題、或以後再用會說錯時間的就不要了
+        today = day or datetime.now().date()
+        links = tuple(
+            link
+            for link in links
+            if not find_issues(link.line, self._terms) and not only_for_now(link.line, today)
+        )
+        return _Written(script, issues, only_on, links)
 
     def _save_script(
         self,
         item: Ranked,
-        script: str,
+        written: _Written,
         fingerprint: str,
-        issues: list[Finding],
-        only_on: str | None,
     ) -> None:
         """稿子與指紋（每個景點一份、與聲音無關）；稿子換了，各聲音的舊音檔一起作廢。"""
         candidate = item.candidate
         meta_path = self._meta_path(candidate)
-        self._discard_audio_of_other_scripts(candidate, script)
+        self._discard_audio_of_other_scripts(candidate, written.script)
         meta = {
             "candidate_id": candidate.id,
             "name": candidate.name,
@@ -603,10 +645,16 @@ class AreaPreparer:
             "distance_m": round(item.distance_m, 1),
             "bearing_deg": round(item.bearing_deg, 1),
             "score": round(item.score, 3),
-            "script": script,
+            "script": written.script,
+            "links": [
+                {"after": link.after, "after_version": link.after_version, "line": link.line}
+                for link in written.links
+            ],
             "fingerprint": fingerprint,
-            "only_on": only_on,
-            "wording_issues": [{"term": f.term, "suggestion": f.suggestion} for f in issues],
+            "only_on": written.only_on,
+            "wording_issues": [
+                {"term": f.term, "suggestion": f.suggestion} for f in written.issues
+            ],
             "prepared_at": datetime.now(UTC).isoformat(),
         }
         meta_path.parent.mkdir(parents=True, exist_ok=True)
@@ -622,6 +670,7 @@ class AreaPreparer:
         while True:
             epoch, voice_key = self._voice_epoch, self.voice_key
             speech = await asyncio.to_thread(self._speech.run, base.script)
+            links = await self._say_links(base)
             if epoch == self._voice_epoch:
                 break
         if speech.audio_seconds <= 0:
@@ -629,6 +678,32 @@ class AreaPreparer:
         self._voice_is_slow = speech.wall_seconds > SLOW_VOICE * speech.audio_seconds
         wav = self._wav_path(base.candidate_id, voice_key)
         write_speech(speech, wav.parent, wav.stem)  # 音檔與合成紀錄依聲音分開
+        for link, said in zip(base.links, links, strict=True):
+            if said is None:
+                continue
+            path = self._link_wav_path(base.candidate_id, link.line, voice_key)
+            try:
+                write_speech(said, path.parent, path.stem)
+            except Exception:  # 磁碟滿：故事已經存好了，照常發布
+                logger.exception("銜接句存檔失敗：%s", base.name)
         return dataclasses.replace(
-            base, wav_path=wav, audio_seconds=round(speech.audio_seconds, 2), voice=voice_key
+            base,
+            wav_path=wav,
+            audio_seconds=round(speech.audio_seconds, 2),
+            voice=voice_key,
+            links=self._voiced_links(base.candidate_id, base.links, voice_key),
         )
+
+    async def _say_links(self, base: PreparedNarration) -> list[SpeechResult | None]:
+        """合成銜接句；做不成、或漏了字的是 None：少一句銜接沒關係，不能拖累故事。"""
+        said: list[SpeechResult | None] = []
+        for link in base.links:
+            try:
+                speech = await asyncio.to_thread(self._speech.run, link.line)
+            except Exception:
+                logger.exception("合成銜接句失敗：%s", base.name)
+                said.append(None)
+                continue
+            usable = speech.audio_seconds > 0 and _all_said(speech.chunks)
+            said.append(speech if usable else None)
+        return said

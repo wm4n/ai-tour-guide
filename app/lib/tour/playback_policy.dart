@@ -25,6 +25,31 @@ class PositionFix {
       PositionFix(lat: lat, lon: lon, time: now, heading: heading);
 }
 
+/// 銜接句：剛聽完 [after] 那個地方的 [version] 那一份稿子時，先說這一句再開始講。
+class NarrationLink {
+  const NarrationLink({
+    required this.after,
+    required this.version,
+    required this.audioSeconds,
+  });
+
+  final String after;
+
+  /// 同一個地方會換個角度重寫：講的是這一份稿子的內容。
+  final String version;
+  final double audioSeconds;
+
+  @override
+  bool operator ==(Object other) =>
+      other is NarrationLink &&
+      other.after == after &&
+      other.version == version &&
+      other.audioSeconds == audioSeconds;
+
+  @override
+  int get hashCode => Object.hash(after, version, audioSeconds);
+}
+
 /// 主機通知「這一段準備好了」。
 class NarrationInfo {
   const NarrationInfo({
@@ -37,6 +62,8 @@ class NarrationInfo {
     this.unitStarts = const [],
     this.voice,
     this.freshFor,
+    this.scriptVersion,
+    this.links = const [],
   });
 
   factory NarrationInfo.fromJson(Map<String, dynamic> json) => NarrationInfo(
@@ -52,6 +79,15 @@ class NarrationInfo {
     ],
     voice: json['voice'] as String?,
     freshFor: _freshFor(json),
+    scriptVersion: json['script_version'] as String?,
+    links: [
+      for (final link in json['links'] as List? ?? const [])
+        NarrationLink(
+          after: link['after'] as String,
+          version: link['after_version'] as String,
+          audioSeconds: (link['audio_seconds'] as num).toDouble(),
+        ),
+    ],
   );
 
   /// 舊主機沒說稿子會不會過期：當作 30 分鐘。
@@ -77,12 +113,20 @@ class NarrationInfo {
   /// 稿子從拿到起多久內不會說錯（「剛剛的某某」、時段會過期）；null＝一直都對。
   final Duration? freshFor;
 
+  /// 是哪一份稿子；舊主機沒給就是 null。
+  final String? scriptVersion;
+
+  /// 可以接在哪幾段之後；舊主機沒給就是空的。
+  final List<NarrationLink> links;
+
   /// 內容相同、手上的音檔可以沿用（主機重啟後會把同一份重新發布）。
   bool hasSameAudio(NarrationInfo other) =>
       id == other.id &&
       voice == other.voice &&
+      scriptVersion == other.scriptVersion &&
       audioSeconds == other.audioSeconds &&
-      listEquals(unitStarts, other.unitStarts);
+      listEquals(unitStarts, other.unitStarts) &&
+      listEquals(links, other.links);
 }
 
 class QueuedNarration {

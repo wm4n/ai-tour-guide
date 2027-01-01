@@ -83,6 +83,7 @@ Future<Harness> makeHarness({
   PlaybackPolicy? policy, // 沒給就照目前走路／開車選
   Duration reportInterval = Duration.zero,
   Map<String, Object> stored = const {},
+  Duration? linkWait,
 }) async {
   SharedPreferences.setMockInitialValues({
     if (configured) 'host.url': 'http://h:1',
@@ -105,6 +106,7 @@ Future<Harness> makeHarness({
       if (policy != null) playbackPolicyProvider.overrideWithValue(policy),
       tourTickIntervalProvider.overrideWithValue(const Duration(hours: 1)),
       locationReportIntervalProvider.overrideWithValue(reportInterval),
+      if (linkWait != null) linkWaitProvider.overrideWithValue(linkWait),
     ],
   );
   addTearDown(h.container.dispose);

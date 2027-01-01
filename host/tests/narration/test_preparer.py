@@ -12,13 +12,20 @@ import pytest
 
 from buddy_host.llm.models import LlmResult
 from buddy_host.llm.quota import QuotaGate
-from buddy_host.narration.preparer import AreaPreparer, ScriptsFailedError, VoicesFailedError
+from buddy_host.narration import preparer as preparer_module
+from buddy_host.narration.links import EarlierStory
+from buddy_host.narration.preparer import (
+    AreaPreparer,
+    ScriptsFailedError,
+    VoicesFailedError,
+    _Written,
+)
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.places.district import District
 from buddy_host.places.models import Candidate, Location
 from buddy_host.places.ranking import Ranked
 from buddy_host.places.wikipedia import WikiArticle, WikiHit
-from buddy_host.speech.pipeline import SpeechResult
+from buddy_host.speech.pipeline import ChunkResult, SpeechResult
 from buddy_host.tour.session import TourFix, TourSession
 
 HERE = Location(25.0553, 121.5098, heading_deg=0.0)
@@ -514,16 +521,222 @@ async def test_on_ready_fires_for_each_narration_in_order_including_cache_hits(t
     assert [p.name for p in result] == seen
 
 
-async def test_what_was_just_covered_reaches_the_prompt_and_invalidates_the_cache(tmp_path):
+def told(name, script="甲的故事。"):
+    return EarlierStory(f"osm:node:{name}", name, script)
+
+
+AFTERNOON = TravelerContext(
+    local_time=datetime(2026, 10, 20, 15, 0, tzinfo=timezone(timedelta(hours=8)))
+)
+LINK = "剛剛甲那裡的老闆，年輕時就住在這裡。"
+
+
+async def test_earlier_stories_reach_the_prompt_without_invalidating_the_cache(tmp_path):
     preparer, parts = make(tmp_path, [osm("霞海城隍廟", 100)], limit=1)
-    await preparer.prepare(HERE)
-    await preparer.prepare(HERE)
-    assert len(parts["llm"].requests) == 1  # 同樣的狀況：快取命中
+    await preparer.prepare(HERE, earlier=(told("龍山寺", "龍山寺的故事。"),))
+    assert "龍山寺的故事。" in parts["llm"].requests[0].prompt
 
-    await preparer.prepare(HERE, recent_topics=("龍山寺",))
+    await preparer.prepare(HERE, earlier=(told("別的地方"),))
+    await preparer.prepare(HERE)
 
-    assert len(parts["llm"].requests) == 2  # 稿子會寫「剛剛的龍山寺」，不能沿用沒去過那裡的舊稿
-    assert "龍山寺" in parts["llm"].requests[-1].prompt
+    assert len(parts["llm"].requests) == 1  # 故事本身不提別的地方，走哪條路來都能用
+
+
+async def test_a_link_becomes_its_own_audio_and_is_not_in_the_story(tmp_path):
+    llm = FakeLlm(f"這是故事。\n\n銜接1：{LINK}")
+    preparer, parts = make(tmp_path, [osm("B", 100)], llm=llm)
+
+    [made] = await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    assert made.script == "這是故事。"
+    assert parts["speech"].texts == ["這是故事。", LINK]
+    [link] = made.links
+    assert (link.after, link.line, link.audio_seconds) == ("osm:node:甲", LINK, 3.0)
+    assert link.after_version == told("甲").version
+    assert link.wav_path.exists() and link.wav_path != made.wav_path
+    assert len(llm.requests) == 1  # 同一次呼叫寫好
+
+
+async def test_the_next_story_of_the_same_batch_can_link_to_the_one_before(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100), osm("B", 200)])
+
+    await preparer.prepare(HERE)
+
+    first, second = (request.prompt for request in parts["llm"].requests)
+    assert "銜接" not in first
+    assert "[1] A" in second and "你好，這是介紹稿。" in second
+
+
+async def test_a_cached_story_of_the_batch_can_be_linked_to_too(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100), osm("B", 200)], limit=1)
+    await preparer.prepare(HERE)
+
+    await preparer.prepare(HERE, limit=2)
+
+    assert "[1] A" in parts["llm"].requests[-1].prompt
+
+
+async def test_a_story_being_rewritten_is_not_linked_to_its_own_old_script(tmp_path):
+    preparer, parts = make(tmp_path, [osm("A", 100)])
+
+    await preparer.prepare(HERE, earlier=(told("A", "舊的A。"),))
+
+    assert "舊的A。" not in parts["llm"].requests[0].prompt
+
+
+async def test_links_come_back_from_the_cache(tmp_path):
+    llm = FakeLlm(f"這是故事。\n銜接1：{LINK}")
+    preparer, parts = make(tmp_path, [osm("B", 100)], llm=llm)
+    [made] = await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    again, others = make(tmp_path, [osm("B", 100)])
+    assert await again.prepare(HERE) == [made]
+    assert others["llm"].requests == [] and others["speech"].texts == []
+
+
+async def test_changing_the_voice_redoes_the_links_in_the_new_voice(tmp_path):
+    llm = FakeLlm(f"這是故事。\n銜接1：{LINK}")
+    preparer, parts = make(tmp_path, [osm("B", 100)], llm=llm)
+    made = await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    preparer.voice_key = "M1@1"
+    [redone] = await preparer.revoice(made)
+
+    assert parts["speech"].texts[2:] == ["這是故事。", LINK]
+    assert redone.links[0].wav_path.parent == redone.wav_path.parent
+    assert redone.links[0].wav_path != made[0].links[0].wav_path
+    assert await preparer.revoice([redone]) == [redone]  # 都有了，不必再做
+    assert len(parts["speech"].texts) == 4
+
+
+class LinkBreaks(FakeSpeech):
+    def __init__(self, result):
+        super().__init__()
+        self.result = result
+
+    def run(self, text):
+        made = super().run(text)
+        if text != LINK:
+            return made
+        if isinstance(self.result, Exception):
+            raise self.result
+        return dataclasses.replace(made, **self.result)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        RuntimeError("壞了"),
+        {"audio": np.zeros(0, dtype=np.float32)},
+        {"chunks": [ChunkResult(LINK, "skipped")]},
+        {"chunks": [ChunkResult(LINK, "split", pieces=[ChunkResult(LINK, "skipped")])]},
+    ],
+    ids=["error", "silent", "skipped", "partly-skipped"],
+)
+async def test_a_link_that_cannot_be_voiced_does_not_cost_the_story(tmp_path, result):
+    llm = FakeLlm(f"這是故事。\n銜接1：{LINK}")
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=llm, speech=LinkBreaks(result))
+
+    [made] = await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    assert made.wav_path.exists() and made.links == ()
+
+
+async def test_a_link_with_mainland_wording_is_dropped_without_a_rewrite(tmp_path):
+    llm = FakeLlm("這是故事。\n銜接1：剛剛甲那裡的視頻，就是在這裡拍的。")
+    preparer, parts = make(tmp_path, [osm("B", 100)], llm=llm)
+
+    [made] = await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    assert made.links == () and len(llm.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "second", ["新的故事。", f"新的故事。\n銜接1：{LINK}"], ids=["without", "with"]
+)
+async def test_a_link_survives_a_rewrite_of_the_story_for_its_wording(tmp_path, second):
+    class Rewrites(FakeLlm):
+        async def run(self, request, on_text=None):
+            self.text = second if self.requests else f"這段視頻。\n銜接1：{LINK}"
+            return await super().run(request, on_text)
+
+    llm = Rewrites()
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=llm)
+
+    [made] = await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    assert len(llm.requests) == 2 and made.script == "新的故事。"
+    assert [link.line for link in made.links] == [LINK]
+
+
+@pytest.mark.parametrize(
+    "line", ["剛剛甲那位老闆，今天晚上也會來這裡拜拜。", "剛剛甲那位老闆，傍晚會走到這裡。"]
+)
+async def test_a_link_that_is_only_true_for_now_is_dropped(tmp_path, line):
+    """銜接句跟著稿子存著，可能好幾天後才用到。"""
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=FakeLlm(f"這是故事。\n銜接1：{line}"))
+
+    [made] = await preparer.prepare(HERE, earlier=(told("甲"),), traveler=AFTERNOON)
+
+    assert made.links == ()
+
+
+async def test_a_link_that_cannot_be_saved_does_not_cost_the_story(tmp_path, monkeypatch):
+    llm = FakeLlm(f"這是故事。\n銜接1：{LINK}")
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=llm)
+    real = preparer_module.write_speech
+
+    def disk_full(speech, out_dir, name):
+        if ".link" in name:
+            raise OSError("No space left on device")
+        return real(speech, out_dir, name)
+
+    monkeypatch.setattr(preparer_module, "write_speech", disk_full)
+
+    [made] = await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    assert made.wav_path.exists() and made.links == ()
+
+
+async def test_links_keep_their_own_audio_when_one_could_not_be_voiced(tmp_path):
+    other = "剛剛乙那位老師，也在這裡教過書。"
+    llm = FakeLlm(f"這是故事。\n銜接1：{LINK}\n銜接2：{other}")
+    speech = LinkBreaks(RuntimeError("壞了"))
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=llm, speech=speech)
+    both = (told("甲"), told("乙"))
+    [made] = await preparer.prepare(HERE, earlier=both)
+    [link] = made.links
+    assert link.line == other
+
+    preparer.voice_key = "M1@1"
+    await preparer.revoice([made])
+    preparer.voice_key = "F2@1"
+
+    [again] = await preparer.prepare(HERE, earlier=both)
+    assert again.links == (link,)
+
+
+async def test_a_script_that_still_says_just_now_is_never_reused(tmp_path):
+    llm = FakeLlm("這間廟跟剛剛那間不一樣。")
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=llm)
+    await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    llm.text = "這間廟有兩百年了。"
+    [made] = await preparer.prepare(HERE, only_ids={"osm:node:B"})
+
+    assert made.script == "這間廟有兩百年了。"
+
+
+async def test_a_new_script_discards_the_old_link_audio(tmp_path):
+    llm = FakeLlm(f"這是故事。\n銜接1：{LINK}")
+    preparer, _ = make(tmp_path, [osm("B", 100)], llm=llm)
+    [old] = await preparer.prepare(HERE, earlier=(told("甲"),))
+
+    llm.text = "換個角度的故事。"
+    [new] = await preparer.prepare(HERE, told_before={"osm:node:B": ("講過了",)})
+
+    assert new.links == ()
+    assert not old.links[0].wav_path.exists()
 
 
 async def test_the_journey_summary_in_the_prompt_stays_within_its_caps(tmp_path):
@@ -547,9 +760,7 @@ async def test_the_journey_summary_in_the_prompt_stays_within_its_caps(tmp_path)
     journey.begin(20_000_000.0)
     preparer, parts = make(tmp_path, [candidate], limit=1)
 
-    await preparer.prepare(
-        HERE, recent_topics=journey.recent_topics(), told_before=journey.told_before()
-    )
+    await preparer.prepare(HERE, told_before=journey.told_before())
 
     prompt = parts["llm"].requests[0].prompt
     told_lines = [line for line in prompt.splitlines() if line.startswith("- 第")]
@@ -1036,27 +1247,22 @@ async def test_audio_cut_short_by_a_full_disk_is_not_taken_for_a_finished_one(
 
 
 async def test_hearing_another_place_before_the_retry_does_not_rewrite_the_script(tmp_path):
-    """等重試的時候別段介紹播完了，「剛講過什麼」因此變了：稿子才剛寫好，照用。"""
-    preparer, parts = make(tmp_path, [osm("A", 100)], speech=FlakySpeech(failures=2))
+    """等重試的時候別段介紹播完了：稿子才剛寫好，照用，銜接句也還在。"""
+    llm = FakeLlm(f"這是故事。\n銜接1：{LINK}")
+    preparer, parts = make(tmp_path, [osm("A", 100)], llm=llm, speech=FlakySpeech(failures=1))
 
     with pytest.raises(VoicesFailedError):
-        await preparer.prepare(HERE, recent_topics=("甲",))
-    with pytest.raises(VoicesFailedError):
-        await preparer.prepare(HERE, recent_topics=("甲", "乙"))
-    [made] = await preparer.prepare(HERE, recent_topics=("甲", "乙", "丙"))
-    assert len(parts["llm"].requests) == 1
+        await preparer.prepare(HERE, earlier=(told("甲"),))
+    [made] = await preparer.prepare(HERE, earlier=(told("甲"), told("乙")))
 
-    # 做好之後照一般的快取規則
-    assert await preparer.prepare(HERE, recent_topics=("甲", "乙", "丙")) == [made]
     assert len(parts["llm"].requests) == 1
-    await preparer.prepare(HERE, recent_topics=("丁",))
-    assert len(parts["llm"].requests) == 2
+    assert [link.after for link in made.links] == ["osm:node:甲"]
 
 
 @pytest.mark.parametrize(
     "change",
     [
-        {"trip": 2.0, "recent_topics": ("乙", "甲")},  # 新的一趟：稿子可能說「剛剛的…」
+        {"trip": 2.0},
         {"traveler": TravelerContext(with_children=True)},
         {"told_before": {"osm:node:A": ("上次講過",)}},
     ],
@@ -1064,37 +1270,15 @@ async def test_hearing_another_place_before_the_retry_does_not_rewrite_the_scrip
 )
 async def test_an_unvoiced_script_is_rewritten_when_it_no_longer_fits(tmp_path, change):
     preparer, parts = make(tmp_path, [osm("A", 100)], speech=FlakySpeech(failures=1))
-    before = {"recent_topics": ("甲",), "traveler": TravelerContext(), "trip": 1.0}
+    before = {"traveler": TravelerContext(), "trip": 1.0}
     with pytest.raises(VoicesFailedError):
         await preparer.prepare(HERE, **before)
+    for meta in (tmp_path / "out").glob("*.meta.json"):
+        meta.unlink()  # 稿子也沒存成：只剩記憶體裡的那一份
 
     await preparer.prepare(HERE, **{**before, **change})
 
     assert len(parts["llm"].requests) == 2
-
-
-async def test_an_unvoiced_script_about_just_now_is_rewritten_once_that_is_long_ago(tmp_path):
-    preparer, parts = make(tmp_path, [osm("A", 100)], speech=FlakySpeech(failures=2))
-    parts["llm"].text = "跟剛剛的甲不一樣"
-    with pytest.raises(VoicesFailedError):
-        await preparer.prepare(HERE, recent_topics=("甲",))
-    with pytest.raises(VoicesFailedError):
-        await preparer.prepare(HERE, recent_topics=("甲", "乙"))  # 甲還是剛剛的
-    assert len(parts["llm"].requests) == 1
-
-    await preparer.prepare(HERE, recent_topics=("乙",))
-
-    assert len(parts["llm"].requests) == 2
-
-
-async def test_an_unvoiced_script_that_mentions_no_other_place_stays_usable(tmp_path):
-    preparer, parts = make(tmp_path, [osm("A", 100)], speech=FlakySpeech(failures=1))
-    with pytest.raises(VoicesFailedError):
-        await preparer.prepare(HERE, recent_topics=("甲",))
-
-    await preparer.prepare(HERE, recent_topics=())  # 停很久，甲不算剛講過了
-
-    assert len(parts["llm"].requests) == 1
 
 
 async def test_only_the_asked_for_place_is_prepared(tmp_path):
@@ -1206,10 +1390,8 @@ async def test_the_script_file_is_replaced_in_one_step(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         preparer._save_script(
             Ranked(osm("A", 100), score=1.0, distance_m=100.0, bearing_deg=0.0),
-            "新的稿子",
+            _Written("新的稿子"),
             "新的指紋",
-            [],
-            only_on=None,
         )
 
     assert made.meta_path.read_bytes() == before

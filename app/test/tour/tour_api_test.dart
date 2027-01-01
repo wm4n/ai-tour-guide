@@ -247,6 +247,14 @@ void main() {
     expect(poll.narrations.single.voice, 'F2@1.2');
     expect(poll.narrations.single.id, 'wiki:霞海城隍廟');
     expect(poll.narrations.single.freshFor, isNull); // 稿子不會過期
+    expect(poll.narrations.single.scriptVersion, 'acaaba4b3c94');
+    expect(poll.narrations.single.links, [
+      const NarrationLink(
+        after: 'wiki:迪化街',
+        version: '0123456789ab',
+        audioSeconds: 5.2,
+      ),
+    ]);
   });
 
   test('how long a script stays true comes from the host', () {
@@ -331,6 +339,33 @@ void main() {
       expect(seen.url.queryParameters, {'id': 'wiki:霞海城隍廟'});
     },
   );
+
+  test('the audio of a link is asked for by the story before it', () async {
+    late http.Request seen;
+    final api = apiWith((request) async {
+      seen = request;
+      return http.Response.bytes([1], 200);
+    });
+
+    await api.downloadAudio(settings, 'wiki:B', after: 'wiki:A');
+
+    expect(seen.url.path, '/v1/tour/audio');
+    expect(seen.url.queryParameters, {'id': 'wiki:B', 'after': 'wiki:A'});
+  });
+
+  test('an older host sends no links', () {
+    final parsed = NarrationInfo.fromJson({
+      'seq': 1,
+      'id': 'a',
+      'name': 'A',
+      'lat': 25.0,
+      'lon': 121.5,
+      'audio_seconds': 34.7,
+    });
+
+    expect(parsed.links, isEmpty);
+    expect(parsed.scriptVersion, isNull);
+  });
 
   test('a non-200 answer is an error', () async {
     final api = apiWith((_) async => http.Response('nope', 409));

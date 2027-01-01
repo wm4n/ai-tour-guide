@@ -8,6 +8,7 @@ import pytest
 from buddy_host.llm.budget import LlmBudgetExhaustedError
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.quota import QuotaGate
+from buddy_host.narration.links import EarlierStory, StoryLink
 from buddy_host.narration.preparer import PreparedNarration, ScriptsFailedError, VoicesFailedError
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.district import District
@@ -87,7 +88,7 @@ class FakePreparer:
         on_voiced=None,
         on_unvoiced=None,
         trip=None,
-        recent_topics=(),
+        earlier=(),
         told_before=None,
         only_ids=None,
         limit=None,
@@ -98,7 +99,8 @@ class FakePreparer:
                 "location": location,
                 "exclude_ids": set(exclude_ids),
                 "traveler": traveler,
-                "recent_topics": tuple(recent_topics),
+                "earlier": tuple(story.name for story in earlier),
+                "earlier_stories": tuple(earlier),
                 "told_before": dict(told_before or {}),
                 "trip": trip,
                 "only_ids": set(only_ids) if only_ids is not None else None,
@@ -589,7 +591,7 @@ async def test_only_what_the_app_finished_playing_counts_as_told(tmp_path):
     await session.wait_idle()
 
     second = preparer.calls[1]
-    assert second["recent_topics"] == ("A",)
+    assert second["earlier"] == ("A", "B")  # 播完的，和做好等著播的
     assert set(second["told_before"]) == {"wiki:A"}
     assert {"wiki:A", "wiki:B"} <= second["exclude_ids"]  # 這趟已準備過的都不再準備
 
@@ -621,7 +623,7 @@ async def test_a_second_start_soon_after_continues_the_trip_and_does_not_repeat_
     await second.wait_idle()
 
     assert outcome.resumed is True
-    assert preparer.calls[0]["recent_topics"] == ()  # 一小時前講的，不能再說「剛剛」
+    assert preparer.calls[0]["earlier"] == ()  # 一小時前講的，不能再說「剛剛」
     assert set(preparer.calls[0]["told_before"]) == {"wiki:A"}
     assert "wiki:A" in preparer.calls[0]["exclude_ids"]
 
@@ -992,7 +994,7 @@ async def test_what_was_played_before_a_switch_is_still_told_once(tmp_path):
     session.report(fix(north_of(START, 200)))
     await session.wait_idle()
 
-    assert preparer.calls[1]["recent_topics"] == ("A", "B")
+    assert preparer.calls[1]["earlier"] == ("A", "B")
     assert voices_of(session, after=0) == [("A", "F2@1.2"), ("B", "M1@1.2"), ("C", "M1@1.2")]
 
 
@@ -1617,7 +1619,7 @@ async def test_a_script_that_says_just_now_is_rewritten_once_while_we_are_near(t
     call = preparer.calls[2]
     assert call["only_ids"] == {"wiki:B"}  # 不順便準備別的地方
     assert "wiki:B" not in call["exclude_ids"]
-    assert call["recent_topics"] == ()  # A 已經不是「剛剛」了
+    assert call["earlier"] == ()  # A 已經不是「剛剛」了
     [second] = session.narrations_after(first.seq)
     assert (second.id, second.expires_at) == ("wiki:B", None)
     assert session.narrations_after(0)[-1] == second
@@ -1756,13 +1758,13 @@ async def test_a_script_voiced_only_later_goes_stale_as_if_voiced_at_once(tmp_pa
 
 async def test_a_new_script_after_a_long_break_does_not_hear_about_just_now(tmp_path):
     clock, preparer, session = await long_stop(tmp_path, "這間廟有兩百年了")
-    assert preparer.calls[1]["recent_topics"] == ("A",)
+    assert preparer.calls[1]["earlier"] == ("A",)
 
     clock.now += HOUR
     session.report(fix(north_of(START, 400)))
     await session.wait_idle()
 
-    assert preparer.calls[2]["recent_topics"] == ()
+    assert preparer.calls[2]["earlier"] == ("B",)  # 一小時前聽的 A 不算；B 還等著播
 
 
 async def heard_late(tmp_path, seconds_ago):
@@ -1782,9 +1784,9 @@ async def heard_late(tmp_path, seconds_ago):
 
 async def test_what_was_heard_long_ago_is_not_just_told_when_the_report_is_late(tmp_path):
     late = await heard_late(tmp_path, HOUR)
-    assert late["recent_topics"] == ()
+    assert late["earlier"] == ()
     assert "wiki:A" in late["told_before"]  # 還是講過的
-    assert (await heard_late(tmp_path, 60))["recent_topics"] == ("A",)
+    assert (await heard_late(tmp_path, 60))["earlier"] == ("A",)
 
 
 async def several_expired(tmp_path, meters, later):
@@ -2119,7 +2121,7 @@ async def test_an_old_story_heard_on_the_way_is_not_prepared_again_on_this_trip(
     await session.wait_idle()
 
     assert "wiki:舊的" in preparer.calls[-1]["exclude_ids"]
-    assert preparer.calls[-1]["recent_topics"] == ()  # 不是這趟走過的：稿子不會說「剛剛的舊的」
+    assert preparer.calls[-1]["earlier"] == ("A",)  # 從清單聽的不算這趟剛講過的
 
 
 async def test_a_story_heard_while_its_voice_is_being_replaced_does_not_come_back(tmp_path):
@@ -2216,3 +2218,69 @@ async def test_a_story_heard_on_this_trip_is_not_prepared_again_after_resuming(t
     await again.wait_idle()
 
     assert "wiki:舊的" in preparer.calls[0]["exclude_ids"]
+
+
+async def test_earlier_stories_are_the_ones_just_heard_then_the_ones_waiting(tmp_path):
+    preparer = FakePreparer(tmp_path, [list("ABCDEFGH"), ["Z"]])
+    session = TourSession(preparer, reprepare_distance_m=100, journey=JourneyMemory(None))
+    session.start(fix())
+    await session.wait_idle()
+    for name in "ABCD":
+        session.mark_played(f"wiki:{name}")
+
+    session.report(fix(north_of(START, 200)))
+    await session.wait_idle()
+
+    given = preparer.calls[1]["earlier_stories"]
+    assert [story.name for story in given] == list("BCD") + list("FGH")  # 各最近三段
+    assert given[0] == EarlierStory("wiki:B", "B", "B的稿子")
+
+
+async def test_what_was_heard_before_the_host_restarted_can_still_be_linked_to(tmp_path):
+    clock, path = WallClock(), tmp_path / "journey.json"
+    first = TourSession(
+        FakePreparer(tmp_path, [["A"]]), wall_clock=clock, journey=JourneyMemory(path)
+    )
+    first.start(fix())
+    await first.wait_idle()
+    first.mark_played("wiki:A")
+
+    clock.now += 60
+    preparer = FakePreparer(tmp_path, [["B"]])
+    second = TourSession(preparer, wall_clock=clock, journey=JourneyMemory(path))
+    second.start(fix())
+    await second.wait_idle()
+
+    assert preparer.calls[0]["earlier_stories"] == (EarlierStory("wiki:A", "A", "A的稿子"),)
+
+
+async def test_links_are_published_with_the_story_and_their_audio_can_be_fetched(tmp_path):
+    wav = tmp_path / "link.wav"
+    wav.write_bytes(b"RIFF")
+    link = StoryLink("wiki:A", "剛剛的 A 也是他蓋的。", "v1", wav, 4.5)
+    item = dataclasses.replace(narration("B", tmp_path), links=(link,))
+    session = TourSession(FakePreparer(tmp_path, [[item]]), journey=JourneyMemory(None))
+    session.start(fix())
+    await session.wait_idle()
+
+    [event] = session.narrations_after(0)
+    assert session.describe(event)["links"] == [
+        {"after": "wiki:A", "after_version": "v1", "audio_seconds": 4.5}
+    ]
+    assert event.script_version == EarlierStory("", "", "B的稿子").version
+    assert session.audio_path("wiki:B", after="wiki:A") == wav
+    assert session.audio_path("wiki:B", after="wiki:別的") is None
+    assert session.audio_path("wiki:沒有", after="wiki:A") is None
+    assert session.audio_path("wiki:B") == item.wav_path
+
+
+async def test_a_script_that_still_says_just_now_expires_even_if_nothing_was_heard(tmp_path):
+    """提示請 Claude 不要寫，萬一寫了：附給它的可能是還沒播的那幾段。"""
+    clock = WallClock()
+    preparer = FakePreparer(tmp_path, [[near("B", tmp_path, "跟剛剛的 A 比")]])
+    session = TourSession(preparer, wall_clock=clock, journey=JourneyMemory(None))
+    session.start(fix())
+    await session.wait_idle()
+
+    [event] = session.narrations_after(0)
+    assert event.expires_at == clock.now + 45 * 60

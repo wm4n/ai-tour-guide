@@ -323,8 +323,9 @@ def create_app(
         }
 
     @app.get("/v1/tour/audio", dependencies=[authed])
-    async def tour_audio(id: str) -> FileResponse:
-        path = tour().audio_path(id)
+    async def tour_audio(id: str, after: str | None = None) -> FileResponse:
+        """`after`：要的是這段的銜接句（接在 `after` 那一段之後播的），不是介紹本身。"""
+        path = tour().audio_path(id, after=after)
         if path is None or not path.exists():
             raise HTTPException(status_code=404, detail="找不到這段介紹")
         return FileResponse(path, media_type="audio/wav")

@@ -347,6 +347,7 @@ async def test_when_someone_joins_what_is_being_written_for_one_is_dropped_at_on
     await asyncio.wait_for(session.wait_idle(), 1)
 
     assert [event.name for event in session.narrations_after(0)] == ["C"]
+    assert preparer.running == 0  # 第一次準備真的停了
 
 
 async def test_what_was_being_voiced_again_can_be_prepared_in_company(tmp_path):

@@ -150,11 +150,13 @@ character = "curls"              # App 主畫面的人物：shades（墨鏡）�
 
 開車時一次只做一段，找前方至少 600 公尺的（上一段準備期間開得更遠，就照那個距離，最多 2.5 公里）；
 每開 100 公尺看一次缺不缺，手上有兩段還播得到（1.5 公里內，經過了的也算）就先不做。
+App 有回報平均時速（`speed_kmh`）時，往前找多遠＝車速 × 上一段準備的時間（600 公尺到 3 公里）；時速 45 以上找 1 公里內的，
+75 以上只講這一帶、手上只留一段。
 附近連續沒有東西可講時，間隔加倍，最多 1 公里，免得把呼叫次數耗光。
 
 | 端點 | 用途 |
 |---|---|
-| `POST /v1/tour/start` | 出發。帶 `lat`、`lon`、`heading_deg`、`mode`（walking／driving）、`companions`（solo／couple／family／friends）、`with_children`、`local_time`（帶時區的 ISO）；立刻準備起點周邊（`/v1/tour/location` 也收同樣的欄位；`listening: false` 表示使用者停著沒在聽，不呼叫 Claude 準備新的，沒帶就是在聽）；回應 `resumed`：距離上次活動不到 2 小時且上一趟沒按結束，就接續同一趟 |
+| `POST /v1/tour/start` | 出發。帶 `lat`、`lon`、`heading_deg`、`mode`（walking／driving）、`companions`（solo／couple／family／friends）、`with_children`、`local_time`（帶時區的 ISO）、`speed_kmh`（開車時的平均時速，可不給）；立刻準備起點周邊（`/v1/tour/location` 也收同樣的欄位；`listening: false` 表示使用者停著沒在聽，不呼叫 Claude 準備新的，沒帶就是在聽）；回應 `resumed`：距離上次活動不到 2 小時且上一趟沒按結束，就接續同一趟 |
 | `POST /v1/tour/location` | 位置與旅人狀態回報（同上欄位）；還沒出發回 409 |
 | `POST /v1/tour/played` | App 回報一段介紹**播完**了（`{"id": …, "seconds_ago": …}`，`seconds_ago` 是多久以前播完的，沒給當作剛剛），主機才記成「講過」；`id` 也可以是還沒聽的故事的 id；不認得的 id 直接忽略（回 200） |
 | `POST /v1/tour/end` | 結束；回傳 `summary`（本趟用量摘要，沒有進行中的旅程時是 `null`；主機剛重啟、App 還沒重新出發就按結束，也會替上一趟收尾），並寫出用量報告 |
@@ -230,6 +232,10 @@ character = "curls"              # App 主畫面的人物：shades（墨鏡）�
     離查的位置超過 1 公里就不寫。
 - 每次寫稿都帶這個地方以前最近 2 次講過的稿子（`told_before`）。經過以前講過的地方，個性檔要求換個角度講。
 - **一開頭就說是哪裡**（`narration/naming.py`）：提示要求前兩句之內講出地名；前 80 個字還聽不出來的，主機補一句「跟你說說某某。」，不再呼叫 Claude。
+- **選點**（`places/ranking.py`）：沒講過的優先，主題避開這趟的前兩段；不主動講工地、住宅、只有完工年份的大樓、旅館與解說牌；
+  連鎖店只在附近沒有別的地方時試一次，不講公司史。溪流、水圳用離使用者最近的一點算距離。問答不受這些限制。
+- **這一帶的故事**（`narration/area.py`）：附近沒有「沒講過、又有條目」的地方時，改講這個行政區的地名、以前的樣子、山河水圳、產業、人物或習慣，
+  一區一趟最多 3 段，手上還有一段沒聽就不做下一段。id 是 `area:縣市區:第幾段`，介紹帶 `reach_m`（6 公里內都能播）。
 - **有別人一起聽**（`companions` 不是 `solo`，或 `with_children`）：不挑墓地、殯葬、陰廟、命案與限制級場所（`places/company.py`，看地圖標籤與名稱），
   別的地方也不講這些話題，只剩這些可講就略過。途中從一個人改成有別人時，正在做的停掉，還沒播的撤下重新準備（介紹帶 `for_company`，App 在有別人時不收 `false` 的），仍留在「還沒聽的故事」。問答不受影響。
 - **銜接句**（`narration/links.py`）：寫稿時附上前面幾段的全文：剛播完的（30 分鐘內）與做好等著播的各最近 3 段，加上同一批先寫好的。介紹是提前寫的，寫的時候還不知道他會先聽到哪一段，

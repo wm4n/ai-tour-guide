@@ -1,4 +1,7 @@
-"""景點排序：行進方向前方、有 Wikipedia 條目、距離近、主題不重複（設計文件第 7 節）。"""
+"""景點排序：行進方向前方、有 Wikipedia 條目、距離近、主題不重複（設計文件第 7 節）。
+
+沒講過的排在講過的前面；連鎖店的分店附近沒別的才輪到。
+"""
 
 import re
 from collections.abc import Collection
@@ -20,10 +23,17 @@ _SAME_PLACE_M = 300.0
 _MIN_DIRECTION_DISTANCE_M = 15.0  # 太近時方位角沒有意義
 
 _THEME_KEYS = ("tourism", "historic", "amenity", "shop", "craft")
-_STORY_KEYS = ("wikidata", "wikipedia", "heritage", "start_date")
+_LISTED_KEYS = ("wikidata", "wikipedia", "heritage")  # 有人替它寫過條目、列過古蹟
+_STORY_KEYS = (*_LISTED_KEYS, "start_date")
+# 大樓與一塊地常填完工年份，那不是故事（真實資料：拆除工程、公寓大廈、安養大樓）
+_USED_AS_KEYS = ("shop", "amenity", "craft", "leisure")
+# 沒有自己的條目就沒什麼好講（真實資料：汽車旅館、路邊的救難牌）
+_DULL_TOURISM = frozenset({
+    "hotel", "motel", "hostel", "guest_house", "apartment", "chalet", "information",
+})  # fmt: skip
 _ALWAYS_ELIGIBLE_KEYS = ("tourism", "historic")
 # 沒有觀光／古蹟標籤時，這些標籤代表行政區、道路、車站，不是景點（真實資料：「延平」是行政區標籤）
-_NOT_ATTRACTION_KEYS = ("place", "boundary", "highway", "railway", "public_transport")
+_NOT_ATTRACTION_KEYS = ("place", "boundary", "highway", "railway", "public_transport", "route")
 # 街邊設施常帶品牌的 wikidata（真實資料：以故居命名的 YouBike 站），不是有故事的店
 _INFRASTRUCTURE_AMENITIES = frozenset({
     "bicycle_rental", "bicycle_parking", "parking", "parking_entrance", "bench", "toilets",
@@ -46,11 +56,20 @@ class Ranked:
     bearing_deg: float
 
 
-def theme_of(candidate: Candidate) -> str:
+def theme_of(candidate: Candidate) -> str | None:
+    """看不出是哪一種地方時是 None：不能算和別的重複。"""
     for key in _THEME_KEYS:
-        if value := candidate.tags.get(key):
+        value = candidate.tags.get(key)
+        if value and (key, value) != ("tourism", "attraction"):
             return f"{key}={value}"
-    return "other"
+    return None
+
+
+def is_chain(candidate: Candidate) -> bool:
+    """連鎖店的分店；開在古蹟裡的那種不算。"""
+    tags = candidate.tags
+    branded = tags.get("brand") or tags.get("brand:wikidata")
+    return bool(branded) and not (tags.get("historic") or tags.get("heritage"))
 
 
 def _same_place(a: Candidate, b: Candidate) -> bool:
@@ -61,6 +80,18 @@ def _same_place(a: Candidate, b: Candidate) -> bool:
 
 def _has_story(candidate: Candidate) -> bool:
     return any(candidate.tags.get(key) for key in _STORY_KEYS)
+
+
+def _worth_bringing_up(candidate: Candidate) -> bool:
+    """他沒有問，我們也會主動講的：工地、住宅、旅館、解說牌不算。"""
+    tags = candidate.tags
+    if candidate.wiki_title or any(tags.get(key) for key in (*_LISTED_KEYS, "historic")):
+        return True
+    if tags.get("tourism") in _DULL_TOURISM:
+        return False
+    if any(tags.get(key) for key in (*_USED_AS_KEYS, "tourism")):
+        return True
+    return not (tags.get("building") or tags.get("landuse"))
 
 
 def _eligible(candidate: Candidate) -> bool:
@@ -106,12 +137,19 @@ def rank(
     radius_m: float = DEFAULT_RADIUS_M,
     exclude_ids: Collection[str] = (),
     recent_themes: Collection[str] = (),
+    heard_ids: Collection[str] = (),
+    to_answer: bool = False,
 ) -> list[Ranked]:
+    """`heard_ids`：以前講過的地方，有沒講過的就先講沒講過的。
+    `to_answer`：給問答用，他問的就是眼前的東西，不管值不值得主動講。"""
     # 同一個地方在地圖上常同時有點和面，id 不同：排除時連同一個地方的另一個 id 一起
     excluded = [c for c in candidates if c.id in exclude_ids]
+    heard = [c for c in candidates if c.id in heard_ids]
     scored: list[Ranked] = []
     for candidate in candidates:
         if any(_already_told(candidate, c) for c in excluded) or not _eligible(candidate):
+            continue
+        if not to_answer and not _worth_bringing_up(candidate):
             continue
         distance = haversine_m(location.lat, location.lon, candidate.lat, candidate.lon)
         if distance > radius_m:
@@ -130,15 +168,19 @@ def rank(
     chosen: list[Ranked] = []
     used_themes = set(recent_themes)
     remaining = list(scored)
+
+    def adjusted(r: Ranked) -> float:
+        return r.score - (_THEME_PENALTY if theme_of(r.candidate) in used_themes else 0.0)
+
+    def preference(r: Ranked) -> tuple[bool, bool, float]:
+        new = not any(_already_told(r.candidate, c) for c in heard)
+        return to_answer or not is_chain(r.candidate), new, adjusted(r)
+
     while remaining and len(chosen) < limit:
-
-        def adjusted(r: Ranked) -> float:
-            penalty = _THEME_PENALTY if theme_of(r.candidate) in used_themes else 0.0
-            return r.score - penalty
-
-        best = max(remaining, key=adjusted)
+        best = max(remaining, key=preference)
         # 同名或同一個維基條目只佔一個名額（同一個地方常同時有 way 與 node）
         remaining = [r for r in remaining if not _same_place(r.candidate, best.candidate)]
         chosen.append(Ranked(best.candidate, adjusted(best), best.distance_m, best.bearing_deg))
-        used_themes.add(theme_of(best.candidate))
+        if theme := theme_of(best.candidate):
+            used_themes.add(theme)
     return chosen

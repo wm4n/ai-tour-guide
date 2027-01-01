@@ -72,6 +72,7 @@ class FixBody(BaseModel):
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
     heading_deg: float | None = Field(default=None, ge=0, le=360)
+    speed_kmh: float | None = Field(default=None, ge=0)  # 開車時的平均時速；舊 App 沒給
     mode: TravelMode | None = None
     companions: Companions | None = None
     with_children: bool = False
@@ -83,6 +84,7 @@ class FixBody(BaseModel):
         return TourFix(
             Location(self.lat, self.lon, heading),
             TravelerContext(self.mode, self.companions, self.with_children, self.local_time),
+            self.speed_kmh,
         )
 
 

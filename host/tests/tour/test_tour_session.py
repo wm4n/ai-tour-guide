@@ -92,6 +92,9 @@ class FakePreparer:
         told_before=None,
         only_ids=None,
         limit=None,
+        radius_m=None,
+        area=True,
+        area_only=False,
         **_,
     ):
         self.calls.append(
@@ -105,6 +108,9 @@ class FakePreparer:
                 "trip": trip,
                 "only_ids": set(only_ids) if only_ids is not None else None,
                 "limit": limit,
+                "radius_m": radius_m,
+                "area": area,
+                "area_only": area_only,
             }
         )
         self.running += 1
@@ -1927,6 +1933,22 @@ async def test_expired_scripts_are_rewritten_two_at_a_time_nearest_first(tmp_pat
         await session.wait_idle()
 
     assert only(preparer) == [{"wiki:B130", "wiki:B200"}, {"wiki:B300", "wiki:B400"}, {"wiki:B410"}]
+
+
+async def test_an_expired_story_about_the_area_is_not_rewritten(tmp_path):
+    clock, mono, preparer, session = await several_expired(tmp_path, [], [])
+    story = near("水圳", tmp_path, "跟剛剛的 A 比", 130)
+    preparer.results = [[dataclasses.replace(story, candidate_id="area:臺北市大同區:0")]]
+    session.report(fix(north_of(START, 240)))
+    await session.wait_idle()
+    assert [e.name for e in session.narrations_after(1)] == ["水圳"]
+
+    clock.now += 50 * 60
+    session.prepare_if_needed()
+    await session.wait_idle()
+
+    assert session.narrations_after(1) == []
+    assert only(preparer) == [None]
 
 
 async def test_a_new_area_goes_before_the_expired_ones(tmp_path):

@@ -17,10 +17,20 @@ from typing import Protocol
 from buddy_host.files import replacing
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
+from buddy_host.narration.area import (
+    area_story,
+    is_area,
+    names_nearby,
+    split_title,
+    title_of,
+    told_about,
+    with_area_name,
+)
 from buddy_host.narration.freshness import only_for_now, only_today, says_just_now
 from buddy_host.narration.links import EarlierStory, StoryLink, split_links, version_of
 from buddy_host.narration.naming import with_name
 from buddy_host.narration.prompt import (
+    THIN_FACTS_CHARS,
     ScriptContext,
     build_script_request,
     load_persona,
@@ -36,10 +46,11 @@ from buddy_host.narration.storytelling import (
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.narration.wording import DEFAULT_TERMS_FILE, Finding, find_issues, load_terms
 from buddy_host.places.company import fit_for_company
-from buddy_host.places.district import District, DistrictFinder
+from buddy_host.places.district import STORY_TIMEOUT_S, District, DistrictFinder
 from buddy_host.places.gather import gather_candidates
+from buddy_host.places.geo import haversine_m
 from buddy_host.places.models import BBox, Candidate, Location
-from buddy_host.places.ranking import DEFAULT_RADIUS_M, Ranked, rank
+from buddy_host.places.ranking import DEFAULT_RADIUS_M, Ranked, is_chain, rank
 from buddy_host.places.stories import with_articles
 from buddy_host.places.wikipedia import WikiArticle, WikiHit
 from buddy_host.speech.pipeline import ChunkResult, SpeechResult
@@ -56,6 +67,7 @@ class _Written:
     issues: list[Finding] = field(default_factory=list)  # 還沒改掉的非台灣用語
     only_on: str | None = None  # 同 `PreparedNarration.only_on`
     links: tuple[StoryLink, ...] = ()  # 還沒合成的
+    name: str | None = None  # 這一帶的故事寫好才有名字（「大同區：河邊的茶行」）
 
 
 class OverpassLike(Protocol):
@@ -147,7 +159,8 @@ def _read_meta(path: Path) -> dict | None:
 
 
 SLOW_VOICE = 2.0  # 合成時間超過聲音長度的幾倍算慢（平常約 1 倍，偶爾近 3 倍）
-STORY_POOL = 6  # 先看這麼多個候選有沒有故事（只查維基，不花 Claude），再決定講哪幾個
+STORY_POOL = 12  # 先看這麼多個候選有沒有故事（只查維基，不花 Claude），再決定講哪幾個
+SAME_DISTRICT_M = 10_000.0  # 查不到行政區時，離上次查到的地方這麼近就沿用
 SNAP_DECIMALS = 3  # 約 110 公尺；相近的位置共用同一份 Overpass／Wikipedia 查詢與快取
 SNAP_MARGIN_M = 150.0  # 吸附造成的位移上限（約 80 公尺）再留餘裕
 
@@ -212,6 +225,7 @@ class AreaPreparer:
         self._terms = load_terms(terms_path)
         self._unvoiced: dict[str, _Unvoiced] = {}
         self._teller = Storyteller()
+        self._last_district: tuple[Location, District] | None = None
         self._voice_is_slow = False  # 上一段合成得很慢：下一份寫短版，免得到了還沒做好
 
     @property
@@ -230,7 +244,6 @@ class AreaPreparer:
         location: Location,
         *,
         exclude_ids: Collection[str] = (),
-        recent_themes: Collection[str] = (),
         earlier: tuple[EarlierStory, ...] = (),
         told_before: Mapping[str, tuple[str, ...]] | None = None,
         traveler: TravelerContext | None = None,
@@ -241,6 +254,9 @@ class AreaPreparer:
         trip: float | None = None,
         only_ids: Collection[str] | None = None,
         limit: int | None = None,
+        radius_m: float | None = None,
+        area: bool = True,
+        area_only: bool = False,
     ) -> list[PreparedNarration]:
         """on_ready：每做好一段就呼叫（合成很慢，呼叫端不必等整批）。
 
@@ -252,6 +268,8 @@ class AreaPreparer:
         trip：哪一趟；沒做成聲音的稿子只留給同一趟用。
         limit：這次最多幾段；不給就用建立時的設定。
         only_ids：只準備這幾個地方（稿子過期要重寫的），不順便挑別的。
+        radius_m：找多遠以內的；不給就用建立時的設定。
+        area：沒有好題材時可不可以講這一帶的故事；area_only：只講這一帶（高速公路上）。
 
         每一段都用做好當下的聲音：中途換了聲音，還沒做好的直接用新聲音合成，已寫好或寫到一半的
         稿子都不浪費。
@@ -262,17 +280,27 @@ class AreaPreparer:
         稿子會留著，重試時不必再找 Claude。
         """
         limit = limit or self._limit
+        told = told_before or {}
         chosen_by = dict(
             exclude_ids=set(exclude_ids) | self._teller.without_story(trip),
-            recent_themes=recent_themes,
+            recent_themes=self._teller.recent_themes(trip),
+            heard_ids=told.keys(),
+            radius_m=radius_m or self._radius_m,
         )
         in_company = traveler is not None and traveler.in_company
-        pool = await self._ranked(
-            location,
-            max(limit, STORY_POOL),
-            only_ids=only_ids,
-            in_company=in_company,
-            **chosen_by,
+        district = None
+        if area_only:
+            district = await self._district_for_story(location)
+        pool = (
+            []
+            if district
+            else await self._ranked(
+                location,
+                max(limit, STORY_POOL),
+                only_ids=only_ids,
+                in_company=in_company,
+                **chosen_by,
+            )
         )
         pool, failed = await with_articles(self._wiki, pool)
         if in_company:  # 地圖上看不出來，對到的條目才說是公墓
@@ -283,20 +311,29 @@ class AreaPreparer:
         told_more = [
             c for c in told_more if not self._teller.is_told_elsewhere(c.wiki_title, c.id, trip)
         ]
-        ranked = rank(told_more, location, limit=limit, radius_m=self._radius_m, **chosen_by)
+        ranked = self._without_extra_chains(
+            rank(told_more, location, limit=limit, **chosen_by), trip
+        )
+        if area and only_ids is None and (district or not area_only):
+            ranked = await self._with_area(
+                ranked, location, limit, district, chosen_by["exclude_ids"], told, trip
+            )
+        nearby = names_nearby(pool)
+        if only_ids is None:
+            for item in ranked:
+                self._teller.chose(item.candidate, trip)
 
         day = _local_date(traveler)
         today = day.isoformat() if day else None
-        told = told_before or {}
         persona = load_persona(self._persona_path)
+        # 這一帶的故事什麼時候、怎麼移動時聽都一樣：不看這兩樣，做好沒聽到的下一趟還能用
+        always = traveler and dataclasses.replace(traveler, mode=None, local_time=None)
+        travelers = {
+            item.candidate.id: always if is_area(item.candidate.id) else traveler for item in ranked
+        }
         fits = {
-            item.candidate.id: (
-                trip,
-                persona,
-                told.get(item.candidate.id, ()),
-                traveler.key() if traveler else "",
-            )
-            for item in ranked
+            id: (trip, persona, told.get(id, ()), heading.key() if heading else "")
+            for id, heading in travelers.items()
         }
         prints = {item.candidate.id: _fingerprint(*fits[item.candidate.id][1:]) for item in ranked}
         kept = {
@@ -314,7 +351,7 @@ class AreaPreparer:
             id = item.candidate.id
             ready = kept.get(id) or self._cached_script(item.candidate, prints[id], today)
             if ready is not None:
-                before.append(EarlierStory(id, item.candidate.name, ready.script))
+                before.append(EarlierStory(id, ready.name or item.candidate.name, ready.script))
                 continue
             previous = scripts[id] = asyncio.create_task(
                 self._write_script(
@@ -322,10 +359,11 @@ class AreaPreparer:
                     location,
                     persona,
                     before,
-                    told.get(id, ()),
-                    traveler,
+                    told_about(id, told) if is_area(id) else told.get(id, ()),
+                    travelers[id],
                     trip,
                     after=previous,
+                    nearby=nearby if is_area(id) else None,
                 )
             )
         prepared: list[PreparedNarration] = []
@@ -336,6 +374,7 @@ class AreaPreparer:
                 # 輪到它時才看快取：這一批開始後換了聲音，就看新聲音的音檔
                 hit = self._load_cached(item.candidate, fingerprint, today, self.voice_key)
                 if hit:
+                    self._teller.made(item.candidate, trip)
                     prepared.append(hit)
                     if on_ready:
                         on_ready(hit)
@@ -360,6 +399,10 @@ class AreaPreparer:
                     continue
                 if item.candidate.wiki_title:
                     self._teller.told_article(item.candidate.wiki_title, item.candidate.id, trip)
+                self._teller.made(item.candidate, trip)
+                if written.name:
+                    named = dataclasses.replace(item.candidate, name=written.name)
+                    item = dataclasses.replace(item, candidate=named)
                 candidate = item.candidate
                 self._unvoiced[candidate.id] = _Unvoiced(fits[candidate.id], written)
                 base = PreparedNarration(  # 音檔與秒數由合成填上
@@ -435,7 +478,9 @@ class AreaPreparer:
         查詢範圍與 `prepare` 相同，Overpass／維基的快取才共用。已經講過的地方不排除：
         使用者問的就是眼前的東西，不管講過沒有。
         """
-        ranked, _ = await with_articles(self._wiki, await self._ranked(location, limit))
+        ranked, _ = await with_articles(
+            self._wiki, await self._ranked(location, limit, to_answer=True), of_brands=True
+        )
         return [
             ScriptContext(
                 candidate=item.candidate,
@@ -450,18 +495,71 @@ class AreaPreparer:
         """使用者所在的行政區，給問答用；查不到或太慢是 None，不會丟例外。"""
         return await self._districts.at(location.lat, location.lon)
 
+    async def _district_for_story(self, location: Location) -> District | None:
+        """查不到就沿用不久前查到的：公共的地圖服務常常過載，高速公路上沒有它就沒得講。"""
+        found = await self._districts.at(location.lat, location.lon, timeout_s=STORY_TIMEOUT_S)
+        if found:
+            self._last_district = (location, found)
+            return found
+        if self._last_district:
+            there, district = self._last_district
+            away = haversine_m(location.lat, location.lon, there.lat, there.lon)
+            if away <= SAME_DISTRICT_M:
+                return district
+        logger.info("查不到行政區，這次不講這一帶的故事")
+        return None
+
+    def _without_extra_chains(self, ranked: list[Ranked], trip: float | None) -> list[Ranked]:
+        """附近沒有別的地方才講連鎖店，一趟一次。排序時已經排在最後。"""
+        places = [item for item in ranked if not is_chain(item.candidate)]
+        return places if places or self._teller.tried_chain(trip) else ranked[:1]
+
+    async def _with_area(
+        self,
+        ranked: list[Ranked],
+        location: Location,
+        limit: int,
+        district: District | None,
+        done: Collection[str],
+        told: Mapping[str, tuple[str, ...]],
+        trip: float | None,
+    ) -> list[Ranked]:
+        """沒講過、又有條目的地方不夠時，讓出一個名額給這一帶；還有別的地方可講時不連續講兩段。"""
+
+        def good(item: Ranked) -> bool:
+            enough = len(item.candidate.wiki_extract or "") >= THIN_FACTS_CHARS
+            return enough and item.candidate.id not in told
+
+        best = [item for item in ranked if good(item)]
+        others = [item for item in ranked if not good(item)]
+        places = any(not is_chain(item.candidate) for item in ranked)
+        if len(best) >= limit or (places and self._teller.last_was_area(trip)):
+            return ranked
+        district = district or await self._district_for_story(location)
+        story = district and area_story(
+            district,
+            location,
+            done=done,
+            without_story=self._teller.without_story(trip),
+            told=told,
+        )
+        if not story:
+            return ranked
+        return [*best, Ranked(story, 0.0, 0.0, 0.0), *others][:limit]
+
     async def _ranked(
         self,
         location: Location,
         limit: int,
         *,
-        exclude_ids: Collection[str] = (),
-        recent_themes: Collection[str] = (),
         only_ids: Collection[str] | None = None,
         in_company: bool = False,
+        radius_m: float | None = None,
+        **chosen_by,
     ) -> list[Ranked]:
+        radius_m = radius_m or self._radius_m
         snapped = (round(location.lat, SNAP_DECIMALS), round(location.lon, SNAP_DECIMALS))
-        query_radius = self._radius_m + SNAP_MARGIN_M
+        query_radius = radius_m + SNAP_MARGIN_M
         merged = await gather_candidates(self._overpass, self._wiki, *snapped, query_radius)
         if only_ids is not None:
             merged = [candidate for candidate in merged if candidate.id in only_ids]
@@ -471,9 +569,8 @@ class AreaPreparer:
             merged,
             location,
             limit=limit,
-            radius_m=self._radius_m,
-            exclude_ids=exclude_ids,
-            recent_themes=recent_themes,
+            radius_m=radius_m,
+            **chosen_by,
         )
 
     def _meta_path(self, candidate: Candidate) -> Path:
@@ -557,7 +654,8 @@ class AreaPreparer:
         if meta is None or not meta.get("script"):
             return None
         issues = [Finding(i["term"], i["suggestion"]) for i in meta.get("wording_issues", [])]
-        return _Written(meta["script"], issues, meta.get("only_on"), _links_in(meta))
+        name = meta["name"] if is_area(candidate.id) else None
+        return _Written(meta["script"], issues, meta.get("only_on"), _links_in(meta), name)
 
     async def _ask(
         self, request: LlmRequest, min_chars: int, earlier: tuple[EarlierStory, ...]
@@ -579,19 +677,23 @@ class AreaPreparer:
         traveler: TravelerContext | None,
         trip: float | None,
         after: asyncio.Task | None = None,
+        nearby: tuple[str, ...] | None = None,
     ) -> _Written:
         """`after`：同一批的前一份，等它寫完（或失敗）才開始。沒有故事可講時稿子是空的。
-        `before`：前面的幾段；寫好之後把自己加進去。"""
+        `before`：前面的幾段；寫好之後把自己加進去。`nearby`：講的是這一帶，附近有哪些地名。"""
         candidate = item.candidate
 
         async def previous_done() -> None:
             if after is not None:
                 await asyncio.wait([after])
 
+        async def which_district() -> District | None:
+            if nearby is not None and self._last_district:  # 選中這一帶時才剛查過
+                return self._last_district[1]
+            return await self._districts.at(candidate.lat, candidate.lon)
+
         # 等前一份的時候就先查行政區，不多花時間
-        district, _ = await asyncio.gather(
-            self._districts.at(candidate.lat, candidate.lon), previous_done()
-        )
+        district, _ = await asyncio.gather(which_district(), previous_done())
         earlier = tuple(story for story in before if story.id != candidate.id)
         context = ScriptContext(
             candidate=candidate,
@@ -602,6 +704,7 @@ class AreaPreparer:
             earlier=earlier,
             traveler=traveler,
             district=district,
+            nearby=nearby,
         )
         brief = self._voice_is_slow
         request = partial(
@@ -621,14 +724,22 @@ class AreaPreparer:
             # 銜接句用第一次寫的：重寫只是換用語
             script, _ = await self._ask(request(revise=(script, issues)), min_chars, earlier)
             issues = find_issues(script, self._terms)
+        title = None
+        if nearby is not None:
+            title, script = split_title(script)
         if is_skip(script):
             logger.info("沒有故事可講，略過：%s", candidate.name)
             self._teller.no_story(candidate.id, trip)
             return _Written("")
+        name = None
         if script:
             self._teller.wrote(script, trip)
-            script = with_name(script, candidate.name)
-            before.append(EarlierStory(candidate.id, candidate.name, script))
+            if nearby is not None and context.district:
+                name = title_of(context.district, title)
+                script = with_area_name(script, context.district)
+            else:
+                script = with_name(script, candidate.name)
+            before.append(EarlierStory(candidate.id, name or candidate.name, script))
         if issues:
             logger.warning("%s 的稿子仍有非台灣用語：%s", candidate.name, issues)
         day = _local_date(traveler)
@@ -640,7 +751,7 @@ class AreaPreparer:
             for link in links
             if not find_issues(link.line, self._terms) and not only_for_now(link.line, today)
         )
-        return _Written(script, issues, only_on, links)
+        return _Written(script, issues, only_on, links, name)
 
     def _save_script(
         self,

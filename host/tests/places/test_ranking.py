@@ -2,7 +2,7 @@ import dataclasses
 import math
 
 from buddy_host.places.models import Candidate, Location
-from buddy_host.places.ranking import rank, theme_of
+from buddy_host.places.ranking import is_chain, rank, theme_of
 
 HERE = Location(lat=25.0550, lon=121.5100, heading_deg=0.0)  # 面向北
 
@@ -216,3 +216,113 @@ def test_a_place_already_told_is_not_offered_again_under_another_id():
     ranked = rank([told, again, other_branch], HERE, limit=9, exclude_ids={"osm:node:1"})
 
     assert [r.candidate.id for r in ranked] == ["osm:node:3"]
+
+
+def chain(name="全家便利商店", north_m=50.0, **tags):
+    return at(
+        name,
+        north_m,
+        tags={
+            "tourism": None,
+            "shop": "convenience",
+            "brand": name,
+            "brand:wikidata": "Q1",
+            "start_date": "2020",
+            **tags,
+        },
+        wiki=True,
+    )
+
+
+def test_a_chain_branch_comes_after_everything_else_however_close():
+    # 真實資料：品牌的維基條目很長，分店的分數比旁邊的廟還高
+    temple = at("福德宮", -450, tags={"tourism": None, "amenity": "place_of_worship"})
+
+    ranked = rank([chain(), chain("麥當勞", 20), temple], HERE, limit=3)
+
+    assert names(ranked)[0] == "福德宮"
+    assert len(ranked) == 3
+
+
+def test_a_chain_in_a_historic_building_is_an_ordinary_place():
+    assert is_chain(chain())
+    assert not is_chain(chain("星巴克", historic="building"))
+    assert not is_chain(chain("星巴克", heritage="4"))
+
+
+def test_building_sites_flats_and_plain_finished_buildings_are_not_places():
+    dull = [
+        at("拆除工程", 10, tags={"tourism": None, "landuse": "construction", "start_date": "2021"}),
+        at("某某年鑑", 20, tags={"tourism": None, "landuse": "residential", "start_date": "2001"}),
+        at("某某樓", 30, tags={"tourism": None, "building": "yes", "start_date": "1983"}),
+        at("公寓", 40, tags={"tourism": None, "building": "apartments", "start_date": "1983"}),
+    ]
+
+    assert rank(dull, HERE, limit=9) == []
+
+
+def test_a_building_with_its_own_article_or_shop_is_still_a_place():
+    article = at("總部大樓", 30, tags={"tourism": None, "building": "commercial"}, wiki=True)
+    article = dataclasses.replace(article, tags={**article.tags, "wikidata": "Q5"})
+    shop = at(
+        "老茶行", 60, tags={"tourism": None, "building": "yes", "shop": "tea", "start_date": "1890"}
+    )
+
+    assert set(names(rank([article, shop], HERE, limit=9))) == {"總部大樓", "老茶行"}
+
+
+def test_places_to_sleep_and_signs_need_a_story_of_their_own():
+    motel = at("汽車旅館", 10, tags={"tourism": "motel"})
+    sign = at("救難牌", 20, tags={"tourism": "information", "information": "board"})
+    grand = at("圓山大飯店", 400, tags={"tourism": "hotel"}, wiki=True)
+    old = at("北投文物館", 300, tags={"tourism": "hotel", "historic": "building"})
+
+    assert set(names(rank([motel, sign, grand, old], HERE, limit=9))) == {
+        "圓山大飯店",
+        "北投文物館",
+    }
+
+
+def test_roads_and_railway_lines_are_not_places():
+    line = at(
+        "淡水信義線", 5, tags={"tourism": None, "route": "subway", "type": "route"}, wiki=True
+    )
+    line = dataclasses.replace(line, tags={**line.tags, "wikidata": "Q7"})
+
+    assert rank([line], HERE, limit=9) == []
+
+
+def test_a_place_he_has_not_heard_about_comes_first():
+    ranked = rank(
+        [at("聽過的廟", 50, wiki=True), at("新的", 450)],
+        HERE,
+        limit=2,
+        heard_ids={"osm:node:聽過的廟"},
+    )
+
+    assert names(ranked) == ["新的", "聽過的廟"]
+
+
+def test_not_knowing_what_kind_of_place_it_is_does_not_count_as_a_repeated_theme():
+    wiki_only = at("甲", 100, wiki=True)  # 只有維基座標找到的，標籤是補上去的
+
+    assert theme_of(wiki_only) is None
+    assert theme_of(at("乙", tags={"tourism": None})) is None
+
+
+def test_a_place_heard_about_under_another_id_is_not_new():
+    way = at("龍山寺", 50, wiki=True, id="osm:way:1")
+    node = at("龍山寺", 52, wiki=True, id="osm:node:1")
+
+    ranked = rank([node, way, at("新的", 450)], HERE, limit=2, heard_ids={"osm:way:1"})
+
+    assert names(ranked) == ["新的", "龍山寺"]
+
+
+def test_he_can_still_ask_about_what_we_would_not_bring_up():
+    dull = [at("汽車旅館", 10, tags={"tourism": "motel"}), chain(north_m=30)]
+    farther = at("廟", 400, wiki=True)
+
+    ranked = rank([*dull, farther], HERE, limit=3, to_answer=True)
+
+    assert names(ranked)[:2] == ["全家便利商店", "汽車旅館"]

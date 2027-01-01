@@ -1,3 +1,5 @@
+import dataclasses
+
 from buddy_host.places.models import Candidate
 from buddy_host.places.ranking import Ranked
 from buddy_host.places.stories import find_article, with_articles
@@ -67,3 +69,22 @@ async def test_the_title_that_was_found_is_kept():
     [item], _ = await with_articles(Wiki(article, "福德宮"), [Ranked(place(), 1.0, 100, 0)])
 
     assert (item.candidate.wiki_title, item.candidate.wiki_extract) == ("福德宮", "廟。")
+
+
+async def test_a_streams_article_may_give_a_point_far_up_the_stream():
+    article = WikiArticle("淡水河", "溪。", 24.9, 121.7)
+    stream = dataclasses.replace(place("淡水河"), tags={"waterway": "river"})
+
+    assert await find_article(Wiki(article, "淡水河"), stream) is article
+
+
+async def test_the_article_about_a_brand_is_not_about_its_branch():
+    article = WikiArticle("全家便利商店", "公司。" * 500, None, None)
+    branch = dataclasses.replace(
+        place("全家便利商店", wiki_title="全家便利商店"), tags={"brand": "全家便利商店"}
+    )
+
+    [item], _ = await with_articles(Wiki(article, "全家便利商店"), [Ranked(branch, 1.0, 100, 0)])
+
+    assert item.candidate.wiki_title is None
+    assert item.candidate.wiki_extract is None

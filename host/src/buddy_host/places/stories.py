@@ -9,7 +9,7 @@ from typing import Protocol
 from buddy_host.places.geo import haversine_m
 from buddy_host.places.merge import names_match
 from buddy_host.places.models import Candidate
-from buddy_host.places.ranking import Ranked
+from buddy_host.places.ranking import Ranked, is_chain
 from buddy_host.places.wikipedia import WikiArticle
 
 logger = logging.getLogger(__name__)
@@ -35,20 +35,27 @@ async def find_article(wiki: ArticleSource, candidate: Candidate) -> WikiArticle
     # 只憑名字找到的可能是別的縣市的同名地方（小廟最常見）
     if article.lat is None or article.lon is None:
         return article if article.title == candidate.name else None
+    if candidate.tags.get("waterway") and article.title == candidate.name:
+        return article  # 條目的座標可能在上游或出海口
     away = haversine_m(candidate.lat, candidate.lon, article.lat, article.lon)
     return article if away <= SAME_PLACE_M else None
 
 
 async def with_articles(
-    wiki: ArticleSource, ranked: Sequence[Ranked]
+    wiki: ArticleSource, ranked: Sequence[Ranked], *, of_brands: bool = False
 ) -> tuple[list[Ranked], dict[str, Exception]]:
     """把條目標題與內文補進每個候選（順序不變）；另外回傳哪些候選查詢失敗，以及原因。
 
     查詢失敗（逾時、被限流）和沒有條目不同：現在寫稿只會寫出沒有故事的，等下次查得到再說。
+
+    `of_brands`：連鎖店也給品牌的條目；那是講公司，不是講這家店，只有回答問題時用得到。
     """
     busy = asyncio.Semaphore(LOOKUPS_AT_ONCE)
 
     async def look_up(item: Ranked) -> Ranked:
+        if is_chain(item.candidate) and not of_brands:  # 對到的是品牌的條目：講的是公司，不是這家店
+            branch = dataclasses.replace(item.candidate, wiki_title=None, wiki_extract=None)
+            return dataclasses.replace(item, candidate=branch)
         async with busy:
             article = await find_article(wiki, item.candidate)
         if article is None:

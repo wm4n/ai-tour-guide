@@ -8,6 +8,10 @@ import logging
 import re
 from collections import deque
 
+from buddy_host.narration.area import is_area
+from buddy_host.places.models import Candidate
+from buddy_host.places.ranking import is_chain, theme_of
+
 logger = logging.getLogger(__name__)
 
 # 輪流用；問句只佔其中一種，不會每段都從問問題開始
@@ -19,6 +23,7 @@ OPENINGS = (
     "從一個讓人想知道答案的問題開始，答案留到故事中間再揭曉。",
 )
 _RECENT = 3
+_RECENT_THEMES = 2
 
 _SENTENCE_RE = re.compile(r"[^。！？\n]+[。！？]*[」』]?")
 # 對著他說的叮嚀；故事裡的人瞄一眼、慢慢走不算
@@ -113,6 +118,9 @@ class Storyteller:
         self._trip = trip
         self._next = int(trip or 0) % len(OPENINGS)  # 不要每一趟的第一段都是同一種開頭
         self._lines: deque[tuple[str, str]] = deque(maxlen=_RECENT)
+        self._themes: deque[str] = deque(maxlen=_RECENT_THEMES)
+        self._last_was_area = False
+        self._tried_chain = False
         self._without_story: set[str] = set()
         self._articles: dict[str, str] = {}  # 講過的條目標題 → 是哪個地方
 
@@ -141,6 +149,29 @@ class Storyteller:
     def without_story(self, trip: float | None) -> set[str]:
         self._on(trip)
         return set(self._without_story)
+
+    def chose(self, candidate: Candidate, trip: float | None) -> None:
+        """要講這個地方（或這一帶）了。連鎖店不管後來有沒有故事都算試過：一趟只試一次。"""
+        self._on(trip)
+        self._last_was_area = is_area(candidate.id)
+        self._tried_chain |= is_chain(candidate)
+
+    def made(self, candidate: Candidate, trip: float | None) -> None:
+        self._on(trip)
+        if theme := theme_of(candidate):
+            self._themes.append(theme)
+
+    def recent_themes(self, trip: float | None) -> tuple[str, ...]:
+        self._on(trip)
+        return tuple(self._themes)
+
+    def last_was_area(self, trip: float | None) -> bool:
+        self._on(trip)
+        return self._last_was_area
+
+    def tried_chain(self, trip: float | None) -> bool:
+        self._on(trip)
+        return self._tried_chain
 
     def told_article(self, title: str, candidate_id: str, trip: float | None) -> None:
         self._on(trip)

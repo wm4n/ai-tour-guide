@@ -10,12 +10,14 @@ PositionFix at(
   DateTime? time,
   double? heading,
   double? course,
+  double? speedKmh,
 }) => PositionFix(
   lat: 25.0 + metersNorth / 111195,
   lon: 121.5,
   time: time ?? t0,
   heading: heading,
   course: course ?? heading,
+  speedKmh: speedKmh,
 );
 
 QueuedNarration queued(
@@ -24,6 +26,7 @@ QueuedNarration queued(
   int seq = 1,
   DateTime? receivedAt,
   Duration? freshFor,
+  double? reachM,
 }) => QueuedNarration(
   NarrationInfo(
     seq: seq,
@@ -33,6 +36,7 @@ QueuedNarration queued(
     lon: 121.5,
     audioSeconds: 30,
     freshFor: freshFor,
+    reachM: reachM,
   ),
   receivedAt ?? t0,
 );
@@ -249,6 +253,79 @@ void main() {
       );
 
       expect([after(29), after(30)?.info.id], [null, 'A']);
+    });
+  });
+
+  group('driving faster', () {
+    const driving = PlaybackPolicy.driving();
+
+    bool plays(double metersNorth, double? kmh, {int gap = 0}) =>
+        decide(
+          driving.at(kmh),
+          [queued('A', metersNorth: metersNorth)],
+          position: at(0, heading: 0),
+          now: t0.add(Duration(seconds: gap)),
+          lastFinishedAt: gap == 0 ? null : t0,
+        ) !=
+        null;
+
+    test('in town, or when the speed is not known, nothing changes', () {
+      for (final kmh in [null, 20.0, 44.0]) {
+        expect([plays(499, kmh), plays(501, kmh)], [true, false]);
+        expect([plays(-1499, kmh), plays(-1501, kmh)], [true, false]);
+      }
+    });
+
+    test('from 45 km/h places are told further ahead and further behind', () {
+      for (final kmh in [45.0, 100.0]) {
+        expect([plays(999, kmh), plays(1001, kmh)], [true, false]);
+        expect([plays(-2499, kmh), plays(-2501, kmh)], [true, false]);
+      }
+    });
+
+    test('from 75 km/h two minutes of quiet between stories', () {
+      expect([plays(0, 74, gap: 30), plays(0, 75, gap: 30)], [true, false]);
+      expect([plays(0, 75, gap: 119), plays(0, 75, gap: 120)], [false, true]);
+    });
+
+    test('a walker stays a walker whatever the speed', () {
+      expect(policy.at(100), same(policy));
+    });
+  });
+
+  group('a story about the whole area', () {
+    test('is told anywhere within its reach, ahead or behind', () {
+      bool plays(double metres, {double? heading}) =>
+          decide(policy, [
+            queued('area', metersNorth: metres, reachM: 2000),
+          ], position: at(0, heading: heading)) !=
+          null;
+
+      expect([plays(1999, heading: 0), plays(-1999, heading: 0)], [true, true]);
+      expect(plays(1999), isTrue);
+      expect(plays(2001), isFalse);
+    });
+
+    test('a place that can be told now goes first', () {
+      final result = decide(policy, [
+        queued('area', reachM: 2000),
+        queued('passed', metersNorth: -400),
+      ], position: at(0, heading: 0));
+
+      expect(result?.info.id, 'passed');
+    });
+
+    test('is put away only beyond its reach', () {
+      final area = queued('area', reachM: 2000).info;
+
+      expect(
+        [policy.isTooFar(area, at(1999)), policy.isTooFar(area, at(2001))],
+        [false, true],
+      );
+      expect(
+        [policy.isBack(area, at(1599)), policy.isBack(area, at(1601))],
+        [true, false],
+      );
     });
   });
 

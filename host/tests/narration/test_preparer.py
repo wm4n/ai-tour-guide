@@ -4,7 +4,7 @@ import json
 import shutil
 import threading
 import wave
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -97,6 +97,7 @@ class FakeSpeech:
 
 def make(tmp_path: Path, candidates, wiki=None, llm=None, speech=None, limit=2, voice_key=None):
     persona = tmp_path / "buddy.md"
+    tmp_path.mkdir(exist_ok=True)
     persona.write_text("你是小花。", encoding="utf-8")
     parts = dict(
         overpass=FakeOverpass(candidates),
@@ -1767,7 +1768,7 @@ async def test_the_district_of_the_place_reaches_the_prompt_as_background_only(t
         {"admin_level": "7", "name": "大同區", "wikipedia": "zh:大同區 (臺北市)"},
     ]
 
-    await preparer.prepare(HERE)
+    await preparer.prepare(HERE, area=False)
 
     [request] = parts["llm"].requests
     assert "臺北市大同區" in request.prompt and "大龍峒" in request.prompt
@@ -1851,3 +1852,185 @@ async def test_what_its_article_says_it_is_counts_too(tmp_path):
 async def test_questions_still_know_every_place_nearby(tmp_path):
     preparer, _ = make(tmp_path, [osm("第一公墓", 50)])
     assert [c.candidate.name for c in await preparer.nearby(HERE)] == ["第一公墓"]
+
+
+TAIPEI_TATUNG = [
+    {"admin_level": "4", "name": "臺北市", "wikipedia": "zh:臺北市"},
+    {"admin_level": "7", "name": "大同區", "wikipedia": "zh:大同區"},
+]
+TATUNG_ID = "area:臺北市大同區"
+LONG_ARTICLE = "一間有很多故事的老廟。" * 60
+
+
+def brand(name, north_m):
+    return osm(name, north_m, tourism="", brand=name, shop="convenience", start_date="2020")
+
+
+def make_area(tmp_path, candidates, *, limit=2, articles=None, llm=None):
+    wiki = FakeWiki({"大同區": "大同區舊名大稻埕。" * 60, **(articles or {})})
+    preparer, parts = make(tmp_path, candidates, wiki, llm=llm, limit=limit)
+    parts["overpass"].areas = TAIPEI_TATUNG
+    return preparer, parts
+
+
+async def ids_of(preparer, **kw):
+    return [item.candidate_id for item in await preparer.prepare(HERE, **kw)]
+
+
+async def test_where_there_is_nothing_the_area_has_a_story(tmp_path):
+    preparer, parts = make_area(tmp_path, [])
+
+    [item] = await preparer.prepare(HERE)
+
+    assert (item.candidate_id, item.name) == (f"{TATUNG_ID}:0", "大同區一帶")
+    assert (item.lat, item.lon) == (HERE.lat, HERE.lon)
+    assert "大稻埕" in parts["llm"].requests[0].prompt
+
+
+async def test_places_with_a_story_leave_no_room_for_the_area(tmp_path):
+    places = [osm("甲", 100, wiki_title="甲"), osm("乙", 200, wiki_title="乙")]
+    preparer, _ = make_area(tmp_path, places, articles={"甲": LONG_ARTICLE, "乙": LONG_ARTICLE})
+
+    assert await ids_of(preparer) == ["osm:node:甲", "osm:node:乙"]
+
+
+async def test_the_area_goes_before_places_little_is_known_about_or_heard_before(tmp_path):
+    places = [osm("甲", 100, wiki_title="甲"), osm("小廟", 50)]
+    preparer, _ = make_area(tmp_path, places, articles={"甲": LONG_ARTICLE})
+
+    assert await ids_of(preparer) == ["osm:node:甲", f"{TATUNG_ID}:0"]
+
+    preparer, _ = make_area(tmp_path / "b", [places[0]], articles={"甲": LONG_ARTICLE})
+    told = {"osm:node:甲": ("講過。",)}
+    assert await ids_of(preparer, told_before=told) == [f"{TATUNG_ID}:0", "osm:node:甲"]
+
+
+async def test_not_two_area_stories_in_a_row_while_there_are_places(tmp_path):
+    preparer, _ = make_area(tmp_path, [osm(f"小廟{i}", 50 * i) for i in range(1, 5)], limit=1)
+    done = []
+    for _ in range(4):
+        done += await ids_of(preparer, exclude_ids=done, trip=1.0)
+
+    assert [id.startswith("area:") for id in done] == [True, False, True, False]
+
+
+async def test_an_unknown_district_leaves_the_places(tmp_path):
+    preparer, parts = make_area(tmp_path, [osm("小廟", 50)])
+    parts["overpass"].areas = []
+
+    assert await ids_of(preparer) == ["osm:node:小廟"]
+
+
+async def test_on_a_motorway_only_the_area_is_told(tmp_path):
+    preparer, parts = make_area(tmp_path, [osm("甲", 100, wiki_title="甲")])
+
+    assert await ids_of(preparer, area_only=True) == [f"{TATUNG_ID}:0"]
+    assert parts["overpass"].calls == 0
+
+
+async def test_what_was_told_about_the_district_reaches_the_prompt(tmp_path):
+    preparer, parts = make_area(tmp_path, [])
+
+    await preparer.prepare(HERE, told_before={f"{TATUNG_ID}:4": ("茶行的故事。",)})
+
+    assert "茶行的故事。" in parts["llm"].requests[0].prompt
+
+
+async def test_a_chain_only_where_there_is_no_other_place_and_once_per_trip(tmp_path):
+    preparer, _ = make_area(tmp_path, [brand("全家", 10), brand("麥當勞", 20), osm("小廟", 300)])
+    assert await ids_of(preparer, trip=1.0) == [f"{TATUNG_ID}:0", "osm:node:小廟"]
+
+    preparer, _ = make_area(tmp_path / "b", [brand("全家", 100), brand("麥當勞", 200)])
+    first = await ids_of(preparer, trip=1.0)
+    second = await ids_of(preparer, trip=1.0, exclude_ids=first)
+    next_trip = await ids_of(preparer, trip=2.0, exclude_ids=first)
+
+    assert first == [f"{TATUNG_ID}:0", "osm:node:全家"]
+    assert second == [f"{TATUNG_ID}:1"]
+    assert next_trip == [f"{TATUNG_ID}:1", "osm:node:麥當勞"]
+
+
+async def test_the_theme_of_the_last_story_is_not_repeated_in_the_next_batch(tmp_path):
+    temple = dict(tourism="", amenity="place_of_worship")
+    places = [
+        osm("廟甲", 50, **temple),
+        osm("廟乙", 60, **temple),
+        osm("館", 200, tourism="museum"),
+    ]
+    preparer, _ = make(tmp_path, places, limit=1)
+
+    first = await ids_of(preparer, trip=1.0)
+    second = await ids_of(preparer, trip=1.0, exclude_ids=first)
+
+    assert first + second == ["osm:node:廟甲", "osm:node:館"]
+
+
+async def test_out_of_town_the_search_reaches_further(tmp_path):
+    preparer, _ = make(tmp_path, [osm("遠的", 800)])
+
+    assert await ids_of(preparer) == []
+    assert await ids_of(preparer, radius_m=1000) == ["osm:node:遠的"]
+
+
+async def test_a_story_about_the_area_gets_its_own_title_also_from_the_cache(tmp_path):
+    llm = FakeLlm("題目：茶行\n大同區的茶行，以前有人在門口烘茶。")
+    preparer, parts = make_area(tmp_path, [], llm=llm)
+    [made] = await preparer.prepare(HERE)
+    preparer, parts = make_area(tmp_path, [], llm=llm)
+    [again] = await preparer.prepare(HERE)
+
+    assert made.name == again.name == "大同區：茶行"
+    assert made.script == "大同區的茶行，以前有人在門口烘茶。"
+    assert len(parts["llm"].requests) == 1
+
+
+async def test_an_unheard_story_about_the_area_is_still_good_another_time(tmp_path):
+    morning = TravelerContext(local_time=datetime(2026, 12, 1, 8, tzinfo=UTC))
+    evening = TravelerContext(local_time=datetime(2026, 12, 2, 19, tzinfo=UTC))
+    family = dataclasses.replace(evening, companions=Companions.FAMILY)
+    preparer, parts = make_area(tmp_path, [])
+
+    for traveler, asked in ((morning, 1), (evening, 1), (family, 2)):
+        told = {f"{TATUNG_ID}:2": ("別段。",)} if traveler is evening else {}
+        assert await ids_of(preparer, traveler=traveler, told_before=told) == [f"{TATUNG_ID}:0"]
+        assert len(parts["llm"].requests) == asked
+
+
+async def test_once_the_area_has_no_story_it_is_left_alone_this_trip(tmp_path):
+    preparer, parts = make_area(tmp_path, [], llm=FakeLlm("略過"))
+
+    for trip, asked in ((1.0, 1), (1.0, 1), (2.0, 2)):
+        assert await ids_of(preparer, trip=trip) == []
+        assert len(parts["llm"].requests) == asked
+
+
+async def test_a_busy_map_service_falls_back_to_the_district_he_was_just_in(tmp_path):
+    preparer, parts = make_area(tmp_path, [osm("甲", 100)])
+    await preparer.prepare(HERE, area_only=True)
+    parts["overpass"].areas = []
+
+    assert await ids_of(preparer, area_only=True, exclude_ids={f"{TATUNG_ID}:0"}) == [
+        f"{TATUNG_ID}:1"
+    ]
+    far = dataclasses.replace(HERE, lat=HERE.lat + 0.2)  # 太遠：改看有沒有地方可講
+    assert await preparer.prepare(far, area_only=True) == []
+    assert parts["overpass"].calls == 1
+
+
+async def test_the_area_can_be_left_out(tmp_path):
+    preparer, _ = make_area(tmp_path, [osm("小廟", 50)])
+
+    assert await ids_of(preparer, area=False) == ["osm:node:小廟"]
+
+
+async def test_questions_still_know_hotels_and_what_a_brand_is(tmp_path):
+    shop = dataclasses.replace(brand("全家", 10), wiki_title="全家")
+    motel = osm("汽車旅館", 20, tourism="motel")
+    preparer, _ = make_area(tmp_path, [shop, motel], articles={"全家": "日本來的。"})
+
+    found = await preparer.nearby(HERE)
+
+    assert [(f.candidate.name, f.wiki_extract) for f in found] == [
+        ("全家", "日本來的。"),
+        ("汽車旅館", None),
+    ]

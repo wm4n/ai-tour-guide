@@ -68,12 +68,11 @@ async def test_a_township_in_a_county():
 
 async def test_the_background_is_600_to_800_characters_and_ends_with_a_sentence():
     text = "萬華區是臺北市的一個區。" * 200
-    [_, background] = vars(
-        await DistrictFinder(Overpass(WANHUA), Wiki({"萬華區": text})).at(*TEMPLE)
-    ).values()
+    found = await DistrictFinder(Overpass(WANHUA), Wiki({"萬華區": text})).at(*TEMPLE)
 
-    assert 600 <= len(background) <= 800
-    assert background.endswith("。")
+    assert 600 <= len(found.background) <= 800
+    assert found.background.endswith("。")
+    assert (found.town, found.article) == ("萬華區", text)  # 要講這一帶的故事時用全文
 
 
 async def test_without_a_wikipedia_tag_a_same_named_district_elsewhere_is_not_used():

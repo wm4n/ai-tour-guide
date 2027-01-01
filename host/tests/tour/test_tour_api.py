@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from buddy_host import app as app_module
-from buddy_host.app import create_app
+from buddy_host.app import FixBody, create_app
 from buddy_host.config import HostConfig
 from buddy_host.llm.budget import BudgetedLlm
 from buddy_host.llm.models import LlmRequest, LlmResult, Purpose
@@ -130,6 +130,7 @@ def test_start_prepares_the_start_area_and_publishes_the_narration(client, prepa
                 {"after": "wiki:迪化街", "after_version": "0123456789ab", "audio_seconds": 5.2}
             ],
             "for_company": True,
+            "reach_m": None,  # 講的是一個地方，不是這一帶
             "fresh_seconds": None,  # 稿子沒提到剛剛或時段：不會過期
         }
     ]
@@ -198,6 +199,16 @@ def test_the_narrations_response_matches_the_contract_the_app_is_tested_against(
 
     contract = Path(__file__).parents[3] / "contract" / "tour-narrations.json"
     assert body == json.loads(contract.read_text(encoding="utf-8"))
+
+
+def test_the_location_report_of_the_app_is_understood(client):
+    contract = Path(__file__).parents[3] / "contract" / "tour-location.json"
+    body = json.loads(contract.read_text(encoding="utf-8"))
+    client.post("/v1/tour/start", json=BODY)
+
+    assert client.post("/v1/tour/location", json=body).status_code == 200
+    fix = FixBody(**body).to_fix()
+    assert (fix.driving, fix.speed_kmh) == (True, 72)
 
 
 def test_a_late_report_says_how_long_ago_it_was_heard(client):

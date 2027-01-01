@@ -4,6 +4,7 @@ import httpx2
 
 from buddy_host.places.cache import JsonCache
 from buddy_host.places.fetch import RetryingHttp
+from buddy_host.places.geo import haversine_m
 from buddy_host.places.models import BBox, Candidate
 
 # 公共 Overpass 常常過載（官方站會回 502 "at capacity"），依序換站
@@ -29,7 +30,11 @@ _ZH_PREFIXES = ("zh:", "zh-tw:", "zh-hant:")
 def build_query(box: BBox) -> str:
     area = f"({box.min_lat},{box.min_lon},{box.max_lat},{box.max_lon})"
     lines = "\n".join(f'  nwr["name"]{f}{area};' for f in _FILTERS)
-    return f"[out:json][timeout:25];\n(\n{lines}\n);\nout center tags;"
+    return (
+        f"[out:json][timeout:25];\n(\n{lines}\n);\nout center tags;\n"
+        # 溪流、水圳的中心點可能在好幾公里外：另外要這個範圍裡的走向
+        f'way["name"]["waterway"]{area};\nout tags geom{area};'
+    )
 
 
 def build_admin_query(lat: float, lon: float) -> str:
@@ -49,12 +54,27 @@ def zh_wiki_title(tags: dict[str, str]) -> str | None:
     return None
 
 
-def parse_elements(elements: list[dict]) -> list[Candidate]:
+def _streams(elements: list[dict]) -> dict[str, list[tuple[float, float]]]:
+    """溪流、水圳的名字 → 在查詢範圍裡經過哪些點。"""
+    found: dict[str, list[tuple[float, float]]] = {}
+    for element in elements:
+        points = [(p["lat"], p["lon"]) for p in element.get("geometry") or () if p]
+        if points:
+            found.setdefault(element["tags"]["name"], []).extend(points)
+    return found
+
+
+def parse_elements(elements: list[dict], near: tuple[float, float]) -> list[Candidate]:
+    """`near`：溪流與水圳算離這裡最近的一點。"""
+    streams = _streams(elements)
     candidates = []
     for element in elements:
         tags = element.get("tags", {})
         if not tags.get("name", "").strip():
             continue
+        if tags.get("waterway") and tags["name"] in streams and "geometry" not in element:
+            here = min(streams[tags["name"]], key=lambda point: haversine_m(*near, *point))
+            element = {**element, "lat": here[0], "lon": here[1]}
         if "lat" in element and "lon" in element:
             lat, lon = element["lat"], element["lon"]
         elif "center" in element:
@@ -86,7 +106,8 @@ class OverpassClient:
         if elements is None:
             elements = await self._fetch(query)
             self._cache.set(query, elements)
-        return parse_elements(elements)
+        middle = ((box.min_lat + box.max_lat) / 2, (box.min_lon + box.max_lon) / 2)
+        return parse_elements(elements, middle)
 
     async def admin_areas(self, lat: float, lon: float) -> list[dict[str, str]]:
         """這個點所在的行政區，每個是一份 OSM 標記。"""

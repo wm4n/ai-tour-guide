@@ -82,6 +82,35 @@ void main() {
     expect(jsonDecode(seen.body), isNot(contains('heading_deg')));
   });
 
+  test('the average speed is reported only while driving', () async {
+    final seen = <Object?>[];
+    final bodies = <String>[];
+    final api = apiWith((request) async {
+      bodies.add(request.body);
+      seen.add((jsonDecode(request.body) as Map)['speed_kmh']);
+      return http.Response('{}', 200);
+    });
+    final fast = PositionFix(
+      lat: fix.lat,
+      lon: fix.lon,
+      heading: fix.heading,
+      time: fix.time,
+      speedKmh: 71.6,
+    );
+
+    await api.reportLocation(settings, fast, traveler);
+    await api.reportLocation(
+      settings,
+      fast,
+      traveler.copyWith(mode: TravelMode.walking),
+    );
+    await api.reportLocation(settings, fix, traveler);
+
+    expect(seen, [72, null, null]);
+    final contract = File('../contract/tour-location.json').readAsStringSync();
+    expect(jsonDecode(bodies.first), jsonDecode(contract));
+  });
+
   test('end returns the usage summary the host sends back', () async {
     final api = apiWith(
       (request) async => http.Response(
@@ -235,6 +264,18 @@ void main() {
     expect(poll.narrations.single.voice, isNull);
   });
 
+  test('a story about the area says how far it reaches (contract)', () {
+    final body = File(
+      '../contract/tour-area-narration.json',
+    ).readAsStringSync();
+
+    final info = NarrationInfo.fromJson(
+      jsonDecode(body) as Map<String, dynamic>,
+    );
+
+    expect((info.name, info.reachM), ('大同區：河邊的茶行', 6000));
+  });
+
   test('the host\'s narrations poll is understood (contract)', () async {
     final body = File('../contract/tour-narrations.json').readAsStringSync();
     final api = apiWith(
@@ -249,6 +290,7 @@ void main() {
     expect(poll.narrations.single.freshFor, isNull); // 稿子不會過期
     expect(poll.narrations.single.scriptVersion, 'acaaba4b3c94');
     expect(poll.narrations.single.forCompany, isTrue);
+    expect(poll.narrations.single.reachM, isNull);
     expect(poll.narrations.single.links, [
       const NarrationLink(
         after: 'wiki:迪化街',

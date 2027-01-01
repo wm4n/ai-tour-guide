@@ -1,0 +1,15 @@
+{
+  "seq": 1,
+  "id": "area:臺北市大同區:0",
+  "name": "大同區：河邊的茶行",
+  "lat": 25.055,
+  "lon": 121.51,
+  "audio_seconds": 31.5,
+  "voice": "F2@1.2",
+  "unit_starts": [],
+  "script_version": "0123456789ab",
+  "links": [],
+  "for_company": false,
+  "reach_m": 6000,
+  "fresh_seconds": null
+}

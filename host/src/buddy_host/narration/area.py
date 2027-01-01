@@ -28,7 +28,7 @@ def is_area(candidate_id: str) -> bool:
     return candidate_id.startswith(_PREFIX)
 
 
-def _district_of(candidate_id: str) -> str:
+def district_of(candidate_id: str) -> str:
     return candidate_id.rpartition(":")[0]
 
 
@@ -45,7 +45,7 @@ def area_story(
     `done`：這趟做過的。以前做好、還沒聽過的先用（稿子還在，不必再請 Claude 寫）。
     """
     district_id = f"{_PREFIX}{district.name}"
-    if any(_district_of(id) == district_id for id in without_story):
+    if any(district_of(id) == district_id for id in without_story):
         return None
     left = [id for n in range(PER_TRIP) if (id := f"{district_id}:{n}") not in done]
     if not left:
@@ -64,7 +64,7 @@ def told_about(candidate_id: str, told: Mapping[str, Sequence[str]]) -> tuple[st
     scripts = [
         script
         for id, stories in told.items()
-        if _district_of(id) == _district_of(candidate_id)
+        if district_of(id) == district_of(candidate_id)
         for script in stories
     ]
     return tuple(scripts[-_TOLD_BEFORE:])

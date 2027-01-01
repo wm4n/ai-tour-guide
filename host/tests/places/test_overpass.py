@@ -197,7 +197,7 @@ async def test_a_stream_is_where_it_comes_closest_not_at_its_centre(tmp_path):
     # 只有走向的那幾段不是另外的地方；前面列了別的地方也不影響從哪裡看
     [_, stream] = await client.nearby(BOX)
 
-    assert stream.id == "osm:waterway:瑠公圳"  # 走到別段也認得是同一條
+    assert stream.id == "osm:waterway:Q1"  # 走到別段也認得；同名的另一條溪不會混在一起
     assert (stream.lat, stream.lon) == (25.0563, 121.5098)
 
 

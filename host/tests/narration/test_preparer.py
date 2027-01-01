@@ -2046,25 +2046,25 @@ class BrokenSpeech(FakeSpeech):
 
 
 @pytest.mark.parametrize(
-    "places",
+    ("places", "scripts"),
     [
-        [osm("小廟", 50), osm("老樹", 60)],  # 先講這一帶
-        [brand("全家", 10), brand("麥當勞", 20)],
-        [osm("廟甲", 50, wiki_title="廟甲"), osm("廟乙", 60, wiki_title="廟乙")],
+        ([osm("小廟", 50), osm("老樹", 60)], 2),  # 這一帶試兩次就讓給別的地方：多寫一份，不再增加
+        ([brand("全家", 10), brand("麥當勞", 20)], 2),
+        ([osm("廟甲", 50, wiki_title="廟甲"), osm("廟乙", 60, wiki_title="廟乙")], 1),
     ],
 )
-async def test_while_the_voice_is_broken_the_same_script_is_tried_again(tmp_path, places):
+async def test_a_broken_voice_does_not_cost_more_and_more_scripts(tmp_path, places, scripts):
     articles = {"廟甲": LONG_ARTICLE, "廟乙": LONG_ARTICLE}
     preparer, parts = make_area(tmp_path, places, limit=1, articles=articles)
     preparer._speech = speech = BrokenSpeech()
 
-    for _ in range(3):
+    for _ in range(6):
         with pytest.raises(VoicesFailedError):
             await preparer.prepare(HERE, trip=1.0)
     speech.broken = False
     [made] = await preparer.prepare(HERE, trip=1.0)
 
-    assert len(parts["llm"].requests) == 1
+    assert len(parts["llm"].requests) == scripts
     assert len(speech.texts) == 1
 
 
@@ -2130,3 +2130,49 @@ async def test_with_every_lookup_failing_it_waits_instead_of_telling_about_a_cha
     with pytest.raises(RuntimeError):
         await preparer.prepare(HERE)
     assert parts["llm"].requests == []
+
+
+class NoAreaStory(FakeLlm):
+    """這一帶的故事上網查太久而逾時；`slow` 是 False 時寫得出來。"""
+
+    slow = True
+    asked = 0
+
+    async def run(self, request, on_text=None):
+        if "題目：" not in request.prompt:
+            return await super().run(request)
+        self.asked += 1
+        if self.slow:
+            raise TimeoutError("太久")
+        return dataclasses.replace(await super().run(request), text="大同區的茶行。")
+
+
+class NoAreaVoice(FakeSpeech):
+    def run(self, text):
+        if "茶行" in text:
+            raise RuntimeError("合成壞了")
+        return super().run(text)
+
+
+@pytest.mark.parametrize(("slow", "asked"), [(True, 2), (False, 1)])
+async def test_an_area_story_that_keeps_failing_gives_way_to_the_places(tmp_path, slow, asked):
+    """開車一次只做一段：一直先試這一帶的話，整路都沒有聲音。"""
+    llm = NoAreaStory("這間廟有兩百年了。")
+    llm.slow = slow
+    places = [osm(f"小廟{i}", 50 * i) for i in range(1, 6)]
+    preparer, parts = make_area(tmp_path, places, limit=1, llm=llm)
+    preparer._speech = NoAreaVoice()
+    done = []
+    for _ in range(6):
+        try:
+            done += await ids_of(preparer, exclude_ids=done, trip=1.0)
+        except (ScriptsFailedError, VoicesFailedError):
+            pass
+
+    assert len(done) == 4 and not any(id.startswith("area:") for id in done)
+    assert llm.asked == asked
+
+    llm.slow, preparer._speech = False, FakeSpeech()
+    # 沒有別的地方可講時還是會再試
+    nowhere = dict(exclude_ids={p.id for p in places}, trip=1.0)
+    assert await ids_of(preparer, **nowhere) == [f"{TATUNG_ID}:0"]

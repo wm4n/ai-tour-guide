@@ -150,7 +150,12 @@ def with_heard_ids(
         same = next((c for c in heard if _already_told(candidate, c)), None)
         return dataclasses.replace(candidate, id=same.id) if same else candidate
 
-    return [known(candidate) for candidate in candidates]
+    once: dict[str, Candidate] = {}
+    for candidate in candidates:
+        renamed = known(candidate)
+        if renamed is candidate or renamed.id not in once:  # 原本就是那個 id 的優先
+            once[renamed.id] = renamed
+    return list(once.values())
 
 
 def rank(

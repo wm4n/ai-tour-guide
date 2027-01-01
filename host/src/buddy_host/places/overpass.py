@@ -75,8 +75,9 @@ def parse_elements(elements: list[dict], near: tuple[float, float]) -> list[Cand
         if tags.get("waterway") and tags["name"] in streams and "geometry" not in element:
             here = min(streams[tags["name"]], key=lambda point: haversine_m(*near, *point))
             element = {**element, "lat": here[0], "lon": here[1]}
-            # 一條溪在地圖上切成很多段：id 用名字，走到別段才認得講過了
-            element |= {"type": "waterway", "id": tags["name"]}
+            # 一條溪在地圖上切成很多段：id 用條目，走到別段才認得講過了（名字會和別處的溪相同）
+            if article := tags.get("wikidata") or tags.get("wikipedia"):
+                element |= {"type": "waterway", "id": article}
         if "lat" in element and "lon" in element:
             lat, lon = element["lat"], element["lon"]
         elif "center" in element:

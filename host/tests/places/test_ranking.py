@@ -4,7 +4,7 @@ import math
 import pytest
 
 from buddy_host.places.models import Candidate, Location
-from buddy_host.places.ranking import is_chain, rank, theme_of
+from buddy_host.places.ranking import is_chain, rank, theme_of, with_heard_ids
 
 HERE = Location(lat=25.0550, lon=121.5100, heading_deg=0.0)  # 面向北
 
@@ -345,3 +345,12 @@ def test_an_old_building_is_worth_telling_a_new_one_is_not(built, told):
     tags = {"building": "yes", "start_date": built}
     house = Candidate("osm:way:1", "某宅", HERE.lat, HERE.lon, tags)
     assert bool(rank([house], HERE, limit=1)) is told
+
+
+def test_a_place_is_listed_once_after_taking_the_id_it_was_heard_under():
+    def at(id, name, title):
+        return Candidate(id, name, HERE.lat, HERE.lon, {"tourism": "museum"}, wiki_title=title)
+
+    heard, by_name, by_article = at("1", "甲", "條目"), at("2", "甲", None), at("3", "丙", "條目")
+
+    assert with_heard_ids([by_name, heard, by_article], {"1"}, ()) == [heard]

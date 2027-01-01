@@ -390,6 +390,7 @@ class AreaPreparer:
                     raise  # 政策違規與額度用盡不是單段失敗，要讓呼叫端知道
                 except Exception:  # 一段寫稿失敗（逾時、格式…）不要拖垮其他段
                     logger.exception("寫稿失敗：%s", item.candidate.name)
+                    self._teller.failed(item.candidate, trip)
                     unwritten += 1
                     continue
                 no_story = item.candidate.id in self._teller.without_story(trip)
@@ -425,6 +426,7 @@ class AreaPreparer:
                     made = await self._synthesize(base)
                 except Exception:  # 只略過這一段：同一批其他段的 Claude 呼叫已經送出去了
                     logger.exception("合成或存檔失敗：%s", candidate.name)
+                    self._teller.failed(place, trip)
                     unspoken += 1
                     if on_unvoiced:
                         on_unvoiced(base)
@@ -547,7 +549,7 @@ class AreaPreparer:
             without_story=self._teller.without_story(trip),
             told=told,
         )
-        if not story:
+        if not story or (ranked and self._teller.area_keeps_failing(story.id, trip)):
             return ranked
         return [*best, Ranked(story, 0.0, 0.0, 0.0), *others][:limit]
 

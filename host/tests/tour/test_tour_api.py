@@ -14,6 +14,7 @@ from buddy_host.app import create_app
 from buddy_host.config import HostConfig
 from buddy_host.llm.budget import BudgetedLlm
 from buddy_host.llm.models import LlmRequest, LlmResult, Purpose
+from buddy_host.narration.links import StoryLink
 from buddy_host.narration.preparer import PreparedNarration, ScriptsFailedError
 from buddy_host.tour.journey import JourneyMemory
 from buddy_host.tour.session import TourSession
@@ -36,6 +37,8 @@ class FakePreparer:
         self.calls = []
         self.voice_key = "F2@1.2"
         self.script = "稿"
+        self.link = wav.with_name("link.wav")
+        self.link.write_bytes(b"RIFF....link")
 
     async def district(self, location):
         return None
@@ -54,6 +57,7 @@ class FakePreparer:
                 25.0556,
                 121.5103,
                 self.voice_key,
+                links=(StoryLink("wiki:迪化街", "剛剛那條街的老闆也來拜過。", self.link, 5.2),),
             )
         ]
 
@@ -117,6 +121,7 @@ def test_start_prepares_the_start_area_and_publishes_the_narration(client, prepa
             "audio_seconds": 34.7,
             "voice": "F2@1.2",
             "unit_starts": [],  # 測試用的假 wav 讀不出來：沒有各句的起點
+            "links": [{"after": "wiki:迪化街", "audio_seconds": 5.2}],
             "fresh_seconds": None,  # 稿子沒提到剛剛或時段：不會過期
         }
     ]
@@ -266,6 +271,16 @@ def test_audio_is_served_for_a_published_narration(client):
     assert response.status_code == 200
     assert response.headers["content-type"] == "audio/wav"
     assert response.content == b"RIFF....WAVEdata"
+
+
+def test_the_audio_of_a_link_is_served_by_the_story_it_follows(client):
+    client.post("/v1/tour/start", json=BODY)
+    wait_for(client, 1)
+    asked = {"id": "wiki:霞海城隍廟", "after": "wiki:迪化街"}
+
+    assert client.get("/v1/tour/audio", params=asked).content == b"RIFF....link"
+    other = client.get("/v1/tour/audio", params={**asked, "after": "wiki:別的"})
+    assert other.status_code == 404
 
 
 def test_audio_for_an_unknown_id_is_not_found(client):

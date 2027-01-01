@@ -25,6 +25,23 @@ class PositionFix {
       PositionFix(lat: lat, lon: lon, time: now, heading: heading);
 }
 
+/// 銜接句：剛聽完 [after] 那一段時，先說這一句再開始講。
+class NarrationLink {
+  const NarrationLink({required this.after, required this.audioSeconds});
+
+  final String after;
+  final double audioSeconds;
+
+  @override
+  bool operator ==(Object other) =>
+      other is NarrationLink &&
+      other.after == after &&
+      other.audioSeconds == audioSeconds;
+
+  @override
+  int get hashCode => Object.hash(after, audioSeconds);
+}
+
 /// 主機通知「這一段準備好了」。
 class NarrationInfo {
   const NarrationInfo({
@@ -37,6 +54,7 @@ class NarrationInfo {
     this.unitStarts = const [],
     this.voice,
     this.freshFor,
+    this.links = const [],
   });
 
   factory NarrationInfo.fromJson(Map<String, dynamic> json) => NarrationInfo(
@@ -52,6 +70,13 @@ class NarrationInfo {
     ],
     voice: json['voice'] as String?,
     freshFor: _freshFor(json),
+    links: [
+      for (final link in json['links'] as List? ?? const [])
+        NarrationLink(
+          after: link['after'] as String,
+          audioSeconds: (link['audio_seconds'] as num).toDouble(),
+        ),
+    ],
   );
 
   /// 舊主機沒說稿子會不會過期：當作 30 分鐘。
@@ -77,12 +102,16 @@ class NarrationInfo {
   /// 稿子從拿到起多久內不會說錯（「剛剛的某某」、時段會過期）；null＝一直都對。
   final Duration? freshFor;
 
+  /// 可以接在哪幾段之後；舊主機沒給就是空的。
+  final List<NarrationLink> links;
+
   /// 內容相同、手上的音檔可以沿用（主機重啟後會把同一份重新發布）。
   bool hasSameAudio(NarrationInfo other) =>
       id == other.id &&
       voice == other.voice &&
       audioSeconds == other.audioSeconds &&
-      listEquals(unitStarts, other.unitStarts);
+      listEquals(unitStarts, other.unitStarts) &&
+      listEquals(links, other.links);
 }
 
 class QueuedNarration {

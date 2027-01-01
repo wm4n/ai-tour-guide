@@ -99,7 +99,13 @@ abstract class TourApi {
     Duration ago = Duration.zero,
   });
   Future<NarrationPoll> poll(HostSettings settings, {required int after});
-  Future<Uint8List> downloadAudio(HostSettings settings, String id);
+
+  /// 這段介紹的聲音；給 [after] 就是它接在那一段之後的銜接句。
+  Future<Uint8List> downloadAudio(
+    HostSettings settings,
+    String id, {
+    String? after,
+  });
 }
 
 class HttpTourApi implements TourApi {
@@ -203,11 +209,14 @@ class HttpTourApi implements TourApi {
   }
 
   @override
-  Future<Uint8List> downloadAudio(HostSettings settings, String id) =>
-      _host.download(
-        settings,
-        '/v1/tour/audio',
-        query: {'id': id},
-        idle: downloadIdle,
-      );
+  Future<Uint8List> downloadAudio(
+    HostSettings settings,
+    String id, {
+    String? after,
+  }) => _host.download(
+    settings,
+    '/v1/tour/audio',
+    query: {'id': id, 'after': ?after},
+    idle: downloadIdle,
+  );
 }

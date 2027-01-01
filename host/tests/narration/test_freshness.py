@@ -15,7 +15,15 @@ def test_a_script_that_mentions_neither_place_nor_time_never_goes_stale():
 
 
 @pytest.mark.parametrize(
-    "words", ["跟剛剛的茶行比", "剛才那間廟", "你剛去過的碼頭", "跟上一站不同"]
+    "words",
+    [
+        "跟剛剛的茶行比",
+        "剛才那間廟",
+        "你剛去過的碼頭",
+        "剛聊到的那家店",
+        "剛經過的廟",
+        "跟上一站不同",
+    ],
 )
 def test_what_was_told_just_now_is_no_longer_just_now_45_minutes_later(words):
     told_at = NOW - 10 * MIN
@@ -26,7 +34,19 @@ def test_nothing_was_told_yet_so_there_is_nothing_to_refer_to():
     assert expires_at("剛剛那陣風", now=NOW, told_at=None, local_time=None) is None
 
 
-@pytest.mark.parametrize("words", ["剛好在轉角", "剛開始只是小攤", "門口的金剛", "剛硬的線條"])
+@pytest.mark.parametrize(
+    "words",
+    [
+        "剛好在轉角",
+        "剛開始只是小攤",
+        "門口的金剛",
+        "剛硬的線條",
+        "廟剛落成",
+        "學校剛成立",
+        "一個剛考上高中的女生",
+        "春天才剛拿到建照",  # 故事裡的「剛」
+    ],
+)
 def test_words_that_only_look_like_just_now(words):
     assert expires_at(words, now=NOW, told_at=NOW, local_time=None) is None
 

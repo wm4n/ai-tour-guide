@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import '../audio/audio_interruptions.dart';
 import '../audio/fixed_phrase.dart';
+import '../audio/join_wav.dart';
 import '../audio/narration_player.dart';
 import '../audio/phrase_player.dart';
 import '../audio/remote_controls.dart';
@@ -70,6 +71,9 @@ final playbackPolicyProvider = Provider<PlaybackPolicy>(
 final tourTickIntervalProvider = Provider<Duration>(
   (ref) => const Duration(seconds: 5),
 );
+
+/// 剛聽完前一段、這一段抓好就要講了：最多等銜接句這麼久。
+final linkWaitProvider = Provider<Duration>((_) => const Duration(seconds: 5));
 
 final locationReportIntervalProvider = Provider<Duration>(
   (ref) => const Duration(seconds: 10),
@@ -243,6 +247,9 @@ class TourController extends Notifier<TourState> {
   static const _farFixesToDrop = 3; // 一兩筆可能只是漂移
   final _setAside = <QueuedNarration>[]; // 走遠了收起來的：走回來再抓一次音檔
   final _seen = <String>{};
+  final _heard = <String, DateTime>{}; // 這趟自動播完的 → 播完的時間（新的在後）
+  static const _justHeard = Duration(minutes: 30); // 這麼久以內才能說「剛剛」
+  static const _linkGap = Duration(milliseconds: 750); // 銜接句與故事之間
   // 使用者正在發問、等答案或聽答案、試聽、聽清單上的故事：不開始新的主動介紹。
   // 每個占用都會自己放開，所以出發／結束時不歸零：歸零的話，上一趟晚到的放開會扣掉這一趟的
   int _questionHolds = 0;
@@ -297,7 +304,12 @@ class TourController extends Notifier<TourState> {
   ({String id, Duration at})? get interruptedNarration {
     final interrupted = _interrupted;
     if (interrupted == null) return null;
-    return (id: interrupted.playing.item.info.id, at: interrupted.resumeAt);
+    // 主機只知道故事本身多長：扣掉前面的銜接句
+    final inStory = interrupted.resumeAt - interrupted.playing.clip.lead;
+    return (
+      id: interrupted.playing.item.info.id,
+      at: inStory.isNegative ? Duration.zero : inStory,
+    );
   }
 
   /// 使用者開始發問：正在播的介紹先停下、記住位置，到 [endQuestion] 之前不開始新的主動介紹
@@ -983,6 +995,7 @@ class TourController extends Notifier<TourState> {
         'bytes': bytes.length,
         'ms': elapsed.elapsedMilliseconds,
       });
+      if (wanted()) await _downloadLinks(id, audio);
       audio.bytes = bytes; // 已經丟掉的那一份也無妨：沒有人會再用它
       _onHostReached();
       _evaluate(); // 人可能已經在景點旁邊等著了
@@ -1004,6 +1017,59 @@ class TourController extends Notifier<TourState> {
     } finally {
       audio.downloading = false;
     }
+  }
+
+  /// 抓銜接句，抓不到就算了。故事通常不必等它；前一段已經聽完的，這一段隨時會開播，才等一下。
+  Future<void> _downloadLinks(String id, _Audio audio) async {
+    final info = _queue.firstWhere((item) => item.info.id == id).info;
+    final fetching = _fetchLinks(info, audio);
+    if (info.links.any((link) => _heard.containsKey(link.after))) {
+      await fetching.timeout(ref.read(linkWaitProvider), onTimeout: () {});
+    }
+  }
+
+  Future<void> _fetchLinks(NarrationInfo info, _Audio audio) async {
+    final id = info.id;
+    for (final NarrationLink(:after) in info.links) {
+      if (!identical(_audio[id], audio)) return; // 開播了，或已經丟掉
+      try {
+        audio.links[after] = await ref
+            .read(tourApiProvider)
+            .downloadAudio(ref.read(settingsProvider), id, after: after);
+        _log.add('download', {'id': id, 'after': after, 'ok': true});
+      } on TourApiException catch (error) {
+        _log.add('download', {
+          'id': id,
+          'after': after,
+          'ok': false,
+          ..._failure(error),
+        });
+      }
+    }
+  }
+
+  /// 開播時決定：剛聽完的裡面，最近的一段有銜接句就接在前面。
+  _Clip _clipFor(QueuedNarration item, _Audio audio) {
+    final story = audio.bytes!;
+    final unitStarts = item.info.unitStarts;
+    for (final MapEntry(key: after, value: at)
+        in _heard.entries.toList().reversed) {
+      final link = audio.links[after];
+      if (link == null || _since(at) > _justHeard) continue;
+      final joined = joinWav(link, story, gap: _linkGap);
+      if (joined == null) continue;
+      final lead = joined.lead.inMicroseconds / Duration.microsecondsPerSecond;
+      return _Clip(
+        joined.bytes,
+        // 不知道各句在哪時維持空的：被打斷就從打斷的位置接
+        unitStarts: unitStarts.isEmpty
+            ? const []
+            : [0, for (final start in unitStarts) lead + start],
+        lead: joined.lead,
+        after: after,
+      );
+    }
+    return _Clip(story, unitStarts: unitStarts);
   }
 
   void _onRawFix(RawFix raw) {
@@ -1179,7 +1245,9 @@ class TourController extends Notifier<TourState> {
       _queue.remove(next);
       final audio = _audio.remove(next.info.id)!;
       _busy = true; // 同步設定，下一次評估就不會再開始別段
-      unawaited(_playBytes(_session, next, audio.bytes!, Duration.zero));
+      unawaited(
+        _playClip(_session, next, _clipFor(next, audio), Duration.zero),
+      );
     }
   }
 
@@ -1198,10 +1266,10 @@ class TourController extends Notifier<TourState> {
   }
 
   /// 播一段介紹（或從 [start] 接著播）。被問題打斷時不算播完，也不收尾（還在「講」這一段）。
-  Future<void> _playBytes(
+  Future<void> _playClip(
     int session,
     QueuedNarration item,
-    Uint8List bytes,
+    _Clip clip,
     Duration start,
   ) async {
     state = state.copyWith(
@@ -1212,21 +1280,22 @@ class TourController extends Notifier<TourState> {
       resumed: false,
     );
     _syncRemote(title: item.info.name);
-    final playing = _Playing(item, bytes);
+    final playing = _Playing(item, clip);
     _playing = playing;
     _log.add('play_start', {
       'id': item.info.id,
       'from_ms': start.inMilliseconds,
       'audio_seconds': item.info.audioSeconds,
+      'after': ?clip.after,
     });
     try {
       final completed = await ref
           .read(narrationPlayerProvider)
           .play(
-            bytes,
+            clip.bytes,
             title: item.info.name,
             start: start,
-            unitStarts: item.info.unitStarts,
+            unitStarts: clip.unitStarts,
           );
       _log.add('play_end', {
         'id': item.info.id,
@@ -1272,7 +1341,7 @@ class TourController extends Notifier<TourState> {
     final player = ref.read(narrationPlayerProvider);
     _interrupted = _Interrupted(
       playing,
-      resumePoint(player.position, playing.item.info.unitStarts),
+      resumePoint(player.position, playing.clip.unitStarts),
     );
     // 不釋放 audio focus：緊接著要念短句、播答案，其他 App 的音量不要在中間跳回來
     await player.stop(releaseFocus: false);
@@ -1291,10 +1360,10 @@ class TourController extends Notifier<TourState> {
       _interrupted = interrupted;
       return;
     }
-    await _playBytes(
+    await _playClip(
       session,
       interrupted.playing.item,
-      interrupted.playing.bytes,
+      interrupted.playing.clip,
       interrupted.resumeAt,
     );
   }
@@ -1302,6 +1371,8 @@ class TourController extends Notifier<TourState> {
   /// 告訴主機這段講過了；主機一直不收就只留最近的，不無限累積。
   void _notePlayed(String id, int session) {
     _unreportedPlayed[id] = _now;
+    _heard.remove(id); // 重播過的排到最後
+    _heard[id] = _now;
     ref.read(storiesProvider.notifier).toldOnTour(id);
     if (_unreportedPlayed.length > _maxUnreportedPlayed) {
       _unreportedPlayed.remove(_unreportedPlayed.keys.first);
@@ -1381,6 +1452,7 @@ class TourController extends Notifier<TourState> {
     _farFixes.clear();
     _setAside.clear();
     _seen.clear();
+    _heard.clear();
     _ownChoice.clear();
     _playing = null;
     _interrupted = null;
@@ -1394,6 +1466,7 @@ class TourController extends Notifier<TourState> {
 /// 一段介紹的音檔：正在抓、抓好了、或失敗了等一下再抓。
 class _Audio {
   Uint8List? bytes;
+  final links = <String, Uint8List>{}; // 接在哪一段之後 → 銜接句
   bool downloading = false;
   int _failures = 0;
   DateTime? retryAt;
@@ -1407,12 +1480,31 @@ class _Audio {
   }
 }
 
+/// 要播的聲音：故事，前面可能接了一句銜接句。
+class _Clip {
+  const _Clip(
+    this.bytes, {
+    required this.unitStarts,
+    this.lead = Duration.zero,
+    this.after,
+  });
+
+  final Uint8List bytes;
+  final List<double> unitStarts;
+
+  /// 故事從哪裡開始。
+  final Duration lead;
+
+  /// 銜接句接的是哪一段；沒有銜接句是 null。
+  final String? after;
+}
+
 /// 一次播放。每次播放各有一個，旗標與完成訊號不會和下一次混在一起。
 class _Playing {
-  _Playing(this.item, this.bytes);
+  _Playing(this.item, this.clip);
 
   final QueuedNarration item;
-  final Uint8List bytes;
+  final _Clip clip;
 
   /// 被問題打斷了（等答完接著播）。
   bool interrupted = false;

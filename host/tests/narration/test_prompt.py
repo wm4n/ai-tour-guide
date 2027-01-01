@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from buddy_host.llm.models import Purpose
+from buddy_host.narration.links import EarlierStory
 from buddy_host.narration.prompt import (
     WEB_TOOLS,
     ScriptContext,
@@ -32,7 +33,7 @@ def ctx(**kw) -> ScriptContext:
         distance_m=120.0,
         bearing_relative_deg=10.0,
         told_before=(),
-        recent_topics=(),
+        earlier=(),
     )
     base.update(kw)
     return ScriptContext(**base)
@@ -147,10 +148,17 @@ def test_previously_told_places_ask_for_a_new_angle():
     assert "換個角度" in request.prompt
 
 
-def test_recent_topics_are_listed_for_contrast():
-    request = build_script_request("p", ctx(recent_topics=("迪化街茶行", "大稻埕碼頭")))
+def test_earlier_stories_are_given_in_full_but_kept_out_of_the_script():
+    story = EarlierStory("osm:9", "迪化街茶行", "茶行的老闆後來去了南洋。")
+    request = build_script_request("p", ctx(earlier=(story,)))
 
-    assert "迪化街茶行" in request.prompt and "大稻埕碼頭" in request.prompt
+    assert "迪化街茶行" in request.prompt and "茶行的老闆後來去了南洋。" in request.prompt
+    assert "稿子本身不要提到" in request.prompt
+    assert "銜接" in request.prompt.splitlines()[-1]  # 最後那句「只輸出稿子」沒有把它排除
+
+
+def test_links_are_not_mentioned_when_there_is_nothing_to_link_to():
+    assert "銜接" not in build_script_request("p", ctx()).prompt
 
 
 def test_web_tools_are_only_enabled_when_the_facts_are_thin():

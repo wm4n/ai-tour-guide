@@ -5,6 +5,7 @@ from pathlib import Path
 
 from buddy_host.llm.models import LlmRequest, Purpose
 from buddy_host.narration.almanac import describe_today
+from buddy_host.narration.links import EarlierStory, describe_earlier
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.narration.wording import Finding
 from buddy_host.places.district import District
@@ -25,7 +26,7 @@ class ScriptContext:
     distance_m: float
     bearing_relative_deg: float | None  # 相對行進方向：0＝正前方，正值偏右
     told_before: tuple[str, ...] = ()  # 以前跟使用者講過這個地方的重點
-    recent_topics: tuple[str, ...] = ()  # 這趟剛講過的主題，用來對比串連
+    earlier: tuple[EarlierStory, ...] = ()  # 這段之前他可能聽過的，用來寫銜接句
     traveler: TravelerContext | None = None  # 裝置回報的即時狀態
     district: District | None = None  # 所在的行政區；查不到是 None
 
@@ -131,8 +132,8 @@ def build_script_request(
             + "\n".join(f"- {t}" for t in ctx.told_before)
             + "\n今天請換個角度講，不要重複。"
         )
-    if ctx.recent_topics:
-        parts.append("這趟剛介紹過：" + "、".join(ctx.recent_topics) + "。可以拿來對比或串連。")
+    if ctx.earlier:
+        parts.append(describe_earlier(ctx.earlier))
     state = ctx.traveler.describe() if ctx.traveler else []
     if state:
         parts.append(
@@ -152,7 +153,8 @@ def build_script_request(
             f"上一版稿子：\n{previous}\n\n這一版用了不是台灣的用語：{replacements}。"
             "請用台灣的用語與繁體中文，把整份稿子重寫一次，其餘內容與長度維持。"
         )
-    parts.append("只輸出要唸出來的稿子，不要任何前言、標題或說明。")
+    also = "（有銜接句的話接在最後）" if ctx.earlier else ""
+    parts.append(f"只輸出要唸出來的稿子{also}，不要任何前言、標題或說明。")
     return LlmRequest(
         prompt="\n\n".join(parts),
         purpose=Purpose.WRITE,

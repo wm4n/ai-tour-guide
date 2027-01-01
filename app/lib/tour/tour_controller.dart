@@ -212,6 +212,7 @@ class TourController extends Notifier<TourState> {
   PositionFix? _position; // 最近一筆採用的定位
   bool _startPending = false; // 已經出發，但還沒有夠準的位置可以告訴主機
   DateTime? _lastReportAt;
+  bool _hostKnowsCompany = false; // 主機最近一次知道的：有沒有別人一起聽
   DateTime? _lastFinishedAt;
   int _cursor = 0;
   bool _busy = false;
@@ -652,12 +653,13 @@ class TourController extends Notifier<TourState> {
       if (session != _session) return; // 等的時候按了結束：這一趟不必開始了
     }
     final resting = _resting;
+    final traveler = ref.read(travelerProvider);
     final starting = _starting = ref
         .read(tourApiProvider)
         .start(
           ref.read(settingsProvider),
           fix.at(_now),
-          ref.read(travelerProvider),
+          traveler,
           listening: !resting,
         );
     try {
@@ -669,6 +671,7 @@ class TourController extends Notifier<TourState> {
     if (session != _session) return;
     _trips.endPendingSince = null;
     _toldResting = resting;
+    _hostKnowsCompany = traveler.inCompany;
   }
 
   /// 「結束」按下多久了還沒送達；沒有要補送的是 null。
@@ -889,8 +892,21 @@ class TourController extends Notifier<TourState> {
     final position = _position;
     // 停著切換成開車時不會有新的定位：在這裡也看一次有沒有該拿回來的
     if (position != null) _takeBack(position);
+    _tellAboutCompany();
     _fetchAudio();
     _evaluate();
+  }
+
+  /// 多了別人一起聽，主機卻還不知道（回報沒送到、或出發途中才改的）：人站著不動就沒有新的回報，
+  /// 主機會一直照一個人的準備。
+  void _tellAboutCompany() {
+    final position = _position;
+    if (position == null || _hostKnowsCompany || !_host.canTry(_now)) return;
+    if (!ref.read(travelerProvider).inCompany) return;
+    final last = _lastReportAt;
+    final every = ref.read(locationReportIntervalProvider);
+    if (last != null && _now.difference(last) < every) return;
+    _reportNow(position);
   }
 
   /// 回傳 false 代表這一輪已處理完畢（例如主機重新開始），不必再評估播放。
@@ -925,6 +941,10 @@ class TourController extends Notifier<TourState> {
         if (info.seq > _cursor) _cursor = info.seq;
         // 換聲音之前做好的：主機會用新聲音重做（同一個 id、新的 seq）
         if (!_inCurrentVoice(info)) continue;
+        // 主機還不知道有別人時做的：它知道之後會重新準備（同一個 id、新的 seq）
+        if (info.forCompany == false && ref.read(travelerProvider).inCompany) {
+          continue;
+        }
         if (_ownChoice.contains(info.id)) continue;
         if (_replace(info)) continue;
         if (_seen.add(info.id)) {
@@ -1222,15 +1242,17 @@ class TourController extends Notifier<TourState> {
   Future<void> _report(PositionFix fix) async {
     final session = _session;
     final resting = _toldResting = _resting;
+    final traveler = ref.read(travelerProvider);
     try {
       await ref
           .read(tourApiProvider)
           .reportLocation(
             ref.read(settingsProvider),
             fix,
-            ref.read(travelerProvider),
+            traveler,
             listening: !resting,
           );
+      if (session == _session) _hostKnowsCompany = traveler.inCompany;
     } on TourApiException catch (error) {
       if (session == _session) _toldResting = null;
       debugPrint('回報位置失敗：$error');

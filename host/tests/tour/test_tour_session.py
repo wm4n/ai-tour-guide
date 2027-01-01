@@ -332,18 +332,50 @@ async def test_when_someone_joins_what_was_written_for_one_is_taken_back(tmp_pat
     assert [event.name for event in session.narrations_after(last)] == ["B"]
 
 
-async def test_what_was_still_being_made_for_one_is_not_published_in_company(tmp_path):
-    preparer = FakePreparer(tmp_path, [["A"], ["C"]])
-    preparer.gate = asyncio.Event()
+async def test_when_someone_joins_what_is_being_written_for_one_is_dropped_at_once(tmp_path):
+    """做了也不能播：不等它寫完，也不再為它請 Claude 寫下一段。"""
+    preparer = FakePreparer(tmp_path, [["A", "B"], ["C"]])
+    preparer.report_progressively = True
+    preparer.gate_after_first = asyncio.Event()
     session = TourSession(preparer)
     session.start(fix())
+    await asyncio.sleep(0.01)
+    assert [event.name for event in session.narrations_after(0)] == ["A"]
+    preparer.gate_after_first = None  # 第一次準備停在第一段之後，永遠做不完
+
+    session.report(fix(companions=Companions.FAMILY))
+    await asyncio.wait_for(session.wait_idle(), 1)
+
+    assert [event.name for event in session.narrations_after(0)] == ["C"]
+
+
+async def test_what_was_being_voiced_again_can_be_prepared_in_company(tmp_path):
+    preparer = FakePreparer(tmp_path, [["A"], ["A"]])
+    session = TourSession(preparer)
+    session.start(fix())
+    await session.wait_idle()
+    preparer.revoice_gate = asyncio.Event()
+    session.change_voice("M1@1.0")
     await asyncio.sleep(0)
 
     session.report(fix(companions=Companions.FAMILY))
-    preparer.gate.set()
+    preparer.revoice_gate.set()
     await session.wait_idle()
 
-    assert [event.name for event in session.narrations_after(0)] == ["C"]
+    assert "wiki:A" not in preparer.calls[1]["exclude_ids"]
+    assert [event.voice for event in session.narrations_after(0)] == ["M1@1.0"]
+
+
+@pytest.mark.parametrize(
+    ("companions", "expected"), [(Companions.SOLO, False), (Companions.FAMILY, True)]
+)
+async def test_the_app_is_told_whether_it_was_made_for_company(tmp_path, companions, expected):
+    session = TourSession(FakePreparer(tmp_path, [["A"]]))
+    session.start(fix(companions=companions))
+    await session.wait_idle()
+
+    [event] = session.narrations_after(0)
+    assert session.describe(event)["for_company"] is expected
 
 
 async def test_what_was_waiting_for_its_voice_is_not_made_up_in_company(tmp_path):

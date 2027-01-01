@@ -266,14 +266,17 @@ class AreaPreparer:
             exclude_ids=set(exclude_ids) | self._teller.without_story(trip),
             recent_themes=recent_themes,
         )
+        in_company = traveler is not None and traveler.in_company
         pool = await self._ranked(
             location,
             max(limit, STORY_POOL),
             only_ids=only_ids,
-            in_company=traveler is not None and traveler.in_company,
+            in_company=in_company,
             **chosen_by,
         )
         pool, failed = await with_articles(self._wiki, pool)
+        if in_company:  # 地圖上看不出來，對到的條目才說是公墓
+            pool = [item for item in pool if fit_for_company(item.candidate)]
         told_more = [item.candidate for item in pool if item.candidate.id not in failed]
         if failed and (not told_more or only_ids is not None):
             raise next(iter(failed.values()))  # 呼叫端會重試；現在寫只會花 Claude 寫出沒故事的

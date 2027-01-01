@@ -25,6 +25,7 @@ NarrationInfo info(
   int seq = 1,
   double lat = placeLat,
   Duration? freshFor,
+  bool? forCompany,
 }) => NarrationInfo(
   seq: seq,
   id: id,
@@ -33,6 +34,7 @@ NarrationInfo info(
   lon: placeLon,
   audioSeconds: 30,
   freshFor: freshFor,
+  forCompany: forCompany,
 );
 
 class Harness {
@@ -1912,6 +1914,58 @@ void main() {
       expect(h.log.of('narration_back'), isEmpty);
       expect(h.player.played, isEmpty);
     });
+
+    test(
+      'what the host still made for one is not taken; it is told again',
+      () async {
+        final h = await alone();
+        h.api.reportError = TourApiException('down'); // 這次回報沒送到
+        await goWith(h, Companions.friends);
+        await h.settle();
+        h.api.reportError = null;
+
+        h.api.queue([info('C', seq: 3, forCompany: false)]);
+        await h.tick(after: const Duration(seconds: 5));
+        await h.moveTo(nearFix());
+        await h.tick();
+        expect(h.player.played, isEmpty);
+        expect(h.api.reported.last.$2.companions, Companions.friends);
+
+        h.api.queue([info('C', seq: 4, forCompany: true)]);
+        await h.tick();
+        expect(h.player.played, ['C']);
+      },
+    );
+
+    test('standing still, the host is told until it hears it', () async {
+      final h = await alone();
+      h.api.reportError = TourApiException('down');
+      await goWith(h, Companions.friends);
+      await h.settle();
+      h.api.reportError = null;
+      final told = h.api.reported.length;
+
+      await h.tick(after: const Duration(seconds: 10));
+      await h.tick(after: const Duration(seconds: 10));
+      expect(h.api.reported.length, told + 1); // 送到了就不再送
+      expect(h.api.reported.last.$2.companions, Companions.friends);
+    });
+
+    test(
+      'joining while setting off is told as soon as it has set off',
+      () async {
+        final h = await makeHarness();
+        final gate = h.api.startGate = Completer<void>();
+        final starting = h.tour.start();
+        await h.settle();
+        await goWith(h, Companions.friends);
+        gate.complete();
+        await starting;
+        await h.tick(after: const Duration(seconds: 10));
+
+        expect(h.api.reported.last.$2.companions, Companions.friends);
+      },
+    );
 
     test('from company to alone, or to other company, keeps them', () async {
       final h = await makeHarness();

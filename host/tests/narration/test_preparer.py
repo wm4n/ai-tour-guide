@@ -1837,6 +1837,17 @@ async def test_in_company_the_next_best_place_takes_the_cemetery_s_turn(tmp_path
     assert {item.name for item in made} == names
 
 
+async def test_what_its_article_says_it_is_counts_too(tmp_path):
+    """地圖上只叫「慈恩園」，對到的維基條目才說是公墓。"""
+    wiki = FakeWiki({"慈恩園公墓": "慈恩園公墓是一處公墓。" * 30}, {"慈恩園": "慈恩園公墓"})
+    llm = FakeLlm()
+    preparer, _ = make(tmp_path, [osm("慈恩園", 50)], llm=llm, wiki=wiki)
+
+    friends = TravelerContext(companions=Companions.FRIENDS)
+    assert await preparer.prepare(HERE, traveler=friends) == []
+    assert llm.requests == []
+
+
 async def test_questions_still_know_every_place_nearby(tmp_path):
     preparer, _ = make(tmp_path, [osm("第一公墓", 50)])
     assert [c.candidate.name for c in await preparer.nearby(HERE)] == ["第一公墓"]

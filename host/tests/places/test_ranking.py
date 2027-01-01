@@ -1,6 +1,8 @@
 import dataclasses
 import math
 
+import pytest
+
 from buddy_host.places.models import Candidate, Location
 from buddy_host.places.ranking import is_chain, rank, theme_of
 
@@ -326,3 +328,20 @@ def test_he_can_still_ask_about_what_we_would_not_bring_up():
     ranked = rank([*dull, farther], HERE, limit=3, to_answer=True)
 
     assert names(ranked)[:2] == ["全家便利商店", "汽車旅館"]
+
+
+@pytest.mark.parametrize("name", ["國道一號", "省道臺9線", "台2線", "捷運淡水信義線"])
+def test_roads_and_lines_found_by_coordinates_only_are_not_places(name):
+    road = Candidate(
+        f"wiki:{name}", name, HERE.lat, HERE.lon, {"tourism": "attraction"}, wiki_title=name
+    )
+    assert rank([road], HERE, limit=1) == []
+
+
+@pytest.mark.parametrize(
+    ("built", "told"), [("1908", True), ("1908-05", True), ("1998", False), ("C19", False)]
+)
+def test_an_old_building_is_worth_telling_a_new_one_is_not(built, told):
+    tags = {"building": "yes", "start_date": built}
+    house = Candidate("osm:way:1", "某宅", HERE.lat, HERE.lon, tags)
+    assert bool(rank([house], HERE, limit=1)) is told

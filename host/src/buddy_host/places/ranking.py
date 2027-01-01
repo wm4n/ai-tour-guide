@@ -3,6 +3,7 @@
 沒講過的排在講過的前面；連鎖店的分店附近沒別的才輪到。
 """
 
+import dataclasses
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -31,6 +32,7 @@ _USED_AS_KEYS = ("shop", "amenity", "craft", "leisure")
 _DULL_TOURISM = frozenset({
     "hotel", "motel", "hostel", "guest_house", "apartment", "chalet", "information",
 })  # fmt: skip
+_OLD_BUILDING_YEAR = 1945  # 這之前蓋的，房子本身就有故事
 _ALWAYS_ELIGIBLE_KEYS = ("tourism", "historic")
 # 沒有觀光／古蹟標籤時，這些標籤代表行政區、道路、車站，不是景點（真實資料：「延平」是行政區標籤）
 _NOT_ATTRACTION_KEYS = ("place", "boundary", "highway", "railway", "public_transport", "route")
@@ -45,7 +47,10 @@ _OFFICE_AMENITIES = frozenset({"post_office", "social_facility", "nursing_home"}
 # 地圖上有人把公告當成地名（真實資料：「自行車道施工封閉至…」）
 _NOTICE_RE = re.compile(r"施工|封閉|封路|公告|暫停|停用")
 # 只有維基座標搜尋找到的，沒有 OSM 標籤可以判斷，只能看名稱：車站、行政區、道路
-_WIKI_ONLY_SKIP_RE = re.compile(r"(站|里|(?<!鐵)路|路.段|(?<![園街景樂留護泉])區)$")
+_WIKI_ONLY_SKIP_RE = re.compile(
+    r"(站|里|(?<!鐵)路|路.段|(?<![園街景樂留護泉])區)$"
+    r"|^(國道|省道|[台臺]\d+).*[號線]$|^捷運.*線$"
+)
 
 
 @dataclass(frozen=True)
@@ -91,6 +96,9 @@ def _worth_bringing_up(candidate: Candidate) -> bool:
         return False
     if any(tags.get(key) for key in (*_USED_AS_KEYS, "tourism")):
         return True
+    built = re.match(r"\d{4}", tags.get("start_date", ""))
+    if built and int(built[0]) <= _OLD_BUILDING_YEAR:
+        return True
     return not (tags.get("building") or tags.get("landuse"))
 
 
@@ -127,6 +135,22 @@ def _already_told(candidate: Candidate, told: Candidate) -> bool:
         return True
     away = haversine_m(candidate.lat, candidate.lon, told.lat, told.lon)
     return away <= _SAME_PLACE_M and _same_place(candidate, told)  # 遠一點的是同名的另一間
+
+
+def with_heard_ids(
+    candidates: Collection[Candidate], heard_ids: Collection[str], exclude_ids: Collection[str]
+) -> list[Candidate]:
+    """同一個地方在地圖上常同時有點和面：以前講過其中一個，另一個也改用那個 id，
+    才知道講過了、以前講了什麼。這趟正要排除的不改。"""
+    heard = [c for c in candidates if c.id in heard_ids]
+
+    def known(candidate: Candidate) -> Candidate:
+        if candidate.id in heard_ids or candidate.id in exclude_ids:
+            return candidate
+        same = next((c for c in heard if _already_told(candidate, c)), None)
+        return dataclasses.replace(candidate, id=same.id) if same else candidate
+
+    return [known(candidate) for candidate in candidates]
 
 
 def rank(

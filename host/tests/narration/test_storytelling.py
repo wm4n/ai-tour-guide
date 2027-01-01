@@ -2,11 +2,11 @@
 
 import pytest
 
+from buddy_host.narration.area import is_skip
 from buddy_host.narration.storytelling import (
     OPENINGS,
     Storyteller,
     first_and_last,
-    is_skip,
     without_nagging_end,
     without_preamble,
     without_question_end,

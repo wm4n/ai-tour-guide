@@ -20,7 +20,7 @@ from buddy_host.narration.preparer import (
     VoicesFailedError,
     _Written,
 )
-from buddy_host.narration.traveler import Companions, TravelerContext
+from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.district import District
 from buddy_host.places.models import Candidate, Location
 from buddy_host.places.ranking import Ranked
@@ -2034,3 +2034,99 @@ async def test_questions_still_know_hotels_and_what_a_brand_is(tmp_path):
         ("全家", "日本來的。"),
         ("汽車旅館", None),
     ]
+
+
+class BrokenSpeech(FakeSpeech):
+    broken = True
+
+    def run(self, text):
+        if self.broken:
+            raise RuntimeError("合成壞了")
+        return super().run(text)
+
+
+@pytest.mark.parametrize(
+    "places",
+    [
+        [osm("小廟", 50), osm("老樹", 60)],  # 先講這一帶
+        [brand("全家", 10), brand("麥當勞", 20)],
+        [osm("廟甲", 50, wiki_title="廟甲"), osm("廟乙", 60, wiki_title="廟乙")],
+    ],
+)
+async def test_while_the_voice_is_broken_the_same_script_is_tried_again(tmp_path, places):
+    articles = {"廟甲": LONG_ARTICLE, "廟乙": LONG_ARTICLE}
+    preparer, parts = make_area(tmp_path, places, limit=1, articles=articles)
+    preparer._speech = speech = BrokenSpeech()
+
+    for _ in range(3):
+        with pytest.raises(VoicesFailedError):
+            await preparer.prepare(HERE, trip=1.0)
+    speech.broken = False
+    [made] = await preparer.prepare(HERE, trip=1.0)
+
+    assert len(parts["llm"].requests) == 1
+    assert len(speech.texts) == 1
+
+
+async def test_a_chain_whose_voice_failed_is_still_the_one_of_this_trip(tmp_path):
+    chains = [brand("全家", 100), brand("麥當勞", 200)]
+    preparer, parts = make_area(tmp_path, chains, limit=1)
+    parts["overpass"].areas = []
+    preparer._speech = speech = BrokenSpeech()
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, trip=1.0)
+    speech.broken = False
+
+    first = await ids_of(preparer, trip=1.0)
+
+    assert first == ["osm:node:全家"]
+    assert await ids_of(preparer, trip=1.0, exclude_ids=first) == []
+    assert len(parts["llm"].requests) == 1
+
+
+async def test_an_area_story_voiced_later_still_counts_as_the_last_one(tmp_path):
+    preparer, _ = make_area(tmp_path, [osm("小廟", 50), osm("老樹", 60)], limit=1)
+    preparer._speech = speech = BrokenSpeech()
+    unvoiced = []
+    with pytest.raises(VoicesFailedError):
+        await preparer.prepare(HERE, trip=1.0, on_unvoiced=unvoiced.append)
+    speech.broken = False
+    [area] = await preparer.revoice(unvoiced)
+
+    assert await ids_of(preparer, trip=1.0, exclude_ids={area.candidate_id}) == ["osm:node:小廟"]
+
+
+async def test_in_a_car_children_are_not_asked_to_look_for_things(tmp_path):
+    preparer, parts = make_area(tmp_path, [])
+    family = TravelerContext(mode=TravelMode.DRIVING, with_children=True)
+
+    await preparer.prepare(HERE, traveler=family)
+
+    assert "有小朋友同行" in parts["llm"].requests[0].prompt
+    assert "一起找" not in parts["llm"].requests[0].prompt
+
+
+async def test_a_place_heard_before_is_recognised_by_its_other_id(tmp_path):
+    node = osm("老廟", 50)
+    way = dataclasses.replace(node, id="osm:way:老廟", lat=node.lat - 0.0001)  # 近一點
+    preparer, parts = make(tmp_path, [node, way, osm("新館", 300)], limit=1)
+    told = {node.id: ("老廟的舊故事。",)}
+
+    assert await ids_of(preparer, told_before=told) == ["osm:node:新館"]
+    again = await ids_of(preparer, told_before=told, exclude_ids={"osm:node:新館"})
+
+    assert again == [node.id]
+    assert "老廟的舊故事。" in parts["llm"].requests[-1].prompt
+    assert await ids_of(preparer, told_before=told, exclude_ids={way.id, "osm:node:新館"}) == []
+
+
+async def test_with_every_lookup_failing_it_waits_instead_of_telling_about_a_chain(tmp_path):
+    preparer, parts = make_area(tmp_path, [osm("甲", 50, wiki_title="甲"), brand("全家", 10)])
+
+    async def busy(title):
+        raise RuntimeError("維基太忙")
+
+    parts["wiki"].article = busy
+    with pytest.raises(RuntimeError):
+        await preparer.prepare(HERE)
+    assert parts["llm"].requests == []

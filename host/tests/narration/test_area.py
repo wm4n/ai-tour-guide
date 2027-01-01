@@ -53,6 +53,12 @@ def test_the_title_is_for_the_list_and_never_read_out(line):
     assert title_of(WANHUA, title) == "萬華區：兩棵茄苳"
 
 
+def test_a_label_without_a_story_below_is_never_read_out():
+    assert split_title("題目：略過") == (None, "略過")
+    assert split_title("題目：略過\n查不到可靠的資料。") == (None, "略過")
+    assert split_title("題目：茶行。那一年有人烘茶。") == (None, "茶行。那一年有人烘茶。")
+
+
 def test_without_a_usable_title_it_is_just_the_area():
     assert split_title("那一年，題目：不是這個。") == (None, "那一年，題目：不是這個。")
     assert split_title(f"題目：{'長' * 30}\n故事。") == (None, "故事。")

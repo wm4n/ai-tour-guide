@@ -81,6 +81,7 @@ DRIVE_FROM_CACHE_S = 20.0  # 這麼快就好的是用快取，下一段不會這
 # App 回報的平均時速到這裡算郊區的路、高速公路；和 App 的 `PlaybackPolicy.at` 相同
 OPEN_ROAD_KMH = 45.0
 HIGHWAY_KMH = 75.0
+OPEN_ROAD_REACH_M = 2500.0  # 過了這麼遠，App 還會播
 OPEN_ROAD_RADIUS_M = 1000.0  # 郊區的景點少，找遠一點
 AREA_REACH_M = 6000.0  # 講這一帶的故事，離這麼遠以內都能播
 DRIVE_NEXT_AFTER_M = 100.0  # 停著（停車、過夜）不會一直做
@@ -606,19 +607,20 @@ class TourSession:
             return (
                 moved_m >= self._drive_next_after_m
                 and not self.preparing  # 做完再看還缺不缺
-                and len(self._waiting_near(here))
+                and len(self._waiting_near(here, fix))
                 < (1 if fix.at_least(HIGHWAY_KMH) else DRIVE_WAITING)
             )
         return moved_m >= self._reprepare_distance_m
 
-    def _waiting_near(self, here: Location) -> list[str]:
+    def _waiting_near(self, here: Location, fix: TourFix) -> list[str]:
         """做好了、還沒播，開車時也還播得到的。"""
+        reach = OPEN_ROAD_REACH_M if fix.at_least(OPEN_ROAD_KMH) else DRIVE_REACH_M
         waiting = [self._published[id] for id in self._audio if id not in self._played]
         return [
             item.candidate_id
             for item in waiting
             if haversine_m(here.lat, here.lon, item.lat, item.lon)
-            <= (AREA_REACH_M if is_area(item.candidate_id) else DRIVE_REACH_M)
+            <= (AREA_REACH_M if is_area(item.candidate_id) else reach)
         ]
 
     def _ahead_m(self, fix: TourFix) -> float:
@@ -765,7 +767,7 @@ class TourSession:
                     limit=1 if driving else None,
                     radius_m=OPEN_ROAD_RADIUS_M if fix.at_least(OPEN_ROAD_KMH) else None,
                     # 手上有一段這一帶的還沒聽，就先不做下一段：不花 Claude 做聽不完的
-                    area=not any(map(is_area, self._waiting_near(fix.location))),
+                    area=not any(map(is_area, self._waiting_near(fix.location, fix))),
                     area_only=fix.at_least(HIGHWAY_KMH),
                 )
             # 停止準備（清掉 _pending）之後仍回到迴圈：準備途中換了聲音的重做不呼叫 Claude，照樣做

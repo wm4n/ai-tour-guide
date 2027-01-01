@@ -411,3 +411,18 @@ async def test_the_app_is_told_how_far_a_story_about_the_area_reaches(tmp_path):
     sent = {**area, "lat": 25.055, "lon": 121.51, "script_version": "0123456789ab"}
     assert sent == json.loads(contract.read_text(encoding="utf-8"))
     assert place["reach_m"] is None
+
+
+@pytest.mark.parametrize(("kmh", "asked"), [(70, False), (30, True)])
+async def test_what_the_app_can_still_play_counts_as_waiting(tmp_path, kmh, asked):
+    """時速 45 以上，App 經過了 2500 公尺內的都還播。"""
+    places = [[placed("A", tmp_path, 300)], [placed("B", tmp_path, 400)], []]
+    preparer = FakePreparer(tmp_path, places)
+    session = TourSession(preparer)
+    session.start(driving(kmh=kmh))
+    await session.wait_idle()
+    for meters in (150, 2300):
+        session.report(driving(north_of(NORTH, meters), kmh=kmh))
+        await session.wait_idle()
+
+    assert len(preparer.calls) == (3 if asked else 2)

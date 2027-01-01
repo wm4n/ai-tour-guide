@@ -102,11 +102,6 @@ def without_question_end(script: str, *, min_chars: int) -> str:
     return shorter
 
 
-def is_skip(script: str) -> bool:
-    """Claude 有時會多加符號或一句理由。"""
-    return len(script) < 60 and re.match(r"\W*略過(\W|$)", script) is not None
-
-
 class Storyteller:
     """這一趟寫過什麼：換一趟就重來。`trip` 是這趟的出發時間；不知道是哪一趟時是 None。"""
 
@@ -120,7 +115,7 @@ class Storyteller:
         self._lines: deque[tuple[str, str]] = deque(maxlen=_RECENT)
         self._themes: deque[str] = deque(maxlen=_RECENT_THEMES)
         self._last_was_area = False
-        self._tried_chain = False
+        self._tried_chain: str | None = None
         self._without_story: set[str] = set()
         self._articles: dict[str, str] = {}  # 講過的條目標題 → 是哪個地方
 
@@ -151,13 +146,15 @@ class Storyteller:
         return set(self._without_story)
 
     def chose(self, candidate: Candidate, trip: float | None) -> None:
-        """要講這個地方（或這一帶）了。連鎖店不管後來有沒有故事都算試過：一趟只試一次。"""
+        """要講這個地方了。連鎖店不管後來有沒有故事都算試過：一趟只試一家。"""
         self._on(trip)
-        self._last_was_area = is_area(candidate.id)
-        self._tried_chain |= is_chain(candidate)
+        if is_chain(candidate):
+            self._tried_chain = candidate.id
 
     def made(self, candidate: Candidate, trip: float | None) -> None:
+        """真的做成聲音才算：還沒有的話，重試時要挑到同一個，才用得到寫好的稿子。"""
         self._on(trip)
+        self._last_was_area = is_area(candidate.id)
         if theme := theme_of(candidate):
             self._themes.append(theme)
 
@@ -169,7 +166,10 @@ class Storyteller:
         self._on(trip)
         return self._last_was_area
 
-    def tried_chain(self, trip: float | None) -> bool:
+    def revoiced(self, candidate_id: str) -> None:
+        self._last_was_area = is_area(candidate_id)
+
+    def tried_chain(self, trip: float | None) -> str | None:
         self._on(trip)
         return self._tried_chain
 

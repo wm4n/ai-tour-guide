@@ -20,6 +20,7 @@ from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
 from buddy_host.narration.area import (
     area_story,
     is_area,
+    is_skip,
     names_nearby,
     split_title,
     title_of,
@@ -38,7 +39,6 @@ from buddy_host.narration.prompt import (
 )
 from buddy_host.narration.storytelling import (
     Storyteller,
-    is_skip,
     without_nagging_end,
     without_preamble,
     without_question_end,
@@ -50,7 +50,7 @@ from buddy_host.places.district import STORY_TIMEOUT_S, District, DistrictFinder
 from buddy_host.places.gather import gather_candidates
 from buddy_host.places.geo import haversine_m
 from buddy_host.places.models import BBox, Candidate, Location
-from buddy_host.places.ranking import DEFAULT_RADIUS_M, Ranked, is_chain, rank
+from buddy_host.places.ranking import DEFAULT_RADIUS_M, Ranked, is_chain, rank, with_heard_ids
 from buddy_host.places.stories import with_articles
 from buddy_host.places.wikipedia import WikiArticle, WikiHit
 from buddy_host.speech.pipeline import ChunkResult, SpeechResult
@@ -306,7 +306,8 @@ class AreaPreparer:
         if in_company:  # 地圖上看不出來，對到的條目才說是公墓
             pool = [item for item in pool if fit_for_company(item.candidate)]
         told_more = [item.candidate for item in pool if item.candidate.id not in failed]
-        if failed and (not told_more or only_ids is not None):
+        only_chains = all(is_chain(candidate) for candidate in told_more)
+        if failed and (only_chains or only_ids is not None):
             raise next(iter(failed.values()))  # 呼叫端會重試；現在寫只會花 Claude 寫出沒故事的
         told_more = [
             c for c in told_more if not self._teller.is_told_elsewhere(c.wiki_title, c.id, trip)
@@ -399,7 +400,7 @@ class AreaPreparer:
                     continue
                 if item.candidate.wiki_title:
                     self._teller.told_article(item.candidate.wiki_title, item.candidate.id, trip)
-                self._teller.made(item.candidate, trip)
+                place = item.candidate
                 if written.name:
                     named = dataclasses.replace(item.candidate, name=written.name)
                     item = dataclasses.replace(item, candidate=named)
@@ -430,6 +431,7 @@ class AreaPreparer:
                     continue
                 self._unvoiced.pop(candidate.id, None)
                 if made:
+                    self._teller.made(place, trip)
                     if on_voiced:
                         on_voiced()
                     prepared.append(made)
@@ -467,6 +469,7 @@ class AreaPreparer:
                 continue
             self._unvoiced.pop(item.candidate_id, None)
             if made:
+                self._teller.revoiced(item.candidate_id)
                 redone.append(made)
                 if on_ready:
                     on_ready(made)
@@ -510,9 +513,10 @@ class AreaPreparer:
         return None
 
     def _without_extra_chains(self, ranked: list[Ranked], trip: float | None) -> list[Ranked]:
-        """附近沒有別的地方才講連鎖店，一趟一次。排序時已經排在最後。"""
+        """附近沒有別的地方才講連鎖店，一趟試一家（沒做成聲音的可以再試同一家）。"""
         places = [item for item in ranked if not is_chain(item.candidate)]
-        return places if places or self._teller.tried_chain(trip) else ranked[:1]
+        tried = self._teller.tried_chain(trip)
+        return places or [item for item in ranked if tried in (None, item.candidate.id)][:1]
 
     async def _with_area(
         self,
@@ -565,6 +569,9 @@ class AreaPreparer:
             merged = [candidate for candidate in merged if candidate.id in only_ids]
         if in_company:
             merged = [candidate for candidate in merged if fit_for_company(candidate)]
+        merged = with_heard_ids(
+            merged, chosen_by.get("heard_ids", ()), chosen_by.get("exclude_ids", ())
+        )
         return rank(
             merged,
             location,

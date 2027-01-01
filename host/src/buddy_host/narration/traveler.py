@@ -31,7 +31,7 @@ _MODE = {
     TravelMode.DRIVING: "他正在開車：不要請他停下來、低頭或轉頭看，也不必提醒他專心。",
 }
 _CHILDREN = "有小朋友同行：用簡單有趣的說法{find}；不要講鬼怪、死亡、酒或其他大人的話題。"
-_FIND = "，可以出個小問題讓大家一起找"  # 開車時不行：駕駛也會跟著轉頭找
+_FIND = "，可以出個小問題讓大家一起找"  # 走路才行：開車時駕駛也會跟著轉頭找
 
 
 # 各時段到幾點為止
@@ -78,7 +78,7 @@ class TravelerContext:
         if self.companions:
             lines.append(_COMPANIONS[self.companions])
         if self.with_children:
-            lines.append(_CHILDREN.format(find="" if self.mode is TravelMode.DRIVING else _FIND))
+            lines.append(_CHILDREN.format(find=_FIND if self.mode is TravelMode.WALKING else ""))
         return lines
 
     def key(self) -> str:

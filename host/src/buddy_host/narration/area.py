@@ -14,11 +14,14 @@ PER_TRIP = 3  # 一個行政區一趟最多幾段
 NEARBY_NAMES = 8  # 附近的地名與溪流，讓 Claude 知道人在這個行政區的哪裡
 _TOLD_BEFORE = 6
 _PREFIX = "area:"
-_TITLE_RE = re.compile(
-    r"^[\s*#「【]*題目[\s*」】]*[：:][\s*]*(?P<title>[^\n]+)\n+(?P<story>.*)", re.S
-)
+_TITLE_RE = re.compile(r"^[\s*#「【]*題目[\s*」】]*[：:][\s*]*(?P<title>[^\n]+)(?P<story>.*)", re.S)
 _TITLE_CHARS = 16
 _OPENING_CHARS = 80
+
+
+def is_skip(script: str) -> bool:
+    """Claude 有時會多加符號或一句理由。"""
+    return len(script) < 60 and re.match(r"\W*略過(\W|$)", script) is not None
 
 
 def is_area(candidate_id: str) -> bool:
@@ -77,8 +80,11 @@ def split_title(text: str) -> tuple[str | None, str]:
     found = _TITLE_RE.match(text.strip())
     if not found:
         return None, text
-    title = found["title"].strip(" *「」【】。")
-    return (title if 0 < len(title) <= _TITLE_CHARS else None), found["story"].strip()
+    title, story = found["title"].strip(" *「」【】"), found["story"].strip()
+    if not story or is_skip(title):  # 沒有換行：整行都是稿子，或是說「略過」
+        return None, title
+    title = title.strip("。」")
+    return (title if 0 < len(title) <= _TITLE_CHARS else None), story
 
 
 def _town(district: District) -> str:

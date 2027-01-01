@@ -230,7 +230,7 @@ def create_app(
     def claude_limits() -> dict[str, int | None]:
         return {
             "per_trip": allowance.per_trip,
-            "trip_used": journey.llm_calls if journey.open_trip else None,
+            "trip_used": journey.calls_this_trip(time.time()),
             "total": allowance.total,
             "total_used": allowance.total_used,
         }
@@ -245,7 +245,7 @@ def create_app(
         """改上限，下一次呼叫就照新的算；因為次數用完而停下的旅程會接著準備。"""
         allowance.change(per_trip=body.per_trip, total=body.total)
         if session is not None:
-            session.allowance_changed()
+            session.allowance_changed(still_out=allowance.used_up(journey.llm_calls))
         return claude_limits()
 
     @app.get("/v1/voices", dependencies=[authed])

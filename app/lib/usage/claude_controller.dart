@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
+import '../host/host_client.dart';
 import '../host/host_connection.dart';
 import '../tour/tour_api.dart';
 import '../tour/tour_controller.dart';
@@ -56,9 +57,12 @@ class ClaudeController extends Notifier<ClaudeState> {
   @override
   ClaudeState build() {
     ref.onDispose(() => _timer?.cancel());
-    ref.listen(settingsProvider, (_, _) {
+    ref.listen(settingsProvider, (before, after) {
+      // 位址沒變的「儲存」：剛按的調整照樣要送
+      if (before?.url == after.url && before?.token == after.token) return;
       _host++;
       _timer?.cancel();
+      _sending = false; // 還沒回來的是之前那台的，不擋新的
       _edit = _unsure = const _Edit();
       state = const ClaudeState();
       unawaited(refresh());
@@ -70,7 +74,10 @@ class ClaudeController extends Notifier<ClaudeState> {
   Future<void> refresh() async {
     final read = ++_reads;
     final settings = ref.read(settingsProvider);
-    if (!settings.isConfigured) return;
+    if (!settings.isConfigured) {
+      _show(null, ConnectionStatus.notConfigured.label);
+      return;
+    }
     ClaudeLimits? limits;
     String? unavailable;
     try {
@@ -154,8 +161,7 @@ class ClaudeController extends Notifier<ClaudeState> {
       _unsure = sent.then(_edit);
       _edit = const _Edit();
     } finally {
-      _sending = false;
-      if (ref.mounted && host != _host && !_edit.isEmpty) unawaited(flush());
+      if (host == _host) _sending = false;
     }
     if (!_unsure.isEmpty) await refresh();
   }
@@ -175,7 +181,7 @@ class ClaudeController extends Notifier<ClaudeState> {
       limits: limits,
       unavailable: unavailable,
       failure: failure,
-      goingOn: state.goingOn && limits != null,
+      goingOn: state.goingOn && limits != null && limits.left > 0,
     );
   }
 

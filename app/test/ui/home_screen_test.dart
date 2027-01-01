@@ -580,6 +580,25 @@ void main() {
         expect(find.byKey(key('claude-total-up')), findsNothing);
       });
 
+      testWidgets('without an address it does not wait forever', (
+        tester,
+      ) async {
+        await pumpHome(
+          tester,
+          ConnectionStatus.notConfigured,
+          configured: false,
+        );
+        await openSettings(tester);
+
+        expect(
+          find.descendant(
+            of: find.byKey(key('claude-unavailable')),
+            matching: find.text('尚未設定主機位址'),
+          ),
+          findsOneWidget,
+        );
+      });
+
       testWidgets('the home screen warns before leaving', (tester) async {
         for (final (used, note) in [
           (160, findsNothing), // 剛好夠一趟

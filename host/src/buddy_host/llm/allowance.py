@@ -69,13 +69,23 @@ class ClaudeAllowance:
         """要呼叫 Claude 前先拿一次，回傳這次之後的累計；超過任一個上限就丟例外，不算次數。"""
         with self._locked():
             saved = self._read()
-            per_trip = self._per_trip(saved)
-            if saved.total_used >= saved.total:
-                raise LlmTotalExhaustedError(f"已達 Claude 總次數上限 {saved.total} 次")
-            if trip_used >= per_trip:
-                raise LlmBudgetExhaustedError(f"這一趟已達 Claude 呼叫上限 {per_trip} 次")
+            if refused := self._refusal(saved, trip_used):
+                raise refused
             self._write(replace(saved, total_used=saved.total_used + 1))
             return saved.total_used + 1
+
+    def used_up(self, trip_used: int) -> str | None:
+        """現在呼叫會被哪個上限擋下（給 App 的停止原因）；還有得用是 None。不算次數。"""
+        refused = self._refusal(self._read(), trip_used)
+        return refused.reason if refused else None
+
+    def _refusal(self, saved: _Saved, trip_used: int) -> LlmBudgetExhaustedError | None:
+        per_trip = self._per_trip(saved)
+        if saved.total_used >= saved.total:
+            return LlmTotalExhaustedError(f"已達 Claude 總次數上限 {saved.total} 次")
+        if trip_used >= per_trip:
+            return LlmBudgetExhaustedError(f"這一趟已達 Claude 呼叫上限 {per_trip} 次")
+        return None
 
     def change(self, *, per_trip: int | None = None, total: int | None = None) -> None:
         with self._locked():

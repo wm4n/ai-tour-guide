@@ -181,6 +181,47 @@ void main() {
     claude.lowerTotal(); // 又不夠了
     await claude.flush();
     expect(container.read(claudeProvider).goingOn, isFalse);
+
+    claude.raiseTotal();
+    await claude.flush();
+    expect(container.read(claudeProvider).goingOn, isTrue);
+    api.limits = const ClaudeLimits(perTrip: 40, total: 110, totalUsed: 110);
+    await claude.refresh();
+    expect(container.read(claudeProvider).goingOn, isFalse);
+  });
+
+  test('changing the host while sending shows the new one at once', () async {
+    final (container, api) = await make();
+    final claude = container.read(claudeProvider.notifier);
+    api.changeGate = Completer();
+    claude.raiseTotal();
+    final sending = claude.flush();
+    await pumpEventQueue();
+
+    await container
+        .read(settingsProvider.notifier)
+        .save(const HostSettings(url: 'http://other:1', token: ''));
+    await pumpEventQueue();
+    expect(container.read(claudeProvider).limits!.total, 200);
+
+    claude.lowerTotal(); // 舊的還沒回來，新的照樣能調
+    final later = claude.flush();
+    api.changeGate!.complete();
+    await Future.wait([sending, later]);
+    expect(container.read(claudeProvider).limits!.total, 190);
+  });
+
+  test('saving the same address keeps what was just pressed', () async {
+    final (container, api) = await make();
+    final claude = container.read(claudeProvider.notifier)..raiseTotal();
+
+    await container
+        .read(settingsProvider.notifier)
+        .save(const HostSettings(url: 'http://h:1', token: ''));
+    await claude.flush();
+
+    expect(api.changes, [(null, 210)]);
+    expect(container.read(claudeProvider).limits!.total, 210);
   });
 
   test('another host does not get changes meant for the first', () async {

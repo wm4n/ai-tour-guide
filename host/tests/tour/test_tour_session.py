@@ -685,6 +685,19 @@ async def test_raising_the_call_limit_goes_on_without_leaving_again(tmp_path, er
     assert [event.id for event in session.narrations_after(0)] == ["wiki:A"]
 
 
+async def test_a_change_that_is_not_enough_keeps_it_stopped_and_says_why(tmp_path):
+    preparer = FakePreparer(tmp_path, [LlmBudgetExhaustedError("用完"), ["A"]])
+    session = TourSession(preparer)
+    session.start(fix())
+    await session.wait_idle()
+
+    session.allowance_changed(still_out="llm_total")  # 每趟的夠了，換成總共的不夠
+
+    assert session.stopped_reason == "llm_total"
+    await session.wait_idle()
+    assert len(preparer.calls) == 1
+
+
 async def test_changing_the_limit_does_not_start_anything_that_was_not_stopped_by_it(tmp_path):
     preparer = FakePreparer(tmp_path, [ForbiddenModelError("fable"), ["A"]])
     session = TourSession(preparer)

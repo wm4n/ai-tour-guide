@@ -593,12 +593,15 @@ def test_running_out_of_claude_calls_ends_with_the_trip_not_with_the_host(tmp_pa
 
 
 def test_raising_a_used_up_limit_from_the_app_continues_the_trip(tmp_path, wav):
+    tries = []
+
     class Claude:
         async def run(self, request, on_text=None):
             return LlmResult("稿", "sonnet", {}, {}, {}, 1)
 
     class WritingPreparer(FakePreparer):
         async def prepare(self, location, **kwargs):
+            tries.append(location)
             await llm.run(LlmRequest("寫稿", Purpose.WRITE))
             return await super().prepare(location, **kwargs)
 
@@ -625,17 +628,31 @@ def test_raising_a_used_up_limit_from_the_app_continues_the_trip(tmp_path, wav):
         client.post("/v1/tour/start", json=BODY)
         assert stopped(client) == "llm_total"
 
+        client.post("/v1/claude", json={"per_trip": 41})  # 總共的還是不夠：不必再試
+        assert stopped(client) == "llm_total"
+        assert len(tries) == 1
+
         changed = client.post("/v1/claude", json={"total": 10})
 
-        assert changed.json() == {"per_trip": 40, "trip_used": 0, "total": 10, "total_used": 0}
+        assert changed.json() == {"per_trip": 41, "trip_used": 0, "total": 10, "total_used": 0}
         assert stopped(client) is None
         assert client.get("/v1/claude").json() == {
-            "per_trip": 40,
+            "per_trip": 41,
             "trip_used": 1,
             "total": 10,
             "total_used": 1,
         }
         client.post("/v1/tour/end")
+        assert client.get("/v1/claude").json()["trip_used"] is None
+
+
+def test_a_trip_left_open_too_long_to_continue_is_not_counted_as_this_trip(tmp_path):
+    """下次出發會從 0 算起：不能說他這一趟用完了。"""
+    journey = JourneyMemory()
+    journey.begin(time.time() - 24 * 3600)
+    journey.count_llm_call()
+
+    with TestClient(create_app(HostConfig(home=tmp_path), journey=journey)) as client:
         assert client.get("/v1/claude").json()["trip_used"] is None
 
 
@@ -735,7 +752,7 @@ def test_the_limits_look_like_what_the_app_expects():
     for _ in range(contract["total_used"]):
         allowance.take(trip_used=0)
     journey = JourneyMemory()
-    journey.begin(1_000.0)
+    journey.begin(time.time())
     for _ in range(contract["trip_used"]):
         journey.count_llm_call()
 

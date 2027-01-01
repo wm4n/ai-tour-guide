@@ -90,6 +90,14 @@ class JourneyMemory:
     def llm_calls(self) -> int:
         return self._llm_calls
 
+    def calls_this_trip(self, now: float) -> int | None:
+        """現在出發會接著算的次數；沒有旅程，或放太久、下次出發會從 0 算起時是 None。"""
+        return self._llm_calls if self._can_resume(now) else None
+
+    def _can_resume(self, now: float) -> bool:
+        trip = self.open_trip
+        return trip is not None and now - trip.last_activity_at < self._resume_window_s
+
     def count_llm_call(self) -> None:
         """立刻寫檔：主機剛好在這次呼叫中掛掉重啟，這次也要算進去。"""
         self._llm_calls += 1
@@ -97,7 +105,7 @@ class JourneyMemory:
 
     def begin(self, now: float) -> BeginResult:
         open_trip = self.open_trip
-        if open_trip and now - open_trip.last_activity_at < self._resume_window_s:
+        if open_trip and self._can_resume(now):
             open_trip.last_activity_at = now
             self._save(now)
             return BeginResult(resumed=True, abandoned=None)

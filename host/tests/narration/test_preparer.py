@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from buddy_host.llm.allowance import ClaudeAllowance
+from buddy_host.llm.budget import BudgetedLlm, LlmBudgetExhaustedError
 from buddy_host.llm.models import LlmResult
 from buddy_host.llm.quota import QuotaGate
 from buddy_host.narration import preparer as preparer_module
@@ -26,6 +28,7 @@ from buddy_host.places.models import Candidate, Location
 from buddy_host.places.ranking import Ranked
 from buddy_host.places.wikipedia import WikiArticle, WikiHit
 from buddy_host.speech.pipeline import ChunkResult, SpeechResult
+from buddy_host.tour.journey import JourneyMemory
 from buddy_host.tour.session import TourFix, TourSession
 
 HERE = Location(25.0553, 121.5098, heading_deg=0.0)
@@ -2176,3 +2179,42 @@ async def test_an_area_story_that_keeps_failing_gives_way_to_the_places(tmp_path
     # 沒有別的地方可講時還是會再試
     nowhere = dict(exclude_ids={p.id for p in places}, trip=1.0)
     assert await ids_of(preparer, **nowhere) == [f"{TATUNG_ID}:0"]
+
+
+async def test_raising_the_limit_while_a_story_is_being_made_is_not_lost(tmp_path):
+    """第二段寫稿被上限擋下時，第一段還在合成；這時調高的，第一段做完就要接著準備。"""
+    making, may_finish = threading.Event(), threading.Event()
+
+    class SlowSpeech(FakeSpeech):
+        def run(self, text):
+            making.set()
+            may_finish.wait(10)
+            return super().run(text)
+
+    journey = JourneyMemory()
+    allowance = ClaudeAllowance(None, per_trip=1)
+    budgeted = BudgetedLlm(FakeLlm(), allowance=allowance, counter=journey)
+    refused = asyncio.Event()
+
+    class Llm:
+        async def run(self, request, on_text=None):
+            try:
+                return await budgeted.run(request, on_text)
+            except LlmBudgetExhaustedError:
+                refused.set()
+                raise
+
+    preparer, _ = make(tmp_path, [osm("甲", 100), osm("乙", 300)], llm=Llm(), speech=SlowSpeech())
+    session = TourSession(preparer, journey=journey)
+    session.start(TourFix(HERE, TravelerContext()))
+    await asyncio.to_thread(making.wait, 10)
+    await asyncio.wait_for(refused.wait(), 10)
+
+    allowance.change(per_trip=40)
+    session.allowance_changed()
+    may_finish.set()
+    await session.wait_idle()
+
+    assert session.stopped_reason is None
+    assert {event.name for event in session.narrations_after(0)} == {"甲", "乙"}
+    assert journey.llm_calls == 2

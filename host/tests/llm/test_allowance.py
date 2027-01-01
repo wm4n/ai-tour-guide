@@ -56,6 +56,16 @@ def test_the_total_limit_refuses_even_on_a_new_trip(tmp_path):
     assert allowance.total_used == 1
 
 
+def test_it_tells_which_limit_is_used_up_without_counting(tmp_path):
+    allowance = ClaudeAllowance(tmp_path, per_trip=2)
+
+    assert allowance.used_up(trip_used=1) is None
+    assert allowance.used_up(trip_used=2) == "llm_budget"
+    allowance.change(total=0)
+    assert allowance.used_up(trip_used=2) == "llm_total"
+    assert allowance.total_used == 0
+
+
 def test_changes_survive_a_restart_and_leave_the_rest_alone(tmp_path):
     write_usage(tmp_path, 7)
     ClaudeAllowance(tmp_path, per_trip=40).change(total=250)

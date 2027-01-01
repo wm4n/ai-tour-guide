@@ -43,7 +43,7 @@ class AnswerPoll {
   /// Claude 動用了上網工具：這時 App 可以說「我上網查一下」。
   final bool searchingWeb;
 
-  /// 失敗時的原因：`quota`（額度用完）、`llm_budget`、`forbidden_model`、`no_audio`、`error`。
+  /// 失敗時的原因：`quota`（額度用完）、`llm_budget`、`llm_total`、`forbidden_model`、`no_audio`、`error`。
   final String? reason;
   final String text;
   final double? firstSegmentSeconds;

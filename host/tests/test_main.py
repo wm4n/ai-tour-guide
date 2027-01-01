@@ -141,6 +141,8 @@ def test_real_mode_counts_claude_calls_in_the_same_journey_the_tour_uses(
     assert closed == [True]  # 主機結束時要關掉合成引擎的後端
     assert saved["trip"]["ended"] is False
     assert saved["llm_calls"] == 1
+    allowance = json.loads((tmp_path / "claude-allowance.json").read_text(encoding="utf-8"))
+    assert allowance["total_used"] == 2  # 兩趟各一次，被擋下的不算
     assert reasons == ["no_audio", "llm_budget", "no_audio"]  # 新的一趟重新計算
 
 

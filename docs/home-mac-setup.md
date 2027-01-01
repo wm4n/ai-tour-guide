@@ -94,7 +94,7 @@ scripts/setup-home-host.sh           # 一步一步做：Tailscale → FileVault
   代價是 Mac 被偷走時磁碟讀得到 `claude-token` 與參考聲音（token 可以撤銷重發）。建議把鎖定畫面設成螢幕關閉後立即要求密碼。
 - **電源**：`sudo pmset -a autorestart 1 sleep 0 disksleep 0 womp 1`（腳本會問你再執行，sudo 密碼自己輸入）；螢幕可以關。
 - **常駐服務**：`scripts/host-service.sh install` 產生 `~/Library/LaunchAgents/com.wm4n.buddy-host.plist`（只在本機，不入 repo），
-  以 `--live` 啟動，Claude 呼叫上限取 `config.toml` 的 `max_llm_calls`（沒寫是 40）。每一趟重新計算；接續同一趟（含主機重啟）不歸零。
+  以 `--live` 啟動，Claude 的次數上限（每趟與總共）在 App 的設定頁調整，不必重啟。每趟的次數重新出發就重新計算；接續同一趟（含主機重啟）不歸零。
   開機時 Tailscale 還沒拿到位址會綁不到，launchd 每 10 秒重試，拿到位址就起來。
 
 常駐之後：
@@ -102,7 +102,7 @@ scripts/setup-home-host.sh           # 一步一步做：Tailscale → FileVault
 ```bash
 scripts/host-service.sh status       # 是否載入、pid、重啟次數、/health
 scripts/host-service.sh logs [-f]    # ~/.buddy-host/logs/host.log（自動輪替，合計最多 60 MB）
-scripts/host-service.sh restart      # 改了 config.toml（例如 max_llm_calls）或拉了新程式碼後
+scripts/host-service.sh restart      # 改了 config.toml 或拉了新程式碼後
 scripts/host-service.sh uninstall    # 要手動跑重播或 --max-llm-calls 時先停掉（同一個 port）
 ```
 

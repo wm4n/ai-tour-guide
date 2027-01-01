@@ -3,9 +3,10 @@
 介紹準備器有兩種，都要明確指定，沒指定時旅程端點回 503：
 - `--replay-dir`：重播先前做好的介紹，不呼叫 Claude，用來在桌上跑通 App 流程；
   問答也開放，但答案是固定的假答案（`qa.replay`）、語音是提示音。
-- `--max-llm-calls N`：真的寫稿與合成，同時開放問答。每次呼叫都消耗 Claude Pro 額度，
-  寫稿與問答共用每一趟的這 N 次，用完就停止準備、問答回報 `llm_budget`，下一趟重新計算。
-- `--live`：同上，但 N 取 `config.toml` 的 `max_llm_calls`（預設 40）；launchd 常駐服務用這個。
+- `--live`：真的寫稿與合成，同時開放問答；launchd 常駐服務用這個。每次呼叫都消耗 Claude Pro 額度，
+  寫稿與問答共用每一趟與總共的次數上限，在 App 的設定頁調整（`llm.allowance`）。還沒調過時，
+  每一趟取 `config.toml` 的 `max_llm_calls`（預設 40）。
+- `--max-llm-calls N`：同上，但這次執行每一趟最多 N 次（在 App 改了就以 App 的為準）。
 """
 
 import argparse
@@ -19,6 +20,7 @@ import uvicorn
 from buddy_host import __version__
 from buddy_host.app import create_app
 from buddy_host.config import HostConfig, default_home, load_config
+from buddy_host.llm.allowance import ClaudeAllowance
 from buddy_host.llm.claude_cli import ClaudeSettings
 from buddy_host.logs import configure_logging, hide_from_logs
 from buddy_host.speech.phrases import warn_if_phrases_missing
@@ -47,7 +49,7 @@ def open_photo_store():
     return store
 
 
-def build_real_services(max_llm_calls: int, config: HostConfig, journey: JourneyMemory):
+def build_real_services(allowance: ClaudeAllowance, config: HostConfig, journey: JourneyMemory):
     """回傳（介紹準備器, 問答服務的工廠, 換聲音, 結束時要做的事）。
 
     介紹與問答共用同一個有上限的 Claude 客戶端，這一趟用了幾次記在旅程記憶裡。
@@ -84,7 +86,7 @@ def build_real_services(max_llm_calls: int, config: HostConfig, journey: Journey
     )
     http = RetryingHttp(httpx2.AsyncClient(timeout=30))
     llm = BudgetedLlm(
-        ClaudeCliClient(ClaudeSettings.for_home(home)), max_calls=max_llm_calls, counter=journey
+        ClaudeCliClient(ClaudeSettings.for_home(home)), allowance=allowance, counter=journey
     )
     preparer = AreaPreparer(
         OverpassClient(http, JsonCache(home / "cache" / "overpass", DAY)),
@@ -123,12 +125,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--live",
         action="store_true",
-        help="真實準備與問答，每一趟的上限取 config.toml 的 max_llm_calls（常駐服務用這個）",
+        help="真實準備與問答，次數上限在 App 調整（常駐服務用這個）",
     )
     parser.add_argument(
         "--max-llm-calls",
         type=int,
-        help="真實準備時每一趟 Claude 呼叫次數的上限（每次都耗額度）；優先於 config.toml",
+        help="真實準備時每一趟 Claude 呼叫次數的上限（每次都耗額度）；只在這次執行有效",
     )
     return parser
 
@@ -138,11 +140,9 @@ def check_exclusive(args: argparse.Namespace) -> None:
         sys.exit("--replay-dir 與 --live／--max-llm-calls 擇一")
 
 
-def real_mode_cap(*, live: bool, max_llm_calls: int | None, config_cap: int) -> int | None:
-    """真實模式的 Claude 呼叫上限；None 代表不進真實模式（不帶旗標時維持閒置）。"""
-    if max_llm_calls is not None:
-        return max_llm_calls
-    return config_cap if live else None
+def uses_claude(args: argparse.Namespace) -> bool:
+    """不帶旗標時維持閒置，不會不小心開始耗額度。"""
+    return args.live or args.max_llm_calls is not None
 
 
 def ensure_bindable(host: str, port: int) -> None:
@@ -184,6 +184,11 @@ def main() -> None:
     warn_if_phrases_missing(home, config.voice, config.speech_engine)
     # 重播模式只在桌上跑通流程，不寫進真實的「講過哪些地方」
     journey = JourneyMemory(None if args.replay_dir else home / "journey.json")
+    allowance = ClaudeAllowance(
+        None if args.replay_dir else home,
+        per_trip=config.max_llm_calls,
+        this_run=args.max_llm_calls,
+    )
     shelf = StoryShelf(None if args.replay_dir else home / "shelf")
     preparer = None
     answerer = None
@@ -216,23 +221,20 @@ def main() -> None:
             service.clear_stored_audio()
             return service
 
-    elif (
-        cap := real_mode_cap(
-            live=args.live, max_llm_calls=args.max_llm_calls, config_cap=config.max_llm_calls
-        )
-    ) is not None:
+    elif uses_claude(args):
         try:
             preparer, answerer, change_voice, on_shutdown = build_real_services(
-                cap, config, journey
+                allowance, config, journey
             )
         except VoiceStudioMissingError as error:
             logger.error("%s", error)
             sys.exit(1)
 
+    limits = f"每趟上限 {allowance.per_trip} 次、累計 {allowance.total_used}/{allowance.total}"
     logger.info(
         "主機啟動：版本 %s，%s，聲音 %s（%s）",
         __version__,
-        "重播模式" if args.replay_dir else f"Claude 每趟上限 {cap} 次" if preparer else "閒置模式",
+        "重播模式" if args.replay_dir else f"Claude {limits}" if preparer else "閒置模式",
         config.voice,
         config.speech_engine,
     )
@@ -244,6 +246,7 @@ def main() -> None:
         qa_latency_log_path=home / QA_LATENCY_LOG,
         journey=journey,
         shelf=shelf,
+        allowance=allowance,
         answerer_factory=answerer,
         on_voice_change=change_voice,
         on_shutdown=on_shutdown,

@@ -15,6 +15,8 @@ import httpx2
 import truststore
 
 from buddy_host.config import default_home, load_config
+from buddy_host.llm.allowance import ClaudeAllowance
+from buddy_host.llm.budget import BudgetedLlm
 from buddy_host.llm.claude_cli import ClaudeCliClient, ClaudeSettings
 from buddy_host.narration.memory import PeakMemorySampler
 from buddy_host.narration.preparer import AreaPreparer
@@ -25,6 +27,7 @@ from buddy_host.places.overpass import OverpassClient
 from buddy_host.places.wikipedia import WikipediaClient
 from buddy_host.speech.pipeline import PipelineConfig, SpeechPipeline
 from buddy_host.speech.voice import load_reference
+from buddy_host.tour.journey import JourneyMemory
 
 DAY = 24 * 3600
 PERSONA = Path(__file__).resolve().parents[3] / "config" / "buddy.md"
@@ -49,7 +52,11 @@ async def run(args: argparse.Namespace) -> dict:
         preparer = AreaPreparer(
             OverpassClient(http, JsonCache(home / "cache" / "overpass", DAY)),
             WikipediaClient(http, JsonCache(home / "cache" / "wikipedia", 7 * DAY)),
-            ClaudeCliClient(ClaudeSettings.for_home(home)),
+            BudgetedLlm(  # 一樣算進使用者允許的總次數
+                ClaudeCliClient(ClaudeSettings.for_home(home)),
+                allowance=ClaudeAllowance(home, per_trip=40, this_run=args.confirm_llm_calls),
+                counter=JourneyMemory(),
+            ),
             speech,
             persona_path=PERSONA,
             out_dir=home / "out" / "narrations",

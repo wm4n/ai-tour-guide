@@ -35,7 +35,7 @@ from functools import partial
 from pathlib import Path
 from typing import Protocol
 
-from buddy_host.llm.budget import LlmBudgetExhaustedError
+from buddy_host.llm.budget import LlmBudgetExhaustedError, LlmTotalExhaustedError
 from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import ForbiddenModelError
 from buddy_host.llm.quota import QuotaGate
@@ -289,6 +289,7 @@ class TourSession:
         self._listening = True  # App 說使用者停著沒在聽時是 False：不為他呼叫 Claude
         self.active = False
         self._stopped_reason: str | None = None  # 額度以外的停止原因；額度看共用閘門
+        self._allowance_changes = 0  # 使用者改過幾次 Claude 的次數上限
 
     @property
     def stopped_reason(self) -> str | None:
@@ -359,6 +360,17 @@ class TourSession:
             self._schedule(job or _Job())
         elif job and self._stopped_reason is None and not self._quota.tripped:
             self._schedule(job)
+
+    def allowance_changed(self, *, still_out: str | None = None) -> None:
+        """使用者改了 Claude 的次數上限：因為次數用完而停下的接著準備，不必重新出發。
+
+        `still_out`：改了還是不夠時的停止原因。先清掉再停一次的話，App 會以為恢復了又再提醒一次。
+        """
+        self._allowance_changes += 1
+        if self._stopped_reason in (LlmBudgetExhaustedError.reason, LlmTotalExhaustedError.reason):
+            self._stopped_reason = still_out
+            if still_out is None:
+                self.prepare_if_needed()
 
     def end(self) -> TourRecap | None:
         """結束這一趟；沒有進行中的旅程時回傳 None。
@@ -749,6 +761,7 @@ class TourSession:
             around = fix.location
             if driving and around.heading_deg is not None:
                 around = moved(around, around.heading_deg, self._ahead_m(fix))
+            allowance_changes = self._allowance_changes
             self._failed_at = None  # 這次就是重試：進行中的回報照一般規則，不會再排一次
             try:
                 prepared = await self._preparer.prepare(
@@ -771,8 +784,14 @@ class TourSession:
                     area_only=fix.at_least(HIGHWAY_KMH),
                 )
             # 停止準備（清掉 _pending）之後仍回到迴圈：準備途中換了聲音的重做不呼叫 Claude，照樣做
-            except LlmBudgetExhaustedError:
-                self._stop(generation, job, "llm_budget", started)
+            except LlmBudgetExhaustedError as error:
+                if generation == self._generation and allowance_changes != self._allowance_changes:
+                    # 擋下之後，要等做到一半的那段做完才會到這裡。這幾分鐘裡使用者改過上限：再試
+                    # 一次；還是不夠的話，下一次還沒呼叫就停住
+                    self._not_prepared(job)
+                    self.prepare_if_needed()
+                    continue
+                self._stop(generation, job, error.reason, started)
                 continue
             except QuotaExceededError as error:
                 self._stop(generation, job, "quota", started, error.resets_at)

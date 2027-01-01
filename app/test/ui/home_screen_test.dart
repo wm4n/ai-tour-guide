@@ -21,8 +21,12 @@ import 'package:buddy_tour/host/host_connection.dart';
 import 'package:buddy_tour/host/host_settings.dart';
 import 'package:buddy_tour/ui/companion/character.dart';
 import 'package:buddy_tour/ui/companion/companion_mood.dart';
+import 'package:buddy_tour/ui/companion/companion_portrait.dart';
 import 'package:buddy_tour/ui/companion/companion_view.dart';
 import 'package:buddy_tour/ui/home_screen.dart';
+import 'package:buddy_tour/ui/theme.dart';
+import 'package:buddy_tour/usage/claude_api.dart';
+import 'package:buddy_tour/usage/claude_controller.dart';
 import 'package:buddy_tour/stories/stories_controller.dart';
 import 'package:buddy_tour/stories/story_api.dart';
 import 'package:buddy_tour/ui/stories_screen.dart';
@@ -38,6 +42,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../qa/fakes.dart';
 import '../stories/fakes.dart';
 import '../tour/fakes.dart';
+import '../usage/fakes.dart';
 import '../voice/fakes.dart';
 
 class _FixedClient implements HostClient {
@@ -61,6 +66,7 @@ late FakePlayer previewPlayer;
 late FakePlayer storyPlayer;
 late FakeStoryApi storyApi;
 late FakePhraseStore phraseStore;
+late FakeClaudeApi claudeApi;
 late FakeAppLog log;
 late AudioInterruptions interruptions;
 late List<List<File>> shared;
@@ -72,6 +78,11 @@ Future<void> pumpHome(
   bool configured = true,
   Map<String, Object> stored = const {},
   List<Story> stories = const [],
+  ClaudeLimits claude = const ClaudeLimits(
+    perTrip: 40,
+    total: 200,
+    totalUsed: 100,
+  ),
 }) async {
   SharedPreferences.setMockInitialValues({
     if (configured) 'host.url': 'http://h:1',
@@ -92,6 +103,7 @@ Future<void> pumpHome(
   storyPlayer = FakePlayer();
   storyApi = FakeStoryApi()..stories = stories;
   phraseStore = FakePhraseStore();
+  claudeApi = FakeClaudeApi()..limits = claude;
   log = FakeAppLog();
   interruptions = AudioInterruptions();
   shared = [];
@@ -119,6 +131,7 @@ Future<void> pumpHome(
         storyApiProvider.overrideWithValue(storyApi),
         storyPlayerProvider.overrideWithValue(storyPlayer),
         phraseStoreProvider.overrideWithValue(phraseStore),
+        claudeApiProvider.overrideWithValue(claudeApi),
         appLogProvider.overrideWithValue(log),
         audioInterruptionsProvider.overrideWithValue(interruptions),
         shareFilesProvider.overrideWithValue((files, {origin}) async {
@@ -132,6 +145,7 @@ Future<void> pumpHome(
           data: MediaQuery.of(context).copyWith(disableAnimations: true),
           child: child!,
         ),
+        theme: buddyTheme,
         home: const HomeScreen(),
       ),
     ),
@@ -288,6 +302,15 @@ void main() {
     Finder inTile(String name, Finder finder) =>
         find.descendant(of: tile(name), matching: finder);
 
+    /// 打勾與轉圈疊在卡片上面。
+    Finder onCard(String name, Finder finder) => find.descendant(
+      of: find.ancestor(of: tile(name), matching: find.byType(Stack)).first,
+      matching: finder,
+    );
+
+    bool ticked(String name) =>
+        onCard(name, find.byIcon(Icons.check_circle)).evaluate().isNotEmpty;
+
     testWidgets('saves url and token', (tester) async {
       await pumpHome(tester, ConnectionStatus.connected, configured: false);
       await openSettings(tester);
@@ -319,7 +342,8 @@ void main() {
       await openSettings(tester);
 
       expect(find.byType(AlertDialog), findsNothing);
-      expect(find.text('聲音'), findsOneWidget);
+      expect(find.text('誰陪你走'), findsOneWidget);
+      expect(find.text('Claude 次數'), findsOneWidget);
       expect(find.text('家裡的主機'), findsOneWidget);
       expect(
         tester
@@ -338,10 +362,17 @@ void main() {
 
       expect(inTile('F2', find.text('示範女聲')), findsOneWidget);
       expect(inTile('F2', find.text('女聲・溫暖')), findsOneWidget);
-      expect(inTile('F2', find.text('示')), findsOneWidget); // 頭像：顯示名稱首字
-      expect(inTile('F2', find.byIcon(Icons.check_circle)), findsOneWidget);
+      expect(
+        tester
+            .widget<CompanionPortrait>(
+              inTile('F2', find.byType(CompanionPortrait)),
+            )
+            .character,
+        CompanionCharacter.curls,
+      );
+      expect(ticked('F2'), isTrue);
       expect(inTile('M1', find.text('示範男聲')), findsOneWidget);
-      expect(inTile('M1', find.byIcon(Icons.check_circle)), findsNothing);
+      expect(ticked('M1'), isFalse);
       expect(find.byKey(const Key('voice-current-not-ready')), findsNothing);
     });
 
@@ -355,7 +386,7 @@ void main() {
         );
         await openSettings(tester);
 
-        expect(tester.widget<ListTile>(tile('M1')).enabled, isFalse);
+        expect(tester.widget<InkWell>(tile('M1')).onTap, isNull);
         expect(inTile('M1', find.text('短句尚未準備')), findsOneWidget);
         expect(
           tester
@@ -363,7 +394,6 @@ void main() {
               .onPressed,
           isNull,
         );
-        expect(tester.widget<ListTile>(tile('F2')).enabled, isTrue);
       },
     );
 
@@ -414,7 +444,231 @@ void main() {
       await openSettings(tester);
 
       expect(find.byKey(const Key('voices-offline')), findsOneWidget);
-      expect(find.text('連不上主機，還不知道目前用的是哪個聲音'), findsOneWidget);
+      expect(find.text('連不上主機，還不知道現在是誰陪你走'), findsOneWidget);
+    });
+
+    group('Claude limits', () {
+      const key = Key.new;
+      Text text(WidgetTester tester, String id) =>
+          tester.widget<Text>(find.byKey(key(id)));
+
+      Future<void> tap(WidgetTester tester, String id) async {
+        await tester.ensureVisible(find.byKey(key(id)));
+        await tester.tap(find.byKey(key(id)));
+        await tester.pump();
+      }
+
+      testWidgets('shows what is left and sends the last number', (
+        tester,
+      ) async {
+        await pumpHome(tester, ConnectionStatus.connected);
+        await openSettings(tester);
+        expect(text(tester, 'claude-left').data, '總共還可以用 100 次');
+        expect(text(tester, 'claude-total').data, '200');
+
+        await tap(tester, 'claude-total-up');
+        await tap(tester, 'claude-total-up');
+        await tap(tester, 'claude-trip-down');
+
+        expect(text(tester, 'claude-left').data, '總共還可以用 120 次');
+        expect(claudeApi.changes, isEmpty);
+        await tester.pump(ClaudeController.sendAfter);
+        await tester.pumpAndSettle();
+        expect(claudeApi.changes, [(35, 220)]);
+      });
+
+      testWidgets('the buttons stay put whatever there is to say', (
+        tester,
+      ) async {
+        await pumpHome(
+          tester,
+          ConnectionStatus.connected,
+          claude: const ClaudeLimits(perTrip: 40, total: 160, totalUsed: 166),
+        );
+        await openSettings(tester);
+        await tester.ensureVisible(find.byKey(key('claude-total-up')));
+        await tester.pumpAndSettle();
+        final up = find.byKey(key('claude-total-up'));
+        final place = tester.getCenter(up);
+
+        for (var i = 0; i < 6; i++) {
+          await tester.tapAt(place); // 用完了 → 不夠 → 夠
+          await tester.pump();
+          expect(tester.getCenter(up), place);
+        }
+        claudeApi.changeError = TourApiException('no', statusCode: 500);
+        await tester.pump(ClaudeController.sendAfter);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(key('claude-failure')), findsOneWidget);
+        expect(tester.getCenter(up), place);
+      });
+
+      testWidgets('leaving the app right after a tap still sends it', (
+        tester,
+      ) async {
+        await pumpHome(tester, ConnectionStatus.connected);
+        await openSettings(tester);
+        await tap(tester, 'claude-total-up');
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+
+        expect(claudeApi.changes, [(null, 210)]);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+      });
+
+      testWidgets('explains when it is used up or may not be enough', (
+        tester,
+      ) async {
+        for (final (limits, left, hint) in [
+          (
+            const ClaudeLimits(perTrip: 40, total: 200, totalUsed: 170),
+            '總共還可以用 30 次',
+            '一趟最多 40 次，可能不夠走完。',
+          ),
+          (
+            const ClaudeLimits(perTrip: 40, total: 160, totalUsed: 166),
+            '用完了',
+            '已經準備好的會播完，之後不再準備，也不能問。調高就可以繼續。',
+          ),
+          (
+            const ClaudeLimits(
+              perTrip: 40,
+              tripUsed: 38,
+              total: 300,
+              totalUsed: 166,
+            ),
+            '這一趟還可以用 2 次',
+            null,
+          ),
+          (
+            const ClaudeLimits(
+              perTrip: 40,
+              tripUsed: 10,
+              total: 180,
+              totalUsed: 166,
+            ),
+            '總共還可以用 14 次',
+            '總共剩下的比這一趟的少，可能不夠走完。',
+          ),
+        ]) {
+          await tester.pumpWidget(const SizedBox());
+          await pumpHome(tester, ConnectionStatus.connected, claude: limits);
+          await openSettings(tester);
+
+          expect(text(tester, 'claude-left').data, left);
+          expect(
+            find.byKey(key('claude-hint')),
+            hint == null ? findsNothing : findsOneWidget,
+          );
+          if (hint != null) expect(find.text(hint), findsOneWidget);
+        }
+      });
+
+      testWidgets('without the host there is nothing to press', (tester) async {
+        await pumpHome(tester, ConnectionStatus.unreachable);
+        claudeApi.readError = TourApiException('unreachable');
+        await openSettings(tester);
+
+        expect(find.byKey(key('claude-unavailable')), findsOneWidget);
+        expect(find.byKey(key('claude-total-up')), findsNothing);
+      });
+
+      testWidgets('without an address it does not wait forever', (
+        tester,
+      ) async {
+        await pumpHome(
+          tester,
+          ConnectionStatus.notConfigured,
+          configured: false,
+        );
+        await openSettings(tester);
+
+        expect(
+          find.descendant(
+            of: find.byKey(key('claude-unavailable')),
+            matching: find.text('尚未設定主機位址'),
+          ),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('the home screen warns before leaving', (tester) async {
+        for (final (used, note) in [
+          (160, findsNothing), // 剛好夠一趟
+          (161, findsOneWidget),
+          (200, findsOneWidget),
+        ]) {
+          await tester.pumpWidget(const SizedBox());
+          await pumpHome(
+            tester,
+            ConnectionStatus.connected,
+            claude: ClaudeLimits(perTrip: 40, total: 200, totalUsed: used),
+          );
+          expect(find.byKey(key('claude-calls-note')), note, reason: '$used');
+        }
+      });
+
+      testWidgets('a failed change is also told on the home screen', (
+        tester,
+      ) async {
+        await pumpHome(tester, ConnectionStatus.connected);
+        await openSettings(tester);
+        claudeApi.changeError = TourApiException('no', statusCode: 500);
+        await tap(tester, 'claude-total-up');
+        await tester.pageBack();
+        await tester.pump(ClaudeController.sendAfter);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(key('claude-failure-note')), findsOneWidget);
+      });
+
+      testWidgets('VoiceOver hears which limit becomes what', (tester) async {
+        final semantics = tester.ensureSemantics();
+        await pumpHome(tester, ConnectionStatus.connected);
+        await openSettings(tester);
+
+        expect(find.byTooltip('總共最多，改成 210 次'), findsOneWidget);
+        expect(find.byTooltip('每一趟最多，改成 35 次'), findsOneWidget);
+        expect(find.byTooltip('試聽示範男聲'), findsOneWidget);
+        final card = tester.getSemantics(tile('F2'));
+        expect(card.label, contains('示範女聲'));
+        expect(card.flagsCollection.isSelected.toBoolOrNull(), isTrue);
+        semantics.dispose();
+      });
+    });
+
+    testWidgets('fits small phones and large text', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final (size, scale, columns) in [
+        (const Size(375, 667), 1.0, 2),
+        (const Size(375, 667), 2.0, 1),
+        (const Size(320, 568), 3.0, 1),
+      ]) {
+        tester.view.physicalSize = size;
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        await tester.pumpWidget(const SizedBox());
+        await pumpHome(tester, ConnectionStatus.connected);
+        await openSettings(tester);
+
+        expect(tester.takeException(), isNull);
+        final sameRow =
+            tester.getTopLeft(tile('F2')).dy ==
+            tester.getTopLeft(tile('M1')).dy;
+        expect(sameRow, columns == 2, reason: '$size $scale');
+        // 試聽的按鈕不蓋到名字
+        final play = tester.getRect(find.byKey(const Key('voice-preview-F2')));
+        final name = tester.getRect(inTile('F2', find.text('示範女聲')));
+        expect(play.overlaps(name), isFalse, reason: '$size $scale');
+      }
     });
 
     group('diagnostics log', () {
@@ -513,8 +767,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(voiceApi.chosen, ['M1']);
-      expect(inTile('M1', find.byIcon(Icons.check_circle)), findsOneWidget);
-      expect(inTile('F2', find.byIcon(Icons.check_circle)), findsNothing);
+      expect(ticked('M1'), isTrue);
+      expect(ticked('F2'), isFalse);
     });
 
     testWidgets('shows progress on the voice being switched to', (
@@ -529,7 +783,7 @@ void main() {
       await tester.pump();
 
       expect(
-        inTile('M1', find.byType(CircularProgressIndicator)),
+        onCard('M1', find.byType(CircularProgressIndicator)),
         findsOneWidget,
       );
       voiceApi.chooseGate!.complete();
@@ -552,7 +806,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(voiceApi.chosen, ['M1', 'F2']);
-      expect(inTile('F2', find.byIcon(Icons.check_circle)), findsOneWidget);
+      expect(ticked('F2'), isTrue);
     });
 
     testWidgets('a failed switch says why and keeps the old voice', (
@@ -566,7 +820,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('voice-error')), findsOneWidget);
-      expect(inTile('F2', find.byIcon(Icons.check_circle)), findsOneWidget);
+      expect(ticked('F2'), isTrue);
     });
 
     testWidgets(
@@ -976,7 +1230,8 @@ void main() {
     );
     for (final (reason, text) in [
       ('llm_error', '準備介紹一直失敗，主機會自己再試'),
-      ('llm_budget', '這一趟的 Claude 呼叫次數用完了，先安靜陪你走；下一趟會重新計算'),
+      ('llm_budget', '這一趟的 Claude 次數用完了，先安靜陪你走。到設定調高就接著講'),
+      ('llm_total', 'Claude 的總次數用完了，先安靜陪你走。到設定調高就接著講'),
     ]) {
       api.queue([], stoppedReason: reason);
       await container.read(tourProvider.notifier).tick();

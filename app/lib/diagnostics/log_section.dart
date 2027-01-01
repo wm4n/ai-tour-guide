@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../ui/panel_widgets.dart';
 import 'app_log.dart';
 
 /// 打開系統的分享選單。[origin] 是按鈕的位置（iPad 的分享選單從那裡彈出來）。
@@ -76,32 +77,31 @@ class LogSection extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 16),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('診斷紀錄', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 8),
-        const Text('記下連線、定位與播放的經過，用來查為什麼沒開口。內容有你走過的位置，只存在這支手機裡，分享時請留意對象。'),
-        const SizedBox(height: 8),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton(
+  Widget build(BuildContext context, WidgetRef ref) => PanelSection(
+    title: '診斷紀錄',
+    children: [
+      const PanelNote('記下連線、定位與播放的經過，用來查為什麼沒開口。內容有你走過的位置，只存在這支手機裡，分享時請留意對象。'),
+      Row(
+        spacing: 8,
+        children: [
+          Expanded(
+            child: OutlinedButton(
               key: const Key('log-clear'),
+              style: pillStyle(),
               onPressed: () => _clear(context, ref),
               child: const Text('清除'),
             ),
-            const SizedBox(width: 8),
-            OutlinedButton(
+          ),
+          Expanded(
+            child: OutlinedButton(
               key: const Key('log-share'),
+              style: pillStyle(),
               onPressed: () => _share(context, ref),
               child: const Text('分享'),
             ),
-          ],
-        ),
-      ],
-    ),
+          ),
+        ],
+      ),
+    ],
   );
 }

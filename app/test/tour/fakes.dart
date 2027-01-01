@@ -220,6 +220,18 @@ class FakeReminder implements StopReminder {
   @override
   Future<void> clearPaused() async => pausedShown = false;
 
+  var outOfCallsReminders = 0;
+  var outOfCallsShown = false;
+
+  @override
+  Future<void> remindOutOfCalls() async {
+    outOfCallsReminders++;
+    outOfCallsShown = true;
+  }
+
+  @override
+  Future<void> clearOutOfCalls() async => outOfCallsShown = false;
+
   @override
   Future<void> askPermission() async => asked++;
 

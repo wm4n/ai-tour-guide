@@ -24,7 +24,7 @@ import 'tour/geolocator_location_source.dart';
 import 'tour/stop_reminder.dart';
 import 'tour/tour_controller.dart';
 import 'ui/home_screen.dart';
-import 'ui/panel_colors.dart';
+import 'ui/theme.dart';
 import 'voice/phrase_store.dart';
 import 'voice/voice_controller.dart';
 
@@ -153,7 +153,7 @@ class BuddyTourApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'AI Buddy Tour',
-      theme: ThemeData(colorSchemeSeed: PanelColors.accent, useMaterial3: true),
+      theme: buddyTheme,
       home: const HomeScreen(),
     );
   }

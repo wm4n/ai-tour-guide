@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from buddy_host import app as app_module
 from buddy_host.app import FixBody, create_app
 from buddy_host.config import HostConfig
+from buddy_host.llm.allowance import ClaudeAllowance
 from buddy_host.llm.budget import BudgetedLlm
 from buddy_host.llm.models import LlmRequest, LlmResult, Purpose
 from buddy_host.narration.links import StoryLink
@@ -20,6 +21,7 @@ from buddy_host.tour.journey import JourneyMemory
 from buddy_host.tour.session import TourSession
 from buddy_host.tour.shelf import StoryShelf
 
+CONTRACT = Path(__file__).parents[3] / "contract"
 BODY = {
     "lat": 25.056,
     "lon": 121.51,
@@ -566,7 +568,7 @@ def test_running_out_of_claude_calls_ends_with_the_trip_not_with_the_host(tmp_pa
 
     def host():  # 每呼叫一次就是主機重新啟動一次
         journey = JourneyMemory(tmp_path / "journey.json")
-        llm = BudgetedLlm(Claude(), max_calls=1, counter=journey)
+        llm = BudgetedLlm(Claude(), allowance=ClaudeAllowance(None, per_trip=1), counter=journey)
         return create_app(HostConfig(home=tmp_path), preparer=WritingPreparer(llm), journey=journey)
 
     def outcome(client) -> tuple[str | None, int]:
@@ -588,6 +590,97 @@ def test_running_out_of_claude_calls_ends_with_the_trip_not_with_the_host(tmp_pa
         client.post("/v1/tour/end")
         client.post("/v1/tour/start", json=BODY)
         assert outcome(client) == (None, 1)  # 新的一趟
+
+
+def test_raising_a_used_up_limit_from_the_app_continues_the_trip(tmp_path, wav):
+    tries = []
+
+    class Claude:
+        async def run(self, request, on_text=None):
+            return LlmResult("稿", "sonnet", {}, {}, {}, 1)
+
+    class WritingPreparer(FakePreparer):
+        async def prepare(self, location, **kwargs):
+            tries.append(location)
+            await llm.run(LlmRequest("寫稿", Purpose.WRITE))
+            return await super().prepare(location, **kwargs)
+
+    journey = JourneyMemory()
+    allowance = ClaudeAllowance(tmp_path, per_trip=40)
+    allowance.change(total=0)
+    llm = BudgetedLlm(Claude(), allowance=allowance, counter=journey)
+    app = create_app(
+        HostConfig(home=tmp_path),
+        preparer=WritingPreparer(wav),
+        journey=journey,
+        allowance=allowance,
+    )
+
+    def stopped(client) -> str | None:
+        for _ in range(100):
+            body = client.get("/v1/tour/narrations").json()
+            if not body["preparing"]:
+                return body["stopped_reason"]
+            time.sleep(0.02)
+        raise AssertionError("準備沒有結束")
+
+    with TestClient(app) as client:
+        client.post("/v1/tour/start", json=BODY)
+        assert stopped(client) == "llm_total"
+
+        client.post("/v1/claude", json={"per_trip": 41})  # 總共的還是不夠：不必再試
+        assert stopped(client) == "llm_total"
+        assert len(tries) == 1
+
+        changed = client.post("/v1/claude", json={"total": 10})
+
+        assert changed.json() == {"per_trip": 41, "trip_used": 0, "total": 10, "total_used": 0}
+        assert stopped(client) is None
+        assert client.get("/v1/claude").json() == {
+            "per_trip": 41,
+            "trip_used": 1,
+            "total": 10,
+            "total_used": 1,
+        }
+        client.post("/v1/tour/end")
+        assert client.get("/v1/claude").json()["trip_used"] is None
+
+
+def test_a_trip_left_open_too_long_to_continue_is_not_counted_as_this_trip(tmp_path):
+    """下次出發會從 0 算起：不能說他這一趟用完了。"""
+    journey = JourneyMemory()
+    journey.begin(time.time() - 24 * 3600)
+    journey.count_llm_call()
+
+    with TestClient(create_app(HostConfig(home=tmp_path), journey=journey)) as client:
+        assert client.get("/v1/claude").json()["trip_used"] is None
+
+
+def test_sitting_still_for_hours_does_not_hide_what_this_trip_used(tmp_path, wav):
+    journey = JourneyMemory(resume_window_s=0)  # 沒有新的位置回報，很快就算放太久
+    app = create_app(HostConfig(home=tmp_path), preparer=FakePreparer(wav), journey=journey)
+
+    with TestClient(app) as client:
+        client.post("/v1/tour/start", json=BODY)
+
+        assert client.get("/v1/claude").json()["trip_used"] == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"per_trip": 0}, {"per_trip": 201}, {"total": -1}, {"total": 10_001}, {"total": True}],
+)
+def test_impossible_limits_are_refused(client, body):
+    before = client.get("/v1/claude").json()
+
+    assert client.post("/v1/claude", json=body).status_code == 422
+    assert client.get("/v1/claude").json() == before
+
+
+def test_the_limits_need_the_token(tmp_path):
+    with TestClient(create_app(HostConfig(home=tmp_path, token="秘密"))) as client:
+        assert client.get("/v1/claude").status_code == 401
+        assert client.post("/v1/claude", json={"total": 1}).status_code == 401
 
 
 def test_stories_that_were_not_heard_are_listed_and_can_be_played_after_the_trip(client, wav):
@@ -661,3 +754,17 @@ def test_old_stories_are_cleared_while_the_host_runs(tmp_path, wav):
             time.sleep(0.02)
 
     assert not old.wav.exists()
+
+
+def test_the_limits_look_like_what_the_app_expects():
+    contract = json.loads((CONTRACT / "claude.json").read_text(encoding="utf-8"))
+    allowance = ClaudeAllowance(None, per_trip=contract["per_trip"])
+    for _ in range(contract["total_used"]):
+        allowance.take(trip_used=0)
+    journey = JourneyMemory()
+    journey.begin(time.time())
+    for _ in range(contract["trip_used"]):
+        journey.count_llm_call()
+
+    with TestClient(create_app(HostConfig(home=Path()), journey=journey, allowance=allowance)) as c:
+        assert c.get("/v1/claude").json() == contract

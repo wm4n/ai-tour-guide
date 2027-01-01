@@ -27,7 +27,7 @@ _KIND_RE = re.compile(
     r"|土地公廟|城隍廟|媽祖廟|關帝廟|福德[宮祠]|天后宮|[廟宮寺]"
     r"|(?:師範|科技|教育|醫學)?大學|(?:女子)?高級中學|高中|中學|國中|國民[小中]學|國小|小學"
     r"|(?:文化創意|智慧)?(?:產業)?園區|文創園區|文化園區"
-    r"|故居|舊居|古厝|宿舍|醫院|大飯店|飯店|旅館|書店|餐廳|派出所|郵局|大樓"
+    r"|故居|舊居|古厝|宿舍|醫院|大飯店|飯店|旅館|書店|餐廳|派出所|郵局|大樓|市政府|縣政府|政府"
     r")$"
 )
 _NOT_A_SCHOOL = {"台中", "高中", "國中"}
@@ -53,8 +53,10 @@ def _school_short_names(which: str, kind: str) -> set[str]:
     """「台大」「建中」「師大」「北一女」。"""
     if kind == "師範大學":
         return {"師大"}
-    if kind.endswith("大學"):
-        return {which[0] + kind.removesuffix("學")[-2 if kind == "科技大學" else -1 :]}
+    if kind == "科技大學":
+        return {which[0] + "科大"}
+    if kind == "大學":
+        return {which[0] + "大"}
     if kind.endswith("中學"):
         return {"一女"} if which.startswith("第一") else {which[0] + "中"} - _NOT_A_SCHOOL
     return set()
@@ -62,11 +64,14 @@ def _school_short_names(which: str, kind: str) -> set[str]:
 
 def _ways_to_say(name: str) -> set[str]:
     """講到其中任何一個就聽得出是哪裡；空的是沒辦法判斷。"""
-    core = _plain(spoken_name(name))
-    core = _SHOP_RE.sub("", _PREFIX_RE.sub("", core))
+    whole = _SHOP_RE.sub("", _plain(spoken_name(name)))
+    core = _PREFIX_RE.sub("", whole)
     if len(core) < 2:
         return set()
     found = _KIND_RE.search(core)
+    if core != whole and found and not found.start():
+        # 去掉縣市就只剩「美術館」：一定要連縣市一起講
+        return {whole, whole[:2] + core}
     at = found.start() if found and found.start() else len(core)
     which, kind = core[:at], core[at:]
     # 哪一間＋哪一種的後半：「濟南教會」「建國中學」
@@ -77,6 +82,9 @@ def _ways_to_say(name: str) -> set[str]:
     # 名字裡連續三個字（「龍山寺」）；整個落在「哪一種」裡的不算
     size = 3 if latin else min(3, len(core))
     pieces = {core[i : i + size] for i in range(min(at, len(core) - size + 1))}
+    if number := re.search(r"\d{3,}", name):  # 不能從號碼中間切開：「台北一直下雨」
+        said = _plain(number[0])
+        pieces = {piece for piece in pieces if not set(piece) & set(said)} | {said}
     return ways | {piece for piece in pieces if not re.search(r"[a-z]", piece)}
 
 

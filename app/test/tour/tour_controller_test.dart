@@ -1967,6 +1967,28 @@ void main() {
       },
     );
 
+    test(
+      'alone for a moment and back: what was made for company stays',
+      () async {
+        final h = await makeHarness();
+        await goWith(h, Companions.friends);
+        h.location.first = farFix(1000);
+        await h.tour.start();
+        h.api.queue([
+          info('A', forCompany: true),
+          info('B', seq: 2, lat: placeLat + 0.02, forCompany: true),
+        ]);
+        await h.tick();
+        await goWith(h, Companions.solo); // 主機可能根本沒聽到這一次
+        await goWith(h, Companions.friends);
+        await h.moveTo(nearFix());
+        await h.tick();
+
+        expect(h.player.played, ['A']);
+        expect(h.log.of('narration_dropped'), isEmpty);
+      },
+    );
+
     test('from company to alone, or to other company, keeps them', () async {
       final h = await makeHarness();
       await goWith(h, Companions.couple);

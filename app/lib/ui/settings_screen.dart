@@ -45,6 +45,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             VoiceSection(),
             ClaudeSection(),
             _HostSection(),
+            PanelSection(
+              title: '資料來源',
+              children: [
+                PanelNote(
+                  '你問附近有什麼好吃的時候，店家資料可能來自 Google Maps；'
+                  '查的時候會把你當時的大概位置送到 Google。',
+                ),
+                PanelNote('附近的地標與地圖資料來自 OpenStreetMap 貢獻者。'),
+              ],
+            ),
             LogSection(),
           ],
         ),

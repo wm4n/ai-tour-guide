@@ -82,6 +82,7 @@ Future<QaHarness> makeQaHarness({
   Duration slowAfter = const Duration(seconds: 8),
   Duration timeout = const Duration(minutes: 2),
   TravelMode mode = TravelMode.walking,
+  Duration replyWait = const Duration(seconds: 12),
 }) async {
   SharedPreferences.setMockInitialValues({
     'host.url': 'http://h:1',
@@ -109,6 +110,7 @@ Future<QaHarness> makeQaHarness({
       qaPollIntervalProvider.overrideWithValue(Duration.zero),
       qaSlowAfterProvider.overrideWithValue(slowAfter),
       qaTimeoutProvider.overrideWithValue(timeout),
+      qaReplyWaitProvider.overrideWithValue(replyWait),
     ],
   );
   addTearDown(h.container.dispose);

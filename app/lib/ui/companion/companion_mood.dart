@@ -50,6 +50,7 @@ CompanionMood companionMood(
     case QaPhase.idle:
       break;
   }
+  if (qa.awaitingReply) return CompanionMood.waiting;
   if (story != null) return story;
   if (tour.paused || tour.headphonesLost || tour.audioInterrupted) {
     return CompanionMood.resting;

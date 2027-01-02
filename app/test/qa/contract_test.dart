@@ -49,6 +49,34 @@ void main() {
     expect(poll.reason, isNull);
   });
 
+  test('the host\'s recommendation is understood', () async {
+    final poll = await apiReturning(
+      contract('qa-answer-places'),
+    ).answer(settings, 'a1b2c3d4e5f6');
+
+    expect(
+      [for (final p in poll.places) (p.name, p.url, p.minutes, p.told)],
+      [
+        ('巷口麵店', 'https://maps.google.com/?q=1', 5, true),
+        ('河邊咖啡', 'https://maps.google.com/?q=2', null, false),
+      ],
+    );
+    expect(poll.invitesReply, isTrue);
+  });
+
+  test('a host from before recommendations still works', () async {
+    final old = jsonDecode(contract('qa-answer-done')) as Map<String, dynamic>
+      ..remove('places')
+      ..remove('invites_reply');
+    final poll = await apiReturning(
+      jsonEncode(old),
+    ).answer(settings, 'a1b2c3d4e5f6');
+
+    expect(poll.status, AnswerStatus.done);
+    expect(poll.places, isEmpty);
+    expect(poll.invitesReply, isFalse);
+  });
+
   test('the host\'s cancelled answer is a failure with its reason', () async {
     final poll = await apiReturning(
       contract('qa-answer-failed'),

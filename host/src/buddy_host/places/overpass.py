@@ -161,9 +161,10 @@ async def fetch_elements(
     partial: list[dict] = []
     for i, url in enumerate(urls):
         try:
-            # 最後一站才做完整退避；前面的站失敗就直接換站
+            # 最後一站才做完整退避；前面的站失敗就直接換站。手上已經有一半的也不再等
+            backoff = None if i == last and not partial else ()
             response = await http.request(
-                "POST", url, data={"data": query}, backoff=None if i == last else (), **limit
+                "POST", url, data={"data": query}, backoff=backoff, **limit
             )
             response.raise_for_status()
             body = response.json()
@@ -173,7 +174,9 @@ async def fetch_elements(
             partial = max(partial, elements, key=len)
             if i == last:
                 raise PartialResultError(partial)
-        except httpx2.HTTPError:
+        except PartialResultError:
+            raise
+        except (httpx2.HTTPError, ValueError):  # ValueError：回的不是 JSON
             if i == last:
                 if partial:
                     raise PartialResultError(partial) from None

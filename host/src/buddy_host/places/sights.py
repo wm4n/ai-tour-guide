@@ -18,7 +18,10 @@ UNNAMED_WITHIN_M = 50
 WATER_WITHIN_M = 400
 PEAK_WITHIN_M = 3000
 # 各留名額：一條街的店、有名字的巷子、停車場，不然會把他在問的那棟建築擠掉
-LIMITS = {"structure": 8, "shop": 8, "water": 3, "peak": 2, "road": 3, "street": 2, "unnamed": 2}
+LIMITS = {
+    "known": 4, "structure": 8, "shop": 8, "water": 3, "peak": 2, "road": 3, "street": 2,
+    "unnamed": 2,
+}  # fmt: skip
 SITE_TIMEOUT_S = 4.0
 _DECIMALS = 4  # 送出去的位置約 11 公尺一格
 _M_PER_DEG = 111_195.0
@@ -116,7 +119,7 @@ def sights_among(elements: Iterable[dict], lat: float, lon: float) -> tuple[Sigh
     groups: dict[str, list[Sight]] = {group: [] for group in LIMITS}
     for element in elements:
         tags = element.get("tags") or {}
-        if tags.get("highway") == "bus_stop" or tags.get("tourism") == "information":
+        if _never_asked_about(tags):
             continue
         lines = _lines(element)
         # area 是「他在哪些範圍裡面」查來的，本來就沒有形狀
@@ -124,14 +127,31 @@ def sights_among(elements: Iterable[dict], lat: float, lon: float) -> tuple[Sigh
         if found is None:
             continue
         what = "；".join(f"{key}={tags[key]}" for key in _TOLD if tags.get(key))
+        if "wikidata" in tags:
+            what += "；有維基百科條目"
         groups[_group(tags)].append(Sight(tags.get("name"), what, round(found[0], 1), found[1]))
-    kept: list[Sight] = []
-    for group, limit in LIMITS.items():
-        nearest: dict[str | int, Sight] = {}
-        for sight in sorted(groups[group], key=lambda sight: sight.distance_m):
-            nearest.setdefault(sight.name or len(nearest), sight)
-        kept += list(nearest.values())[:limit]
+    nearest: dict[str, dict[str | int, Sight]] = {}
+    for group, sights in groups.items():
+        first = nearest[group] = {}
+        for sight in sorted(sights, key=lambda sight: sight.distance_m):
+            first.setdefault(sight.name or len(first), sight)
+    # 有名的先留名額，多的照一般建築排
+    famous = list(nearest["known"].items())[LIMITS["known"] :]
+    for name, sight in famous:
+        nearest["structure"].setdefault(name, sight)
+    structures = sorted(nearest["structure"].items(), key=lambda item: item[1].distance_m)
+    nearest["structure"] = dict(structures)
+    kept = [s for group, limit in LIMITS.items() for s in list(nearest[group].values())[:limit]]
     return tuple(sorted(kept, key=lambda sight: (sight.name is None, sight.distance_m)))
+
+
+def _never_asked_about(tags: dict[str, str]) -> bool:
+    return (
+        tags.get("highway") == "bus_stop"
+        or tags.get("tourism") == "information"
+        or tags.get("type") == "route"  # 公車路線也有名字
+        or tags.get("man_made") in {"surveillance", "survey_point"}
+    )
 
 
 def _group(tags: dict[str, str]) -> str:
@@ -150,7 +170,9 @@ def _group(tags: dict[str, str]) -> str:
             or tags.get("railway") in {"subway_entrance", "platform", "stop"}
         ):
             return "street"
-    return "shop" if _A_SHOP & tags.keys() or tags.get("amenity") in _EATING else "structure"
+    if _A_SHOP & tags.keys() or tags.get("amenity") in _EATING:
+        return "shop"
+    return "known" if "wikidata" in tags else "structure"
 
 
 class SightFinder:

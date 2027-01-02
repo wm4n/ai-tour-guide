@@ -1,5 +1,7 @@
 import asyncio
 import dataclasses
+from dataclasses import replace
+from datetime import datetime
 
 import pytest
 from test_qa_service import FIX, HERE, TRAVELER, Clock, FakeLlm, FakeNearby, ask_and_wait, make
@@ -8,7 +10,7 @@ from buddy_host.narration.prompt import WEB_TOOLS
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.district import District
 from buddy_host.places.eateries import Eateries, Eatery
-from buddy_host.qa.eating import in_order_told, places_for
+from buddy_host.qa.eating import EatsAsked, describe_eats, in_order_told, names_one_of, places_for
 from buddy_host.tour.session import TourFix
 
 
@@ -34,12 +36,18 @@ FOUND = Eateries(
 SAID = "先去紅樓餐廳吃烤鴨，走路五分鐘；想站著吃的話，阿宗麵線的大腸麵線。你對哪一家有興趣？"
 
 
+AT_FOUR = datetime.fromisoformat("2027-01-09T16:00:00+08:00")
+FIX_AT_FOUR = replace(FIX, traveler=replace(TRAVELER, local_time=AT_FOUR))
+
+
 class FakeEateries:
     def __init__(self, found=FOUND, error=None):
         self.found, self.error = found, error
         self.calls = []
+        self.now = None
 
-    async def find(self, kinds, here, *, driving=False, place=None):
+    async def find(self, kinds, here, *, driving=False, place=None, now=None):
+        self.now = now
         self.calls.append(([kind.query for kind in kinds], here, driving, place))
         if self.error:
             raise self.error
@@ -234,6 +242,76 @@ async def test_searching_again_starts_with_the_ones_he_has_not_heard(persona):
 
     assert len(eateries.calls) == 2
     assert "紅樓餐廳、阿宗麵線 西門店剛剛推薦過了" in llm.requests[1].prompt
+
+
+def test_the_second_one_is_the_second_he_heard_even_with_english_stuck_to_the_name():
+    names = ("新店路無名米粉湯", "Tapas J", "水灣餐廳Waterfront 碧潭店")
+    answer = "我最推水灣餐廳，水灣就在水邊。想吃在地味，就去新店路無名米粉湯。Tapas J是西班牙餐廳。"
+
+    ordered, told = in_order_told(Eateries(tuple(map(eatery, names))), answer)
+
+    assert told == 3 and [e.name for e in ordered.eateries] == [names[2], names[0], names[1]]
+    assert names_one_of(ordered, "水灣餐廳幾點開")
+    assert not names_one_of(Eateries((eatery("西門町Ximending Cafe"),)), "西門町有什麼好吃的")
+
+
+@pytest.mark.parametrize("other", ["碧潭Bistro", "日本料理SAKURA", "景觀餐廳Sky"])
+def test_a_place_or_a_cuisine_stuck_to_english_is_not_the_shop(other):
+    found = Eateries(tuple(map(eatery, ("老張牛肉麵", other, "阿婆乾麵"))))
+    answer = "碧潭這邊不想吃日本料理、景觀餐廳的話，先去老張牛肉麵，再來是阿婆乾麵。"
+
+    ordered, told = in_order_told(found, answer)
+
+    assert told == 2 and ordered.eateries[1].name == "阿婆乾麵"
+
+
+def hours(name, text):
+    return replace(eatery(name), about=f"{name} ({text}) 是老店")
+
+
+def test_closed_ones_do_not_count_as_places_to_recommend():
+    shops = tuple(replace(eatery(n), open=n == "甲") for n in "甲乙丙")
+
+    some = describe_eats(EatsAsked(Eateries(shops), fresh=True))[0]
+    none = describe_eats(EatsAsked(Eateries(shops[1:]), fresh=True))[0]
+
+    assert "推薦有開的那一家" in some and "不要推薦" in some
+    assert "都沒開" in none and "不要推薦" not in none
+
+
+@pytest.mark.parametrize(
+    ("question", "now"),
+    [
+        ("附近有什麼好吃的", AT_FOUR),
+        ("附近晚餐推薦哪一家", None),
+        ("明天早餐附近有什麼好吃的", None),
+        ("六點想吃火鍋，附近有推薦的嗎", None),
+        ("傍晚附近有什麼好吃的", None),
+        ("附近夜市有什麼好吃的", None),
+        ("附近晚上有開的餐廳推薦", None),
+        ("附近半夜還有開的店有什麼好吃的", None),
+        ("附近有現在有開的早餐店嗎", AT_FOUR),
+        ("附近有沒有好吃的中餐廳", AT_FOUR),
+        ("中午沒吃飽，附近有什麼好吃的", AT_FOUR),
+    ],
+)
+async def test_whether_it_is_open_now_only_matters_when_he_goes_now(persona, question, now):
+    service, _, eateries = food(persona)
+
+    await ask_and_wait(service, question, fix=FIX_AT_FOUR)
+
+    assert eateries.now == now
+
+
+async def test_asking_on_goes_by_the_hours_not_by_whether_it_was_open_then(persona):
+    found = Eateries((replace(hours("甲店", "Mon-Sun: 5-9PM"), open=False),))
+    service, llm, _ = food(persona, "推薦甲店，有興趣嗎？", "開著。", found=found)
+    await ask_and_wait(service, "附近有什麼好吃的", fix=FIX_AT_FOUR)
+
+    await ask_and_wait(service, "第一家怎麼樣", fix=FIX_AT_FOUR)
+
+    assert "現在過去沒開" in llm.requests[0].prompt
+    assert "現在過去沒開" not in llm.requests[1].prompt and "5-9PM" in llm.requests[1].prompt
 
 
 @pytest.mark.parametrize("found", [None, FOUND])

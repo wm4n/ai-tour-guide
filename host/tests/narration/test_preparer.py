@@ -745,6 +745,19 @@ class FakeWhereabouts:
         return Whereabouts("在台北市區", ("離捷運大橋頭站走路大概十分鐘",))
 
 
+async def test_openings_without_labels_are_found_but_only_where_they_were_asked_for(tmp_path):
+    long = "他每天傍晚去點燈，從來沒有漏掉一天。" * 20
+    unlabelled = f"{long}這個視頻你看過。\n\n{NEAR}\n\n{FAR}"
+    llm = ScriptedLlm(unlabelled, f"{long}\n\n{NEAR}\n\n{FAR}")
+    preparer, _ = make(tmp_path, [osm("霞海城隍廟", 100)], llm=llm, whereabouts=FakeWhereabouts())
+
+    [made] = await preparer.prepare(HERE)
+
+    assert [link.line for link in made.links] == [NEAR, FAR]
+    assert NEAR not in llm.requests[1].prompt  # 重寫的是故事本身
+    assert made.script.endswith(FAR)  # 重寫時沒請它寫開場，後面的就是故事
+
+
 async def test_openings_become_their_own_audio_and_the_answer_is_kept_unsaid(tmp_path):
     preparer, parts = make(
         tmp_path, [osm("霞海城隍廟", 100)], llm=FakeLlm(WRITTEN), whereabouts=FakeWhereabouts()

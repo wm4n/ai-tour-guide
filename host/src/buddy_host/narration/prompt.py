@@ -97,7 +97,8 @@ _STORY = (
 def _about_place(ctx: ScriptContext, length: str) -> list[str]:
     return [
         f"我們在「{ctx.candidate.name}」附近。請為它寫一段 {length} 的口說介紹。\n{_STORY}\n"
-        "播出來的時候他已經移動了，所以不要說前後左右，也不要說離多遠。\n"
+        "播出來的時候他已經移動了，也可能回家才聽：不要說前後左右、離多遠，"
+        "也不要說「我們到的這個地方」「我們來到」。\n"
         "他可能第一次來，也沒有在看手機：前兩句之內就要講出這是什麼地方，用招牌上、"
         "當地人會叫的名字，不要只說「這間學校」「這座廟」。",
         facts_text(ctx),
@@ -161,7 +162,7 @@ def build_script_request(
     parts += today_and_here(ctx.traveler, None if about_area else ctx.district)
     if opening:
         parts.append(f"這一段的開頭：{opening}")
-    parts.append(f"這一段的最後一句：{closing}")
+    parts.append(f"這一段的最後一句：{closing}不要用「對了」開頭，每一段都這樣會聽膩。")
     if recent_lines:
         parts.append(
             "這趟最近幾段是這樣開頭和收尾的，這次的句型要不一樣：\n"

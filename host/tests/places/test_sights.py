@@ -84,6 +84,36 @@ def test_shops_do_not_crowd_out_the_building_he_means():
     assert len(found) <= 16
 
 
+def test_a_well_known_building_is_listed_even_when_eight_others_are_nearer():
+    others = [node(f"大樓{i}", i + 1, building="yes") for i in range(9)]
+    famous = node("西門紅樓", 55, building="commercial", wikidata="Q7304386")
+
+    found = sights_among([*others, famous], LAT, LON)
+
+    assert "有維基百科條目" in next(s.what for s in found if s.name == "西門紅樓")
+
+
+def test_old_streets_keep_their_nearest_well_known_buildings():
+    famous = [node(f"古蹟{i}", 5 * i + 5, building="yes", wikidata="Q1") for i in range(6)]
+
+    assert len(names([*famous, node("大樓", 90, building="yes")])) == 7
+
+
+def test_one_name_drawn_many_times_takes_one_place():
+    same = [node("紅樓", i + 1, building="yes", wikidata="Q1") for i in range(5)]
+
+    assert names([*same, node("總督府", 55, building="yes", wikidata="Q2")]) == ["紅樓", "總督府"]
+
+
+def test_bus_routes_cameras_and_survey_points_are_never_what_he_means():
+    square = [(-5, -5), (-5, 5), (5, 5)]
+    bus = {**way("640 路", square, type="route", route="bus", public_transport="1"), "id": 9}
+    camera = node("4樓頂", 30, man_made="surveillance")
+    point = node("測點 211", 40, man_made="survey_point")
+
+    assert names([bus, camera, point]) == []
+
+
 def test_only_the_nearest_unnamed_buildings_are_kept():
     plain = [way(None, [(d, -5), (d, 5)], building="yes", **{"building:levels": "5"})
              for d in (40, 15, 25)]  # fmt: skip

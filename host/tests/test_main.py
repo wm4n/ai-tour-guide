@@ -101,6 +101,9 @@ def test_real_mode_counts_claude_calls_in_the_same_journey_the_tour_uses(
         async def geosearch(self, lat, lon, radius_m):
             return []
 
+        async def around(self, lat, lon):
+            return ()
+
         async def run(self, request, on_text=None, on_tool=None):
             return LlmResult("好的。", "sonnet", {}, {}, {}, 1)
 
@@ -110,6 +113,7 @@ def test_real_mode_counts_claude_calls_in_the_same_journey_the_tour_uses(
     monkeypatch.setattr("buddy_host.speech.voice.load_reference", Stub)
     monkeypatch.setattr("buddy_host.places.overpass.OverpassClient", Stub)
     monkeypatch.setattr("buddy_host.places.wikipedia.WikipediaClient", Stub)
+    monkeypatch.setattr("buddy_host.places.sights.SightFinder", Stub)
     monkeypatch.setattr("buddy_host.llm.claude_cli.ClaudeCliClient", Stub)
     # 語音是假的：答案一定沒聲音（no_audio），這裡只看 Claude 呼叫算在哪裡
     monkeypatch.setattr("buddy_host.speech.pipeline.SpeechPipeline.run", broken_speech)

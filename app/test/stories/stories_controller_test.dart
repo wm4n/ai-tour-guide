@@ -21,6 +21,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../audio/wav.dart';
 import '../qa/fakes.dart';
 import '../tour/fakes.dart';
 import '../voice/fakes.dart';
@@ -361,6 +362,48 @@ void main() {
       await h.narrate(['Z']);
       expect(h.narration.played, ['Z']); // 占用有放掉
     });
+  });
+
+  group('after the last word', () {
+    /// A、B 各 1 秒（每秒 4 個取樣）。
+    Future<Harness> recorded() async {
+      final h = await makeHarness();
+      h.api.audio.addAll({
+        'A-1': wav([1, 1, 1, 1]),
+        'B-1': wav([2, 2, 2, 2]),
+        'C-1': wav([3, 3, 3, 3]),
+      });
+      return h;
+    }
+
+    test('it stays quiet for a moment, longer before the next story', () async {
+      final h = await recorded();
+      await h.tap('A');
+      await h.finish();
+      await h.finish();
+      await h.finish();
+
+      expect([for (final b in h.player.bytes) samples(b).length], [14, 14, 8]);
+    });
+
+    test(
+      'a question then does not repeat the end; the next one follows',
+      () async {
+        final h = await recorded();
+        await h.tap('A');
+        h.player.positionNow = const Duration(milliseconds: 1500);
+        h.stories.beginQuestion();
+        await h.settle();
+
+        expect(h.stories.interrupted, isNull);
+        expect(h.tourApi.played, ['A-1']);
+        expect(h.player.played, hasLength(1));
+        h.stories.endQuestion();
+        await h.settle();
+        expect(h.state.current?.place, 'B');
+        expect(h.player.starts.last, Duration.zero);
+      },
+    );
   });
 
   group('what was heard', () {

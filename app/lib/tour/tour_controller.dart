@@ -278,6 +278,7 @@ class TourController extends Notifier<TourState> {
   final _heard = <String, ({String? version, DateTime at})>{};
   static const _justHeardFor = Duration(minutes: 30); // 這麼久以內才能說「剛剛」
   static const _linkGap = Duration(milliseconds: 750); // 銜接句與故事之間
+  static const _tail = Duration(milliseconds: 1200); // 說完之後留一段安靜
   // 使用者正在發問、等答案或聽答案、試聽、聽清單上的故事：不開始新的主動介紹。
   // 每個占用都會自己放開，所以出發／結束時不歸零：歸零的話，上一趟晚到的放開會扣掉這一趟的
   int _questionHolds = 0;
@@ -1137,6 +1138,18 @@ class TourController extends Notifier<TourState> {
 
   /// 開播時決定：剛聽完的裡面，最近的一段有銜接句就接在前面。
   _Clip _clipFor(QueuedNarration item, _Audio audio) {
+    final clip = _withLink(item, audio);
+    final (:bytes, :end) = withTail(clip.bytes, _tail);
+    return _Clip(
+      bytes,
+      unitStarts: clip.unitStarts,
+      lead: clip.lead,
+      after: clip.after,
+      end: end,
+    );
+  }
+
+  _Clip _withLink(QueuedNarration item, _Audio audio) {
     final story = audio.bytes!;
     final unitStarts = item.info.unitStarts;
     final usable = {
@@ -1398,7 +1411,7 @@ class TourController extends Notifier<TourState> {
       'after': ?clip.after,
     });
     try {
-      final completed = await ref
+      final played = await ref
           .read(narrationPlayerProvider)
           .play(
             clip.bytes,
@@ -1406,6 +1419,7 @@ class TourController extends Notifier<TourState> {
             start: start,
             unitStarts: clip.unitStarts,
           );
+      final completed = played || playing.finished;
       _log.add('play_end', {
         'id': item.info.id,
         'completed': completed,
@@ -1448,8 +1462,14 @@ class TourController extends Notifier<TourState> {
     // 已經播完的不用打斷；已經在等著接續的（例如使用者暫停中又問一次）要保留原本的接續點，
     // 這時播放器已經停了，位置不可靠
     if (playing == null || playing.finished || playing.interrupted) return;
-    playing.interrupted = true;
     final player = ref.read(narrationPlayerProvider);
+    final end = playing.clip.end;
+    if (end != null && player.position >= end) {
+      playing.finished = true; // 都講完了，只剩後面的安靜：答完不用再接
+      await player.stop(releaseFocus: false);
+      return;
+    }
+    playing.interrupted = true;
     _interrupted = _Interrupted(
       playing,
       resumePoint(player.position, playing.clip.unitStarts),
@@ -1600,6 +1620,7 @@ class _Clip {
     required this.unitStarts,
     this.lead = Duration.zero,
     this.after,
+    this.end,
   });
 
   final Uint8List bytes;
@@ -1610,6 +1631,9 @@ class _Clip {
 
   /// 銜接句接的是哪一段；沒有銜接句是 null。
   final String? after;
+
+  /// 故事講到哪裡結束，之後是安靜；不知道是 null。
+  final Duration? end;
 }
 
 /// 一次播放。每次播放各有一個，旗標與完成訊號不會和下一次混在一起。

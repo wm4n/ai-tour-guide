@@ -61,7 +61,13 @@ void main() {
     await h.settle();
   }
 
-  List<int> lastPlayed(Harness h) => samples(h.player.bytes.last);
+  /// 最後播的那一份，不含尾端的安靜（1.2 秒，4 個取樣）。
+  List<int> lastPlayed(Harness h) {
+    final all = samples(h.player.bytes.last);
+    expect(all.sublist(all.length - 4), [0, 0, 0, 0]);
+    return all.sublist(0, all.length - 4);
+  }
+
   const withLink = [5, 5, 5, 5, 0, 0, 0, 2, 2, 2, 2];
   const story = [2, 2, 2, 2];
 
@@ -259,12 +265,47 @@ void main() {
     },
   );
 
+  group('a question after the last word', () {
+    Future<Harness> heardAll(Duration position) async {
+      final h = await near();
+      h.api.queue([
+        info('B', unitStarts: [0.0, 0.5]),
+      ]); // 1 秒，之後是安靜
+      await h.tick();
+      h.player.positionNow = position;
+      h.tour.beginQuestion();
+      await h.settle();
+      return h;
+    }
+
+    test('counts as having heard the story, and nothing is repeated', () async {
+      final h = await heardAll(const Duration(milliseconds: 1300));
+
+      expect(h.api.played, ['B']);
+      expect(h.tour.interruptedNarration, isNull);
+      expect(h.player.events, contains('stop(keep focus)')); // 答案還要播
+      h.tour.endQuestion();
+      await h.settle();
+      expect(h.player.played, hasLength(1));
+      expect(h.state.nowPlaying, isNull);
+    });
+
+    test('just before it, the sentence is said again', () async {
+      final h = await heardAll(const Duration(milliseconds: 900));
+
+      expect(h.api.played, isEmpty);
+      h.tour.endQuestion();
+      await h.settle();
+      expect(h.player.starts.last, const Duration(milliseconds: 500));
+    });
+  });
+
   group('a question', () {
     Future<Harness> askedAt(Duration position) async {
       final h = await near();
       await hear(h, 'A');
       h.api.queue([
-        info('B', seq: 2, after: ['A'], unitStarts: [0.0, 10.0]),
+        info('B', seq: 2, after: ['A'], unitStarts: [0.0, 0.5]),
       ]);
       await h.tick();
       await h.tick(after: const Duration(minutes: 4));
@@ -276,17 +317,17 @@ void main() {
 
     test('during the story goes back to the sentence, and the host hears '
         'where that is in the story itself', () async {
-      final h = await askedAt(_lead + const Duration(seconds: 12));
+      final h = await askedAt(_lead + const Duration(milliseconds: 800));
 
       expect(h.tour.interruptedNarration, (
         id: 'B',
-        at: const Duration(seconds: 10),
+        at: const Duration(milliseconds: 500),
       ));
       h.tour.endQuestion();
       await h.settle();
-      expect(h.player.starts.last, _lead + const Duration(seconds: 10));
+      expect(h.player.starts.last, _lead + const Duration(milliseconds: 500));
       expect(lastPlayed(h), withLink);
-      expect(h.player.unitStartsGiven.last, [0.0, 1.75, 11.75]);
+      expect(h.player.unitStartsGiven.last, [0.0, 1.75, 2.25]);
     });
 
     test('during the link starts over with the link', () async {

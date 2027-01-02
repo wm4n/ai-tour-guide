@@ -29,6 +29,9 @@ class FakeStoryApi implements StoryApi {
   final downloads = <String>[];
   final skipped = <String>[];
 
+  /// 這幾段給指定的錄音；沒列的給 id 的字。
+  final audio = <String, Uint8List>{};
+
   /// 這些 id 的下載卡在這裡。
   final gates = <String, Completer<void>>{};
 
@@ -47,6 +50,7 @@ class FakeStoryApi implements StoryApi {
     downloads.add(id);
     await gates[id]?.future;
     if (downloadError != null) throw downloadError!;
+    if (audio[id] case final bytes?) return bytes;
     return Uint8List.fromList(id.codeUnits);
   }
 

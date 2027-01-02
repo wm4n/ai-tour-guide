@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
 import '../audio/audio_interruptions.dart';
+import '../audio/join_wav.dart';
 import '../audio/narration_player.dart';
 import '../audio/phrase_player.dart';
 import '../audio/remote_controls.dart';
@@ -89,6 +90,9 @@ const Object _keep = Object();
 /// 沒有旅程時播完自動接下一段；旅程中只播點的那一段。播放期間對旅程來說和發問一樣：主動介紹先停、
 /// 之後從被打斷的那一句接著播。耳機鍵、鎖定畫面在播放期間由這裡接管。
 class StoriesController extends Notifier<StoriesState> {
+  static const _tail = Duration(milliseconds: 1200); // 說完之後留一段安靜
+  static const _between = Duration(milliseconds: 2500); // 接著播下一段時
+
   late AppLog _log;
   late HeardStore _heard;
   final _skipped = <String>{}; // 不聽了（可能還在等使用者要不要復原）
@@ -102,6 +106,8 @@ class StoriesController extends Notifier<StoriesState> {
   Duration _from = Duration.zero; // 這一段（下一次）從哪裡開始播
   bool _sounding = false; // 播放器正在播這一段：這時它的位置才算數
   bool _begun = false; // 這一段開始播過了
+  Duration? _end; // 這一段講到哪裡結束，之後是安靜
+  bool _told = false; // 講完了，在後面的安靜裡被問題打斷
   int _settled = 0; // 主機收下幾次聽完的回報
   Completer<void>? _wake; // 等著可以出聲
   Future<void>? _reporting;
@@ -260,7 +266,8 @@ class StoriesController extends Notifier<StoriesState> {
         // 先抓好下一段：鎖著螢幕時，兩段之間安靜太久 App 會被系統停住
         final expected = tour.isActive ? null : _after(story);
         final early = expected == null ? null : _prefetch(expected);
-        if (!await _play(run, story, bytes)) return;
+        final tail = expected == null ? _tail : _between;
+        if (!await _play(run, story, bytes, tail)) return;
         // 播的時候清單可能變了（不聽了、重讀過）：接哪一段現在才決定
         final next = tour.isActive ? null : _after(story);
         reportLater({story.id: _now});
@@ -294,8 +301,10 @@ class StoriesController extends Notifier<StoriesState> {
   }
 
   /// 播一段，被問題打斷就等答完接著播。播到最後是 true。
-  Future<bool> _play(int run, Story story, Uint8List wav) async {
+  Future<bool> _play(int run, Story story, Uint8List wav, Duration tail) async {
     final player = ref.read(storyPlayerProvider);
+    final (:bytes, :end) = withTail(wav, tail);
+    _end = end;
     while (true) {
       await _untilAllowed(run);
       if (run != _run) return false;
@@ -306,7 +315,7 @@ class StoriesController extends Notifier<StoriesState> {
       var completed = false;
       try {
         completed = await player.play(
-          wav,
+          bytes,
           title: story.name,
           start: from,
           unitStarts: story.unitStarts,
@@ -315,6 +324,7 @@ class StoriesController extends Notifier<StoriesState> {
       } on Exception catch (error) {
         debugPrint('播放故事失敗：$error');
       }
+      completed = completed || _told;
       _log.add('story_end', {'id': story.id, 'completed': completed});
       if (run != _run) return false;
       _sounding = false;
@@ -340,7 +350,7 @@ class StoriesController extends Notifier<StoriesState> {
   /// 換一段：從頭播。
   void _rewind() {
     _from = Duration.zero;
-    _sounding = _begun = false;
+    _sounding = _begun = _told = false;
   }
 
   void _cancelFetch() {
@@ -440,6 +450,12 @@ class StoriesController extends Notifier<StoriesState> {
     final story = state.current;
     if (story == null || _resumeAt != null) return;
     final player = ref.read(storyPlayerProvider);
+    final end = _end;
+    if (_sounding && end != null && player.position >= end) {
+      _told = true;
+      unawaited(player.stop(releaseFocus: false));
+      return;
+    }
     // 還沒出聲時，播放器的位置是上一段留下來的
     _resumeAt = _sounding
         ? resumePoint(player.position, story.unitStarts)

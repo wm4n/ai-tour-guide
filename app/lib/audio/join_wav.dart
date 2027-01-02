@@ -12,26 +12,25 @@ import 'dart:typed_data';
   final a = _Wav.parse(first);
   final b = _Wav.parse(second);
   if (a == null || b == null || !a.sameFormat(b)) return null;
-  final pause = gap.inMicroseconds * a.rate ~/ Duration.microsecondsPerSecond;
-  final lead = a.data.length + pause * a.frameBytes;
-  final length = lead + b.data.length;
-  final bytes = Uint8List(_headerBytes + length)
-    ..setAll(0, 'RIFF'.codeUnits)
-    ..setAll(8, 'WAVEfmt '.codeUnits)
-    ..setAll(20, a.format)
-    ..setAll(36, 'data'.codeUnits)
-    ..setAll(_headerBytes, a.data)
-    ..setAll(_headerBytes + lead, b.data);
-  ByteData.sublistView(bytes)
-    ..setUint32(4, bytes.length - 8, Endian.little)
-    ..setUint32(16, _formatBytes, Endian.little)
-    ..setUint32(40, length, Endian.little);
+  final pause = a.silence(gap);
   return (
-    bytes: bytes,
-    lead: Duration(
-      microseconds:
-          lead ~/ a.frameBytes * Duration.microsecondsPerSecond ~/ a.rate,
-    ),
+    bytes: a.withSound(a.data.length + pause + b.data.length, [
+      (0, a.data),
+      (a.data.length + pause, b.data),
+    ]),
+    lead: a.lasting(a.data.length + pause),
+  );
+}
+
+/// 後面補一段安靜：說完最後一個字就停，聽起來像斷掉。`end` 是原本的聲音在哪裡結束；
+/// 不是完整的 wav 時照原樣，`end` 是 null。
+({Uint8List bytes, Duration? end}) withTail(Uint8List bytes, Duration tail) {
+  final wav = _Wav.parse(bytes);
+  if (wav == null) return (bytes: bytes, end: null);
+  final length = wav.data.length;
+  return (
+    bytes: wav.withSound(length + wav.silence(tail), [(0, wav.data)]),
+    end: wav.lasting(length),
   );
 }
 
@@ -48,6 +47,32 @@ class _Wav {
   int get rate => ByteData.sublistView(format).getUint32(4, Endian.little);
   int get frameBytes =>
       ByteData.sublistView(format).getUint16(12, Endian.little);
+
+  /// 這麼久的安靜是幾個位元組。
+  int silence(Duration time) =>
+      time.inMicroseconds * rate ~/ Duration.microsecondsPerSecond * frameBytes;
+
+  /// [length] 個位元組的聲音有多長。
+  Duration lasting(int length) => Duration(
+    microseconds: length ~/ frameBytes * Duration.microsecondsPerSecond ~/ rate,
+  );
+
+  /// 同一個格式、[length] 個位元組的 wav；[parts] 以外的地方是安靜的。
+  Uint8List withSound(int length, List<(int, Uint8List)> parts) {
+    final bytes = Uint8List(_headerBytes + length)
+      ..setAll(0, 'RIFF'.codeUnits)
+      ..setAll(8, 'WAVEfmt '.codeUnits)
+      ..setAll(20, format)
+      ..setAll(36, 'data'.codeUnits);
+    for (final (at, sound) in parts) {
+      bytes.setAll(_headerBytes + at, sound);
+    }
+    ByteData.sublistView(bytes)
+      ..setUint32(4, bytes.length - 8, Endian.little)
+      ..setUint32(16, _formatBytes, Endian.little)
+      ..setUint32(40, length, Endian.little);
+    return bytes;
+  }
 
   bool sameFormat(_Wav other) {
     for (var i = 0; i < _formatBytes; i++) {

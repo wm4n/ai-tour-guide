@@ -51,4 +51,26 @@ void main() {
       expect(joinWav(good, bad, gap: gap), isNull);
     }
   });
+
+  test('a quiet moment follows the last word', () {
+    final (:bytes, :end) = withTail(
+      wav([1, 2, 3, 4]),
+      const Duration(milliseconds: 1200),
+    );
+
+    expect(samples(bytes), [1, 2, 3, 4, 0, 0, 0, 0]);
+    expect(end, const Duration(seconds: 1));
+    expect(
+      ByteData.sublistView(bytes).getUint32(40, Endian.little),
+      bytes.length - 44,
+    );
+  });
+
+  test('what is not a complete wav is played as it is', () {
+    final odd = Uint8List.fromList('whatever'.codeUnits);
+    final (:bytes, :end) = withTail(odd, const Duration(seconds: 1));
+
+    expect(bytes, same(odd));
+    expect(end, isNull);
+  });
 }

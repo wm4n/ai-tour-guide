@@ -60,8 +60,10 @@ class RecommendedPlacesController extends Notifier<RecommendedPlaces?> {
     }
   }
 
-  /// 這一題的回答用到了店家。
+  /// 這一題的回答用到了店家，或剛推薦完在問他想去哪一家。
   void note(AnswerPoll answer, {required bool driving}) {
+    // 推薦的是上網查到的，沒有店家頁面可以列：不要留著上一批，他會以為說的是那幾家
+    if (answer.places.isEmpty) return dismiss();
     final last = state;
     // 接著問同一批店（「第二家幾點開」）：推薦的那段話留著，回答接在後面
     final goesOn =

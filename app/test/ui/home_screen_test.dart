@@ -282,6 +282,28 @@ void main() {
       expect(tester.getCenter(find.text('巷口麵店')), before);
     });
 
+    testWidgets('always show their source, at the size Google allows', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpHome(
+        tester,
+        ConnectionStatus.connected,
+        stored: {RecommendedPlacesController.key: saved()},
+      );
+      await tester.tap(find.byKey(const Key('tour-toggle')));
+      await tester.pumpAndSettle();
+
+      final source = find.byKey(const Key('google-maps'));
+      expect(source.hitTestable(), findsOneWidget); // 不必捲動
+      final text = tester.widget<Text>(source);
+      expect(text.textScaler!.scale(text.style!.fontSize!), closeTo(16, 0.01));
+    });
+
     testWidgets('say so when Google Maps does not open', (tester) async {
       await pumpHome(
         tester,

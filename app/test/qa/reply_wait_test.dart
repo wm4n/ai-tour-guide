@@ -107,6 +107,35 @@ void main() {
     expect(h.narrationPlayer.played, isNotEmpty);
   });
 
+  test('pressing continue ends the wait', () async {
+    final h = await recommended();
+    h.tour.pause();
+    await h.settle();
+    expect(h.state.awaitingReply, isTrue);
+
+    h.tour.resume();
+    await tick(h);
+    expect(h.state.awaitingReply, isFalse);
+    expect(h.narrationPlayer.played, isNotEmpty);
+  });
+
+  test('shops found elsewhere do not leave the old card up', () async {
+    final h = await recommended();
+    h.qaApi.answers = [
+      poll(
+        status: AnswerStatus.done,
+        segments: 1,
+        text: '推薦甲店和乙店。你對哪一家有興趣？',
+        invitesReply: true,
+      ),
+    ];
+    await h.ask();
+    await h.finishSegment();
+
+    expect(h.container.read(recommendedPlacesProvider), isNull);
+    expect(h.state.awaitingReply, isTrue);
+  });
+
   test('a phone call ends the wait', () async {
     final h = await recommended();
     h.interruptions.begin();

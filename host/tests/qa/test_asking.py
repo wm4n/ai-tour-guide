@@ -1,12 +1,6 @@
 import pytest
 
-from buddy_host.narration.traveler import Companions
-from buddy_host.qa.asking import (
-    FoodWish,
-    about_something_in_sight,
-    kinds_to_look_for,
-    looking_for_food,
-)
+from buddy_host.qa.asking import about_something_in_sight
 
 
 @pytest.mark.parametrize(
@@ -89,56 +83,3 @@ def test_right_after_a_story_he_can_still_point_at_something():
     assert about_something_in_sight("旁邊那棟是什麼", just_heard_story=True)
     assert about_something_in_sight("剛剛經過的那棟是什麼", just_heard_story=True)
     assert about_something_in_sight("剛才那座橋叫什麼", just_heard_story=False)
-
-
-@pytest.mark.parametrize(
-    ("question", "wish"),
-    [
-        ("附近有什麼好吃的", FoodWish()),
-        ("這一帶有沒有什麼好玩的地方或好吃的東西", FoodWish()),
-        ("肚子餓了，有推薦的餐廳嗎", FoodWish()),
-        ("等一下附近可以吃什麼", FoodWish()),
-        ("淡水有什麼有名的小吃", FoodWish(town="淡水")),
-        ("大溪區附近有沒有好吃的美食", FoodWish(town="大溪")),
-        ("這裡是不是有一間 pizza 的店", FoodWish(dish="pizza")),
-        ("我想吃牛肉麵", FoodWish(dish="牛肉麵")),
-        ("附近哪裡有咖啡廳", FoodWish(dish="咖啡廳")),
-        ("附近有什麼網路上很紅的餐廳要排隊的", FoodWish(online=True)),
-    ],
-)
-def test_looking_for_something_to_eat(question, wish):
-    assert looking_for_food(question) == wish
-
-
-@pytest.mark.parametrize(
-    "question",
-    [
-        "以前的人在這裡吃什麼",
-        "那家早餐店後來呢",
-        "這家好吃嗎",
-        "這間餐廳有什麼好吃的",
-        "這附近有什麼景點",
-        "這棟是什麼",
-        "故事裡的牛肉麵店在哪裡",
-        "第二家幾點開",
-    ],
-)
-def test_not_looking_for_something_to_eat(question):
-    assert looking_for_food(question) is None
-
-
-def test_who_he_is_with_adds_one_kind():
-    def last(companions, children=False):
-        kinds = kinds_to_look_for(FoodWish(), "新店區", companions, children)
-        return len(kinds), kinds[-1].query
-
-    assert last(Companions.SOLO) == (3, "新店區 特色餐廳")
-    assert last(Companions.FAMILY) == (4, "新店區 適合家庭聚餐的餐廳")
-    assert last(Companions.FAMILY, True) == (4, "新店區 適合帶小孩的餐廳")
-    assert last(Companions.FRIENDS) == (4, "新店區 適合朋友聚餐的餐廳")
-
-
-def test_a_dish_he_names_is_what_is_looked_for():
-    kinds = kinds_to_look_for(FoodWish("牛肉麵"), "新店區", Companions.FRIENDS, False)
-
-    assert [kind.query for kind in kinds] == ["新店區 牛肉麵", "新店區 牛肉麵 老店"]

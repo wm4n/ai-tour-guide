@@ -65,6 +65,8 @@ class _Reach:
 
 _WALK = _Reach("WALK", 800, 1500, 800, 25)
 _DRIVE = _Reach("DRIVE", 3000, 6000, 6000, 30)
+# 問的是別的地方：仍偏向他這一帶，同名的地方才不會查到外縣市去
+_ELSEWHERE_BIAS_M = 30_000
 
 
 class EateryFinder:
@@ -81,9 +83,8 @@ class EateryFinder:
         reach = _DRIVE if driving else _WALK
         if not kinds or not self._allowance.take(len(kinds), leaving=MAX_PICKS):
             return None
-        found = await asyncio.gather(
-            *(self._search(kind, None if elsewhere else here, reach) for kind in kinds)
-        )
+        bias_m = _ELSEWHERE_BIAS_M if elsewhere else reach.bias_m
+        found = await asyncio.gather(*(self._search(kind, here, bias_m) for kind in kinds))
         groups = [
             [e for e in eateries if elsewhere or _away(here, e) <= reach.straight_m]
             for eateries, _ in found
@@ -104,20 +105,21 @@ class EateryFinder:
         )
         return Eateries(kept, notes, driving)
 
-    async def _search(
-        self, kind: Kind, here: Location | None, reach: _Reach
-    ) -> tuple[list[Eatery], str]:
+    async def _search(self, kind: Kind, here: Location, bias_m: float) -> tuple[list[Eatery], str]:
         body: dict = {
             "textQuery": kind.query,
             "languageCode": "zh-TW",
             "regionCode": "TW",
+            "locationBias": {
+                "circle": {
+                    "center": {
+                        "latitude": round(here.lat, _DECIMALS),
+                        "longitude": round(here.lon, _DECIMALS),
+                    },
+                    "radiusMeters": bias_m,
+                }
+            },
         }
-        if here is not None:
-            center = {
-                "latitude": round(here.lat, _DECIMALS),
-                "longitude": round(here.lon, _DECIMALS),
-            }
-            body["locationBias"] = {"circle": {"center": center, "radiusMeters": reach.bias_m}}
         try:
             data = await self._post("searchText", body, SEARCH_TIMEOUT_S)
             eateries = [e for p in data.get("places") or () if (e := _eatery(p, kind.label))]

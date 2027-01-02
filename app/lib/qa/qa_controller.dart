@@ -176,14 +176,15 @@ class QaController extends Notifier<QaState> {
         _audible?.complete();
         _audible = null;
       }
-      if (!next.active || _mustWait(next)) _stopWaitingForReply();
+      final goesOn = (previous?.paused ?? false) && !next.paused; // 按了「繼續介紹」
+      if (!next.active || _mustWait(next) || goesOn) _stopWaitingForReply();
     });
-    // 他從清單點了一段故事來聽：不用再等他回話
-    ref.listen(storiesProvider.select((stories) => stories.current?.id), (
+    // 他從清單點了一段故事來聽，或按了暫停、繼續：不用再等他回話
+    ref.listen(storiesProvider.select((s) => (s.current?.id, s.paused)), (
       _,
       story,
     ) {
-      if (story != null) _stopWaitingForReply();
+      if (story.$1 != null) _stopWaitingForReply();
     });
     return const QaState();
   }
@@ -532,7 +533,9 @@ class QaController extends Notifier<QaState> {
           state = state.copyWith(phase: QaPhase.answering);
         }
       }
-      if (!notedPlaces && poll.places.isNotEmpty && poll.text.isNotEmpty) {
+      if (!notedPlaces &&
+          (poll.places.isNotEmpty || poll.invitesReply) &&
+          poll.text.isNotEmpty) {
         notedPlaces = true;
         ref
             .read(recommendedPlacesProvider.notifier)

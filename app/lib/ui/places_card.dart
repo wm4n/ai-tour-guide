@@ -58,6 +58,24 @@ class PlacesCard extends ConsumerWidget {
               ),
             ],
           ),
+          // Google 規定的標示：字、顏色都不能改，不能折行，12 到 16 大；不必捲動就看得到
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              'Google Maps',
+              key: const Key('google-maps'),
+              softWrap: false,
+              maxLines: 1,
+              textScaler: MediaQuery.textScalerOf(
+                context,
+              ).clamp(minScaleFactor: 12 / 14, maxScaleFactor: 16 / 14),
+              style: const TextStyle(
+                fontSize: 14,
+                letterSpacing: 0,
+                color: Colors.white,
+              ),
+            ),
+          ),
           Flexible(
             child: SingleChildScrollView(
               padding: const EdgeInsets.only(right: 12),
@@ -66,17 +84,7 @@ class PlacesCard extends ConsumerWidget {
                 children: [
                   for (final place in recommended.places)
                     _PlaceRow(place, driving: recommended.driving),
-                  const Padding(
-                    padding: EdgeInsets.only(top: 4, bottom: 12),
-                    // Google 規定的標示：字、大小、顏色都不能改，也不能折行
-                    child: Text(
-                      'Google Maps',
-                      key: Key('google-maps'),
-                      softWrap: false,
-                      maxLines: 1,
-                      style: TextStyle(fontSize: 14, color: Colors.white),
-                    ),
-                  ),
+                  const SizedBox(height: 8),
                   for (final text in recommended.texts)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 10),

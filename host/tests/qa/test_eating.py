@@ -167,13 +167,92 @@ async def test_other_questions_never_ask_google(persona):
         ("臺北牛乳大王", "台北牛乳大王的木瓜牛奶"),
         ("Cafe Junkies 小破爛咖啡", "cafe junkies 的拿鐵"),
         ("老張炭烤燒餅店信義總店", "老張炭烤的燒餅"),
+        ("鼎泰豐信義店", "先去鼎泰豐"),
+        ("春水堂新店店", "春水堂的珍珠奶茶"),
+        ("石二鍋新店北新店", "石二鍋"),
+        ("Cafe Junkies 小破爛咖啡", "小破爛咖啡的拿鐵"),
+        ("【素食】好好吃飯", "好好吃飯"),
+        ("小李子清粥小菜", "小李子開到半夜"),
     ],
 )
 def test_shortened_names_are_recognised(name, answer):
     found, told = in_order_told(Eateries((eatery(name),)), answer)
 
-    assert told == 1 and places_for(found, answer)[0].name == name
+    assert told == 1 and places_for(found, answer, recommending=True)[0].name == name
 
 
 def test_a_place_that_was_not_mentioned_is_not():
     assert in_order_told(Eateries((eatery("阿宗麵線"),)), "推薦紅樓餐廳")[1] == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "answer"),
+    [
+        ("台灣小吃店", "這一帶台灣小吃很多"),
+        ("西門紅樓餐廳", "西門紅樓是日本建築師蓋的"),
+        ("淡水老街阿給", "淡水老街以前是碼頭"),
+        ("阿宗麵線 西門店", "西門店"),
+        ("The Coffee House", "the 咖啡"),
+    ],
+)
+def test_talking_about_a_landmark_is_not_talking_about_the_shop(name, answer):
+    found = Eateries((eatery(name),))
+
+    assert not places_for(found, answer, recommending=False)[0].told
+
+
+def test_two_branches_of_one_shop_are_not_both_told():
+    found = Eateries((eatery("鼎泰豐信義店"), eatery("鼎泰豐"), eatery("紅樓餐廳")))
+
+    ordered, told = in_order_told(found, "鼎泰豐的小籠包，或紅樓餐廳的烤鴨")
+
+    assert told == 2 and ordered.eateries[1].name == "紅樓餐廳"
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["第二家有什麼好吃的", "我想吃第二家", "阿宗麵線有什麼好吃的", "還有別的餐廳嗎"],
+)
+async def test_answering_which_one_he_likes_does_not_search_again(persona, question):
+    service, llm, eateries = food(persona, SAID, "大腸麵線。")
+    await ask_and_wait(service, "附近有什麼好吃的")
+
+    await ask_and_wait(service, question)
+
+    assert len(eateries.calls) == 1
+    assert "2. 阿宗麵線 西門店" in llm.requests[1].prompt
+
+
+async def test_searching_again_starts_with_the_ones_he_has_not_heard(persona):
+    service, llm, eateries = food(persona)
+    await ask_and_wait(service, "附近有什麼好吃的")
+    await ask_and_wait(service, "附近有沒有火鍋")
+
+    assert len(eateries.calls) == 2
+    assert "紅樓餐廳、阿宗麵線 西門店剛剛推薦過了" in llm.requests[1].prompt
+
+
+@pytest.mark.parametrize("found", [None, FOUND])
+async def test_shops_from_elsewhere_do_not_get_the_old_numbers(persona, found):
+    service, llm, eateries = food(
+        persona, SAID, "推薦甲店和乙店，你對哪一家有興趣？", "乙店開到九點。"
+    )
+    await ask_and_wait(service, "附近有什麼好吃的")
+    eateries.found = found
+    online = await ask_and_wait(service, "淡水有什麼網路名店")
+    await ask_and_wait(service, "第二家幾點開")
+
+    assert online.places == [] and online.invites_reply
+    assert "只能推薦名單上的" not in llm.requests[1].prompt
+    assert "「第幾家」" not in llm.requests[2].prompt
+
+
+async def test_the_next_trip_starts_without_the_old_shops(persona):
+    service, llm, _ = food(persona)
+    service._journey.begin(service._wall_clock())
+    await ask_and_wait(service, "附近有什麼好吃的")
+    service._journey.finish(service._wall_clock())
+    service._journey.begin(service._wall_clock() + 60)
+    await ask_and_wait(service, "第二家幾點開")
+
+    assert "「第幾家」" not in llm.requests[1].prompt

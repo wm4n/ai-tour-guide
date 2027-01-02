@@ -138,6 +138,8 @@ def _photo_section(photo: PhotoInput | None) -> list[str]:
 
 def _nearby_section(ctx: AskContext) -> list[str]:
     if not ctx.nearby:
+        if ctx.eats and ctx.eats.fresh:  # 怎麼找店家另外交代了
+            return []
         return ["附近沒有查到值得一提的地方；就依你知道的、或上網查到的回答。"]
     nearest = min(ctx.nearby, key=lambda place: place.distance_m)
     blocks = []

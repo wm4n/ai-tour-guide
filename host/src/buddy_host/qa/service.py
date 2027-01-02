@@ -31,13 +31,20 @@ from buddy_host.places.district import District
 from buddy_host.places.eateries import Eateries, Kind
 from buddy_host.places.models import Location
 from buddy_host.places.sights import Sight
-from buddy_host.qa.asking import about_something_in_sight, kinds_to_look_for, looking_for_food
+from buddy_host.qa.asking import about_something_in_sight
 from buddy_host.qa.eating import (
     REMEMBERED_S,
     AnswerPlace,
     EatsAsked,
     in_order_told,
+    names_one_of,
     places_for,
+)
+from buddy_host.qa.food_wish import (
+    FoodWish,
+    about_the_same_ones,
+    kinds_to_look_for,
+    looking_for_food,
 )
 from buddy_host.qa.history import DEFAULT_RETENTION_S, QaHistory
 from buddy_host.qa.photos import PhotoStore
@@ -129,6 +136,21 @@ class Answer:
     reason: str | None = None
 
 
+@dataclass(frozen=True)
+class _Recommended:
+    at: float
+    trip: float | None  # 哪一趟推薦的
+    found: Eateries  # 講到的排前面
+    told: int  # 講到幾家
+
+
+def _asks_on(question: str, wish: FoodWish, found: Eateries) -> bool:
+    """問的還是剛才那幾家，不是要重新找。"""
+    if about_the_same_ones(question, wish):
+        return True
+    return "附近" not in question and names_one_of(found, question)
+
+
 class QaService:
     def __init__(
         self,
@@ -163,7 +185,7 @@ class QaService:
         self._history = history
         self._sights = sights
         self._eateries = eateries
-        self._recommended: tuple[float, Eateries] | None = None  # 什麼時候推薦的
+        self._recommended: _Recommended | None = None
         self._monotonic = monotonic
         self._wall_clock = wall_clock
         self._nearby_limit = nearby_limit
@@ -434,15 +456,23 @@ class QaService:
         return text
 
     def _note_places(self, answer: Answer, eats: EatsAsked | None, text: str) -> None:
-        if eats is None or eats.found is None:
+        if eats is None:
             return
-        found = eats.found
+        found, told = eats.found, 0
         if eats.fresh:
-            found, told = in_order_told(found, text)
-            self._recommended = (self._wall_clock(), found)
-            answer.invites_reply = told > 0
-        places = places_for(found, text)
-        if eats.fresh or any(place.told for place in places):
+            if found:
+                found, told = in_order_told(found, text)
+            # 講的不是名單上的（上網查的、沒查到）：「第二家」就不能對到名單
+            self._recommended = (
+                _Recommended(self._wall_clock(), self._journey.trip_started_at, found, told)
+                if found and told
+                else None
+            )
+            answer.invites_reply = told > 0 or text.rstrip("」』 \n").endswith(("？", "?"))
+        if found is None:
+            return
+        places = places_for(found, text, recommending=eats.fresh)
+        if any(place.told for place in places) or (eats.fresh and not eats.online):
             answer.places = places
 
     async def _speak(
@@ -537,35 +567,44 @@ class QaService:
         """他在找吃的就去查；不是的話，剛推薦過的店也附上，他可能在接著問。"""
         if asked.photo is not None:
             return None
+        lately = self._recommended_lately()
         wish = None if asked.more else looking_for_food(asked.question)
-        if wish is None:
-            return self._recommended_lately()
-        if self._eateries is None:
-            return EatsAsked(None, fresh=True, online=wish.online)
-        answer.searching_web = True  # 先應一聲：要等幾秒
-        traveler = asked.fix.traveler
+        if wish is None or (lately and _asks_on(asked.question, wish, lately.found)):
+            return EatsAsked(lately.found, fresh=False) if lately else None
         here = district.name.replace("臺", "台") if district else ""
-        try:
-            found = await self._eateries.find(
-                kinds_to_look_for(
-                    wish,
-                    wish.town or (district.town if district else ""),
-                    traveler.companions if traveler else None,
-                    bool(traveler and traveler.with_children),
-                ),
-                asked.fix.location,
-                driving=traveler is not None and traveler.mode is TravelMode.DRIVING,
-                elsewhere=wish.town is not None and wish.town.replace("臺", "台") not in here,
-            )
-        except Exception as error:
-            logger.warning("查店家失敗：%s", type(error).__name__)
-            found = None
-        return EatsAsked(found, fresh=True, online=wish.online)
+        elsewhere = wish.town is not None and wish.town.replace("臺", "台") not in here
+        found = None
+        if self._eateries is not None:
+            answer.searching_web = True  # 先應一聲：要等幾秒
+            traveler = asked.fix.traveler
+            try:
+                found = await self._eateries.find(
+                    kinds_to_look_for(
+                        wish,
+                        wish.town or (district.town if district else ""),
+                        traveler.companions if traveler else None,
+                        bool(traveler and traveler.with_children),
+                    ),
+                    asked.fix.location,
+                    driving=traveler is not None and traveler.mode is TravelMode.DRIVING,
+                    elsewhere=elsewhere,
+                )
+            except Exception as error:
+                logger.warning("查店家失敗：%s", type(error).__name__)
+        told = lately.found.eateries[: lately.told] if lately else ()
+        return EatsAsked(
+            found,
+            fresh=True,
+            online=wish.online,
+            town=wish.town if elsewhere else None,
+            told_before=tuple(eatery.name for eatery in told),
+        )
 
-    def _recommended_lately(self) -> EatsAsked | None:
-        if self._recommended is None or self._wall_clock() - self._recommended[0] > REMEMBERED_S:
+    def _recommended_lately(self) -> "_Recommended | None":
+        lately = self._recommended
+        if lately is None or lately.trip != self._journey.trip_started_at:
             return None
-        return EatsAsked(self._recommended[1], fresh=False)
+        return lately if self._wall_clock() - lately.at <= REMEMBERED_S else None
 
     async def _context(self, answer: Answer, asked: _Asked) -> AskContext:
         fix = asked.fix

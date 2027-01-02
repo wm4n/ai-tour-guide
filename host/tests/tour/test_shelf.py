@@ -1,7 +1,12 @@
+import dataclasses
 import json
 import stat
+import wave
 from pathlib import Path
 
+import pytest
+
+from buddy_host.narration.links import StoryLink
 from buddy_host.narration.preparer import PreparedNarration
 from buddy_host.tour.shelf import KEPT_FOR_S, StoryShelf
 
@@ -158,3 +163,60 @@ def test_old_stories_can_be_cleared_without_a_new_one(tmp_path):
 
     assert recordings(folder) == []
     assert json.loads((folder / "stories.json").read_text("utf-8")) == []
+
+
+def recording(path: Path, seconds: float, rate: int = 1000) -> Path:
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(b"\x01\x01" * round(seconds * rate))
+    return path
+
+
+def with_intro(tmp_path: Path, **far) -> PreparedNarration:
+    return dataclasses.replace(
+        narration(tmp_path, "A"),
+        wav_path=recording(tmp_path / "A.wav", 10),
+        audio_seconds=10.0,
+        links=(
+            StoryLink("@near", "近的。", wav_path=recording(tmp_path / "near.wav", 1)),
+            StoryLink("@far", "遠的。", wav_path=recording(tmp_path / "far.wav", 2, **far)),
+        ),
+        extra="那是鐵味。",
+    )
+
+
+def test_a_story_kept_for_later_begins_with_where_it_is(tmp_path):
+    folder = tmp_path / "shelf"
+    story = StoryShelf(folder).put(with_intro(tmp_path), (0.0,), T0)
+
+    assert (story.intro, story.lead_seconds, story.audio_seconds) == ("遠的。", 2.75, 12.75)
+    assert story.unit_starts == (0.0, 2.75)
+    with wave.open(str(story.wav)) as wav:
+        assert wav.getnframes() == 12_750
+    assert StoryShelf(folder).waiting(T0) == [story]  # 重啟後都還在
+
+
+@pytest.mark.parametrize("broken", ["format", "missing"])
+def test_an_intro_that_does_not_fit_leaves_just_the_story(tmp_path, broken):
+    item = with_intro(tmp_path, **({"rate": 2000} if broken == "format" else {}))
+    if broken == "missing":
+        (tmp_path / "far.wav").unlink()
+
+    story = StoryShelf(tmp_path / "shelf").put(item, (0.0, 4.0), T0)
+
+    assert (story.intro, story.lead_seconds, story.unit_starts) == ("", 0.0, (0.0, 4.0))
+    assert story.wav.read_bytes() == (tmp_path / "A.wav").read_bytes()
+
+
+def test_a_list_written_before_there_were_intros_is_still_read(tmp_path):
+    folder = tmp_path / "shelf"
+    StoryShelf(folder).put(narration(tmp_path, "A"), (), T0)
+    entries = json.loads((folder / "stories.json").read_text(encoding="utf-8"))
+    for entry in entries:
+        for added in ("extra", "intro", "lead_seconds"):
+            del entry[added]
+    (folder / "stories.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    assert names(StoryShelf(folder)) == ["A"]

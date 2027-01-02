@@ -6,6 +6,7 @@ from pathlib import Path
 from buddy_host.llm.models import LlmRequest, Purpose
 from buddy_host.narration.almanac import describe_today
 from buddy_host.narration.links import EarlierStory, describe_earlier
+from buddy_host.narration.storytelling import HOOK, SETTLE
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.narration.wording import Finding
 from buddy_host.places.district import District
@@ -87,8 +88,9 @@ def today_and_here(traveler: TravelerContext | None, district: District | None) 
 
 _STORY = (
     "只挑一個故事，把來龍去脈講完整：誰、碰到什麼事、後來怎麼了。先講出結局，"
-    "資料沒寫到就講到知道的最後一步，不要編；再用一句話收住，讓他聽得出來講完了。"
-    "不要停在懸念，最後一句不要是問句、感想或叮嚀。"
+    "資料沒寫到就講到知道的最後一步，不要編。這個故事本身不要停在懸念。"
+    "結局講完，空一行，最後再補一句，讓他聽得出來講完了；怎麼補看下面的「最後一句」。"
+    "不管哪一種，最後一句都不要是問句、感想、道理、祝福或叮嚀。"
 )
 
 
@@ -130,7 +132,7 @@ def script_chars(ctx: ScriptContext, brief: bool) -> tuple[int, int]:
 
     照 1.0 倍語速實測的每秒 4.6 字（含標點與停頓）換算；改語速時要一起改。
     """
-    return (140, 205) if _is_thin(ctx) or brief else (280, 410)
+    return (160, 230) if _is_thin(ctx) or brief else (300, 440)
 
 
 def build_script_request(
@@ -138,22 +140,28 @@ def build_script_request(
     ctx: ScriptContext,
     *,
     opening: str | None = None,
+    closing: str = SETTLE,
+    intros: str | None = None,
     recent_lines: tuple[tuple[str, str], ...] = (),
     brief: bool = False,
     model: str | None = None,
     revise: tuple[str, list[Finding]] | None = None,
 ) -> LlmRequest:
-    """`opening`：這一段要怎麼開頭；`recent_lines`：這趟最近幾段的第一句與最後一句，避免又寫成一樣；
+    """`opening`：這一段要怎麼開頭；`closing`：結局之後補哪一種句子；`intros`：另外寫兩句開場的說明
+    （`intros.describe_intros`）；`recent_lines`：這趟最近幾段的第一句與最後一句，避免又寫成一樣；
     `brief`：來不及做長的，寫短版。"""
     thin = _is_thin(ctx)
     low, high = script_chars(ctx, brief)
-    length = f"{'30 到 45' if thin or brief else '60 到 90'} 秒（{low} 到 {high} 字）"
+    length = f"{'35 到 50' if thin or brief else '65 到 95'} 秒（{low} 到 {high} 字）"
+    if closing == HOOK and (thin or brief):  # 只夠講一個故事，留不出另一件事
+        closing = SETTLE
     about_area = ctx.nearby is not None
     parts = _about_area(ctx, length) if about_area else _about_place(ctx, length)
     # 講這一帶時，行政區的條目已經是材料，不再當背景附一次
     parts += today_and_here(ctx.traveler, None if about_area else ctx.district)
     if opening:
         parts.append(f"這一段的開頭：{opening}")
+    parts.append(f"這一段的最後一句：{closing}")
     if recent_lines:
         parts.append(
             "這趟最近幾段是這樣開頭和收尾的，這次的句型和收法都要不一樣：\n"
@@ -168,6 +176,8 @@ def build_script_request(
         )
     if ctx.earlier:
         parts.append(describe_earlier(ctx.earlier))
+    if intros:
+        parts.append(intros)
     state = ctx.traveler.describe() if ctx.traveler else []
     if state:
         parts.append(
@@ -203,7 +213,12 @@ def build_script_request(
             f"上一版稿子：\n{previous}\n\n這一版用了不是台灣的用語：{replacements}。"
             "請用台灣的用語與繁體中文，把整份稿子重寫一次，其餘內容與長度維持。"
         )
-    also = "（有銜接句的話接在最後）" if ctx.earlier else ""
+    extras = [
+        *(["補充"] if closing == HOOK else []),
+        *(["兩句開場"] if intros else []),
+        *(["有的話才寫的銜接句"] if ctx.earlier else []),
+    ]
+    also = f"，稿子後面再接{'、'.join(extras)}（各自一行）" if extras else ""
     if about_area:
         parts.append("第一行先寫「題目：」和十個字以內的題目（不會唸出來），換行再寫稿子。")
     parts.append(

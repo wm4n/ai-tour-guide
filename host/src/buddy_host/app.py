@@ -94,6 +94,8 @@ class QuestionBody(FixBody):
 
     interrupted_id: Annotated[str, StringConstraints(max_length=300)] | None = None
     interrupted_seconds: float = Field(default=0, ge=0)
+    # 故事前面先說了哪一句（`links` 裡的 `after`）；沒有、或舊 App 是 None
+    interrupted_after: Annotated[str, StringConstraints(max_length=300)] | None = None
 
 
 class AskBody(QuestionBody):
@@ -217,7 +219,9 @@ def create_app(
     def interrupted_story(body: QuestionBody) -> InterruptedStory | None:
         if session is None or body.interrupted_id is None:
             return None
-        return session.interrupted_story(body.interrupted_id, body.interrupted_seconds)
+        return session.interrupted_story(
+            body.interrupted_id, body.interrupted_seconds, after=body.interrupted_after
+        )
 
     @app.get("/health")
     def health() -> dict[str, str]:

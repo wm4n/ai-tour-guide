@@ -4,6 +4,7 @@ import pytest
 
 from buddy_host.narration.area import is_skip
 from buddy_host.narration.storytelling import (
+    CLOSINGS,
     OPENINGS,
     Storyteller,
     first_and_last,
@@ -152,6 +153,24 @@ def test_every_opening_is_used_before_one_repeats():
 
     assert set(used[: len(OPENINGS)]) == set(OPENINGS)
     assert used[: len(OPENINGS)] == used[len(OPENINGS) :]
+
+
+def test_endings_take_turns_on_their_own():
+    teller = Storyteller()
+    for _ in range(3):
+        teller.next_opening(trip=1.0)
+
+    assert [teller.next_closing(trip=1.0) for _ in range(6)] == [*CLOSINGS, CLOSINGS[0]]
+    assert len({Storyteller().next_closing(trip=float(t)) for t in range(25)}) > 1
+
+
+def test_openings_said_before_recent_stories_are_remembered():
+    teller = Storyteller()
+    for i in range(4):
+        teller.wrote("故事。", trip=1.0, intros=[f"開場{i}。"])
+
+    assert teller.recent_intros(trip=1.0) == ("開場1。", "開場2。", "開場3。")
+    assert teller.recent_intros(trip=2.0) == ()
 
 
 def test_trips_do_not_all_begin_the_same_way():

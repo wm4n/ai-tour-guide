@@ -22,12 +22,16 @@ from buddy_host.narration.area import (
     is_area,
     is_skip,
     names_nearby,
+    names_the_area,
     split_title,
     title_of,
     told_about,
+    town_of,
     with_area_name,
 )
+from buddy_host.narration.asides import EXTRA, split_asides
 from buddy_host.narration.freshness import only_for_now, only_today, says_just_now
+from buddy_host.narration.intros import describe_intros, usable_intros
 from buddy_host.narration.links import EarlierStory, StoryLink, split_links, version_of
 from buddy_host.narration.naming import with_name
 from buddy_host.narration.prompt import (
@@ -52,6 +56,7 @@ from buddy_host.places.geo import haversine_m
 from buddy_host.places.models import BBox, Candidate, Location
 from buddy_host.places.ranking import DEFAULT_RADIUS_M, Ranked, is_chain, rank, with_heard_ids
 from buddy_host.places.stories import with_articles
+from buddy_host.places.whereabouts import Whereabouts, city_side
 from buddy_host.places.wikipedia import WikiArticle, WikiHit
 from buddy_host.speech.pipeline import ChunkResult, SpeechResult
 from buddy_host.speech.pipeline import write_outputs as write_speech
@@ -68,6 +73,7 @@ class _Written:
     only_on: str | None = None  # 同 `PreparedNarration.only_on`
     links: tuple[StoryLink, ...] = ()  # 還沒合成的
     name: str | None = None  # 這一帶的故事寫好才有名字（「大同區：河邊的茶行」）
+    extra: str = ""  # 同 `PreparedNarration.extra`
 
 
 class OverpassLike(Protocol):
@@ -79,6 +85,10 @@ class WikipediaLike(Protocol):
     async def geosearch(self, lat: float, lon: float, radius_m: int) -> list[WikiHit]: ...
     async def search(self, query: str) -> str | None: ...
     async def article(self, title: str) -> WikiArticle | None: ...
+
+
+class WhereaboutsLike(Protocol):
+    async def of(self, place: Candidate) -> Whereabouts: ...
 
 
 class LlmLike(Protocol):
@@ -114,7 +124,8 @@ class PreparedNarration:
     lon: float
     voice: str = DEFAULT_VOICE_KEY  # 音檔是哪個聲音（聲音鍵）
     only_on: str | None = None  # 稿子只有這一天說才對（ISO 日期）；None＝哪一天都行
-    links: tuple[StoryLink, ...] = ()  # 剛聽完某一段時，先說的那一句
+    links: tuple[StoryLink, ...] = ()  # 講故事之前先說的一句：銜接句與開場句，播的時候才挑
+    extra: str = ""  # 最後提到、沒說答案的那件事的答案：不唸，他問起才用
 
 
 def _all_said(chunks: list[ChunkResult]) -> bool:
@@ -209,12 +220,14 @@ class AreaPreparer:
         max_rewrites: int = 1,
         terms_path: Path = DEFAULT_TERMS_FILE,
         voice_key: str = DEFAULT_VOICE_KEY,
+        whereabouts: WhereaboutsLike | None = None,  # 沒有的話開場只說在哪個城市的哪一邊
     ):
         self._overpass = overpass
         self._voice_epoch = 0
         self.voice_key = voice_key
         self._wiki = wiki
         self._districts = DistrictFinder(overpass, wiki)
+        self._whereabouts = whereabouts
         self._llm = llm
         self._speech = speech
         self._persona_path = persona_path
@@ -419,6 +432,7 @@ class AreaPreparer:
                     candidate.lon,
                     only_on=written.only_on,
                     links=written.links,
+                    extra=written.extra,
                 )
                 try:
                     # 先存稿再合成：合成失敗或換了聲音，之後都只要重新合成、不必再找 Claude
@@ -612,6 +626,7 @@ class AreaPreparer:
             candidate.id, meta["name"], meta["script"], wav, self._meta_path(candidate),
             seconds, meta["distance_m"], candidate.lat, candidate.lon, voice_key,
             meta.get("only_on"), self._voiced_links(candidate.id, _links_in(meta), voice_key),
+            meta.get("extra", ""),
         )  # fmt: skip
 
     def _cached_audio(self, item: PreparedNarration) -> PreparedNarration | None:
@@ -664,17 +679,27 @@ class AreaPreparer:
             return None
         issues = [Finding(i["term"], i["suggestion"]) for i in meta.get("wording_issues", [])]
         name = meta["name"] if is_area(candidate.id) else None
-        return _Written(meta["script"], issues, meta.get("only_on"), _links_in(meta), name)
+        return _Written(
+            meta["script"],
+            issues,
+            meta.get("only_on"),
+            _links_in(meta),
+            name,
+            meta.get("extra", ""),
+        )
 
     async def _ask(
         self, request: LlmRequest, min_chars: int, earlier: tuple[EarlierStory, ...]
-    ) -> tuple[str, tuple[StoryLink, ...]]:
-        """寫一份稿子，分出銜接句，去掉不該念出來的開頭與結尾。`min_chars`：這份稿子的字數下限。"""
+    ) -> tuple[str, tuple[StoryLink, ...], dict[str, str]]:
+        """寫一份稿子，分出銜接句與另外寫的幾行（`asides`），去掉不該念出來的開頭與結尾。
+        `min_chars`：這份稿子的字數下限。"""
         story, links = split_links((await self._llm.run(request)).text, earlier)
+        story, said = split_asides(story)
         script = without_nagging_end(without_preamble(story))
         if is_skip(script):
-            return script, ()
-        return without_nagging_end(without_question_end(script, min_chars=min_chars)), links
+            return script, (), {}
+        script = without_nagging_end(without_question_end(script, min_chars=min_chars))
+        return script, links, said
 
     async def _write_script(
         self,
@@ -701,8 +726,14 @@ class AreaPreparer:
                 return self._last_district[1]
             return await self._districts.at(candidate.lat, candidate.lon)
 
-        # 等前一份的時候就先查行政區，不多花時間
-        district, _ = await asyncio.gather(which_district(), previous_done())
+        async def where() -> Whereabouts:
+            # 這一帶的座標就是他當時的位置：不送出去，留到以後聽也不對
+            if nearby is not None or self._whereabouts is None:
+                return Whereabouts(city_side(candidate.lat, candidate.lon))
+            return await self._whereabouts.of(candidate)
+
+        # 等前一份的時候就先查行政區與附近的地標，不多花時間
+        district, whereabouts, _ = await asyncio.gather(which_district(), where(), previous_done())
         earlier = tuple(story for story in before if story.id != candidate.id)
         context = ScriptContext(
             candidate=candidate,
@@ -721,17 +752,25 @@ class AreaPreparer:
             persona,
             context,
             opening=self._teller.next_opening(trip),
+            closing=self._teller.next_closing(trip),
             recent_lines=self._teller.recent(trip),
             brief=brief,
         )
         min_chars, _ = script_chars(context, brief)
-        script, links = await self._ask(request(), min_chars, earlier)
+        about = town_of(district) if nearby is not None and district else candidate.name
+        intros = describe_intros(
+            about,
+            whereabouts,
+            self._teller.next_intro_style(trip),
+            self._teller.recent_intros(trip),
+        )
+        script, links, said = await self._ask(request(intros=intros), min_chars, earlier)
         issues = find_issues(script, self._terms)
         for _ in range(self._max_rewrites):
             if not script or not issues:
                 break
-            # 銜接句用第一次寫的：重寫只是換用語
-            script, _ = await self._ask(request(revise=(script, issues)), min_chars, earlier)
+            # 銜接句與開場用第一次寫的：重寫只是換用語
+            script, *_ = await self._ask(request(revise=(script, issues)), min_chars, earlier)
             issues = find_issues(script, self._terms)
         title = None
         if nearby is not None:
@@ -740,9 +779,20 @@ class AreaPreparer:
             logger.info("沒有故事可講，略過：%s", candidate.name)
             self._teller.no_story(candidate.id, trip)
             return _Written("")
+        # 一句話不值得再請 Claude 重寫：用語有問題、或以後再用會說錯時間的就不要了
+        day = _local_date(traveler)
+        today = day or datetime.now().date()
+        names = None
+        if nearby is not None and district:
+            names = partial(names_the_area, district=district)
+        opening_lines = [
+            line
+            for line in usable_intros(said, about, whereabouts, today, names=names)
+            if not find_issues(line.line, self._terms)
+        ]
         name = None
         if script:
-            self._teller.wrote(script, trip)
+            self._teller.wrote(script, trip, [line.line for line in opening_lines])
             if nearby is not None and context.district:
                 name = title_of(context.district, title)
                 script = with_area_name(script, context.district)
@@ -751,16 +801,15 @@ class AreaPreparer:
             before.append(EarlierStory(candidate.id, name or candidate.name, script))
         if issues:
             logger.warning("%s 的稿子仍有非台灣用語：%s", candidate.name, issues)
-        day = _local_date(traveler)
         only_on = day.isoformat() if day and only_today(script, day) else None
-        # 一句話不值得再請 Claude 重寫：用語有問題、或以後再用會說錯時間的就不要了
-        today = day or datetime.now().date()
         links = tuple(
             link
             for link in links
             if not find_issues(link.line, self._terms) and not only_for_now(link.line, today)
         )
-        return _Written(script, issues, only_on, links, name)
+        return _Written(
+            script, issues, only_on, (*links, *opening_lines), name, said.get(EXTRA, "")
+        )
 
     def _save_script(
         self,
@@ -786,6 +835,7 @@ class AreaPreparer:
                 {"after": link.after, "after_version": link.after_version, "line": link.line}
                 for link in written.links
             ],
+            "extra": written.extra,
             "fingerprint": fingerprint,
             "only_on": written.only_on,
             "wording_issues": [

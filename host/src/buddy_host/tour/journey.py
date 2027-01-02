@@ -15,6 +15,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,14 @@ RESUME_WINDOW_S = 2 * 3600.0
 ACTIVITY_SAVE_INTERVAL_S = 60.0  # 位置回報很頻繁，最後活動時間不必每次都寫檔
 JUST_TOLD_WINDOW_S = 30 * 60.0  # 講完不到這麼久，新的稿子才可以說「剛剛的某某」
 KEPT_TELLINGS = 5  # 檔案裡每個地方最多留幾次講過的稿子
+
+
+class Told(NamedTuple):
+    """剛聽完的一段。"""
+
+    name: str
+    script: str
+    extra: str = ""  # 最後提到、沒說答案的那件事的答案
 
 
 @dataclass(frozen=True)
@@ -72,8 +81,8 @@ class JourneyMemory:
         self._visited: dict[str, dict] = {}  # id → {"name": str, "told": [{"at", "script"}]}
         self._trip: Trip | None = None
         self._llm_calls = 0
-        # 最近一段從「還沒聽的故事」聽完的（時間、地方名、稿子）；只給「再多說一點」用，不存檔
-        self._heard: tuple[float, str, str] | None = None
+        # 最近一段從「還沒聽的故事」聽完的（什麼時候聽的）；只給問答用，不存檔
+        self._heard: tuple[float, Told] | None = None
         self._saved_at = 0.0
         self._load()
 
@@ -127,7 +136,9 @@ class JourneyMemory:
             self._trip.last_activity_at = now
             self._save(now)
 
-    def record_told(self, at: float, candidate_id: str, name: str, script: str) -> None:
+    def record_told(
+        self, at: float, candidate_id: str, name: str, script: str, *, extra: str = ""
+    ) -> None:
         """`at`：播完的時間。斷線時播完的可能過很久才送到，所以可以比最後活動還早。"""
         trip = self._trip
         if trip is None or trip.ended or candidate_id in self.stop_ids():
@@ -135,25 +146,28 @@ class JourneyMemory:
         at = max(at, trip.started_at)
         trip.stops.append(Stop(candidate_id, name, at))
         trip.last_activity_at = max(trip.last_activity_at, at)
-        self._remember(at, candidate_id, name, script)
+        self._remember(at, candidate_id, name, script, extra)
         self._save(trip.last_activity_at)
 
-    def record_heard(self, at: float, candidate_id: str, name: str, script: str) -> None:
+    def record_heard(
+        self, at: float, candidate_id: str, name: str, script: str, *, extra: str = ""
+    ) -> None:
         """從「還沒聽的故事」點來聽完的：記得講過，但不算這趟走過的地方，之後的稿子不會說
         「剛剛的某某」。不必在旅程中。"""
-        self._heard = (at, name, script)
+        self._heard = (at, Told(name, script, extra))
         trip = self.open_trip
         if trip and candidate_id not in trip.heard:
             trip.heard.append(candidate_id)
         told = self._visited.get(candidate_id, {}).get("told", [])
         if all(telling["script"] != script for telling in told):
-            self._remember(at, candidate_id, name, script)
+            self._remember(at, candidate_id, name, script, extra)
         self._persist()
 
-    def _remember(self, at: float, candidate_id: str, name: str, script: str) -> None:
+    def _remember(self, at: float, candidate_id: str, name: str, script: str, extra: str) -> None:
         place = self._visited.setdefault(candidate_id, {"name": name, "told": []})
         place["name"] = name
-        place["told"] = [*place["told"], {"at": at, "script": script}][-KEPT_TELLINGS:]
+        telling = {"at": at, "script": script} | ({"extra": extra} if extra else {})
+        place["told"] = [*place["told"], telling][-KEPT_TELLINGS:]
 
     def stop_ids(self) -> set[str]:
         return {stop.id for stop in self._trip.stops} if self._trip else set()
@@ -178,21 +192,24 @@ class JourneyMemory:
         told = self._visited.get(place_id, {}).get("told")
         return told[-1]["script"] if told else None
 
-    def last_told(self, *, since: float | None = None) -> tuple[str, str] | None:
-        """這趟最近一段播完的介紹（地方名、截斷的稿子）。「再多說一點」要接著它講。
+    def last_told(self, *, since: float | None = None) -> Told | None:
+        """這趟最近一段播完的介紹（稿子截斷過）。「再多說一點」要接著它講。
 
         `since`：只要這個時間之後播完的。
         """
         stops = self._trip.stops if self._trip else []
         heard = self._heard
         if heard and self._trip and heard[0] >= self._trip.started_at:
-            at, name, script = heard
+            at, told = heard
             if (since is None or at >= since) and (not stops or at > stops[-1].at):
-                return name, self._clip(script)
+                return told._replace(script=self._clip(told.script))
         if not stops or (since is not None and stops[-1].at < since):
             return None
-        told = self._visited.get(stops[-1].id, {}).get("told")
-        return (stops[-1].name, self._clip(told[-1]["script"])) if told else None
+        tellings = self._visited.get(stops[-1].id, {}).get("told")
+        if not tellings:
+            return None
+        last = tellings[-1]
+        return Told(stops[-1].name, self._clip(last["script"]), last.get("extra", ""))
 
     def told_before(self) -> dict[str, tuple[str, ...]]:
         """每個講過的地方最近幾次的稿子（各自截斷），讓 Claude 換個角度講。"""
@@ -219,7 +236,9 @@ class JourneyMemory:
                 place_id: {
                     "name": place["name"],
                     "told": [
-                        {"at": float(t["at"]), "script": str(t["script"])} for t in place["told"]
+                        {"at": float(t["at"]), "script": str(t["script"])}
+                        | ({"extra": str(t["extra"])} if t.get("extra") else {})
+                        for t in place["told"]
                     ],
                 }
                 for place_id, place in data["visited"].items()

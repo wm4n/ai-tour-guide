@@ -14,6 +14,7 @@ from buddy_host.qa.prompt import (
     build_answer_request,
     describe_compass,
 )
+from buddy_host.tour.journey import Told
 from buddy_host.tour.session import InterruptedStory
 
 PERSONA = "你是小花。"
@@ -113,7 +114,7 @@ def test_the_journey_summary_comes_along():
 
 
 def test_a_plain_question_can_be_about_what_was_just_told():
-    prompt = build(last_told=("迪化街", "迪化街的稿子")).prompt
+    prompt = build(last_told=Told("迪化街", "迪化街的稿子")).prompt
 
     assert "剛聽完" in prompt and "迪化街的稿子" in prompt
     assert "多聽一點" not in prompt  # 他只是問問題
@@ -122,12 +123,30 @@ def test_a_plain_question_can_be_about_what_was_just_told():
 def test_a_question_that_interrupts_a_story_says_what_he_heard_and_what_is_still_to_come():
     story = InterruptedStory("迪化街", heard="前半段。", rest="後半段。")
 
-    prompt = build(interrupted=story, last_told=("永樂市場", "更早的稿子")).prompt
+    prompt = build(interrupted=story, last_told=Told("永樂市場", "更早的稿子")).prompt
 
     assert "「迪化街」" in prompt
     assert prompt.index("前半段。") < prompt.index("後半段。")
     assert "接著播" in prompt
-    assert "更早的稿子" not in prompt  # 他問的不是更早那一段
+    assert prompt.index("更早的稿子") < prompt.index("前半段。")  # 也可能是回頭問前一段
+
+
+def test_the_story_before_is_left_out_when_he_wants_more_of_this_one():
+    story = InterruptedStory("迪化街", heard="前半段。", rest="後半段。")
+
+    for context in (dict(more=True, last_told=Told("永樂市場", "更早的稿子")),
+                    dict(last_told=Told("迪化街", "更早的稿子"))):  # fmt: skip
+        assert "更早的稿子" not in build(interrupted=story, **context).prompt
+
+
+def test_what_a_story_left_unsaid_can_be_answered():
+    told = Told("迪化街", "稿子", "那塊匾後來在他家門後。")
+    story = InterruptedStory("永樂市場", "前半段。", "", "布是從上海來的。")
+
+    prompt = build(interrupted=story, last_told=told).prompt
+
+    assert "那塊匾後來在他家門後。" in prompt and "布是從上海來的。" in prompt
+    assert "他問起才告訴他" in prompt
 
 
 def test_a_story_interrupted_at_its_very_start_has_nothing_heard_yet():
@@ -167,7 +186,7 @@ def test_the_story_he_just_heard_is_not_repeated_as_something_told_before():
     told = {"wiki:霞海城隍廟": ("上次的稿子", "剛播完的稿子")}
 
     prompt = build(
-        nearby=(place(),), told_before=told, last_told=("霞海城隍廟", "剛播完的稿子")
+        nearby=(place(),), told_before=told, last_told=Told("霞海城隍廟", "剛播完的稿子")
     ).prompt
 
     assert prompt.count("剛播完的稿子") == 1 and "上次的稿子" in prompt
@@ -194,7 +213,9 @@ def test_the_instructions_ask_for_more_than_a_bare_yes_or_no():
 
 
 def test_asking_for_more_hands_over_what_was_just_told():
-    prompt = build(question="再多說一點", more=True, last_told=("迪化街", "迪化街的稿子")).prompt
+    prompt = build(
+        question="再多說一點", more=True, last_told=Told("迪化街", "迪化街的稿子")
+    ).prompt
 
     assert "迪化街" in prompt and "迪化街的稿子" in prompt
     assert "多聽一點" in prompt

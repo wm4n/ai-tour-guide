@@ -64,6 +64,7 @@ def build_real_services(allowance: ClaudeAllowance, config: HostConfig, journey:
     from buddy_host.places.cache import JsonCache
     from buddy_host.places.fetch import RetryingHttp
     from buddy_host.places.overpass import OverpassClient
+    from buddy_host.places.whereabouts import WhereaboutsFinder
     from buddy_host.places.wikipedia import WikipediaClient
     from buddy_host.qa.history import QaHistory
     from buddy_host.qa.service import QaService
@@ -96,6 +97,7 @@ def build_real_services(allowance: ClaudeAllowance, config: HostConfig, journey:
         persona_path=PERSONA,
         out_dir=home / "out" / "narrations",
         voice_key=voice.key,
+        whereabouts=WhereaboutsFinder(http, JsonCache(home / "cache" / "whereabouts", 30 * DAY)),
     )
 
     def answerer(quota, journey):

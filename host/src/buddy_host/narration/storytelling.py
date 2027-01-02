@@ -1,14 +1,16 @@
 """讓一趟的介紹不制式。
 
 每次請 Claude 寫稿都是新對話，它不知道前幾段怎麼開頭、怎麼收尾，結果每段都長得一樣。所以由主機輪流
-指定開頭、附上最近幾段的首尾句；最後一句若是叮嚀（使用者聽膩的那種）或問句（聽起來像沒講完）就直接刪掉。
+指定開頭與收尾、附上最近幾段的首尾句；最後一句若是叮嚀（使用者聽膩的那種）或問句（聽起來像沒講完）就直接刪掉。
 """
 
 import logging
 import re
 from collections import Counter, deque
+from collections.abc import Sequence
 
 from buddy_host.narration.area import district_of, is_area
+from buddy_host.narration.intros import INTRO_STYLES
 from buddy_host.places.models import Candidate
 from buddy_host.places.ranking import is_chain, theme_of
 
@@ -22,6 +24,21 @@ OPENINGS = (
     "從一個反差開始：以前和現在，或大家以為的和實際的。",
     "從一個讓人想知道答案的問題開始，答案留到故事中間再揭曉。",
 )
+# 結局講完之後補的最後一句，照這個順序輪流
+SETTLE = (
+    "換個輕鬆的語氣，補一件資料裡有的小事，讓他聽得出來講完了。不要重複結局，也不要替故事下結論。"
+)
+HOOK = (
+    "說出資料裡有、但這一段沒講到的另一件事，講到讓人想知道為止，不說答案，也不要用固定的句型。"
+    "他現在不一定能回話，所以不要叫他來問。"
+    "然後另起一行寫「補充：」，用一兩句寫出那件事的答案，這一行不會唸出來，他問起時我們才有得答。"
+    f"資料裡沒有這樣的事，就不要硬湊，改成：{SETTLE}"
+)
+STILL_THERE = (
+    "說一樣資料寫了現在還在的東西：在什麼位置、是什麼樣子。只陳述，不要叫他去看或去找。"
+    f"資料沒有寫到，就改成：{SETTLE}"
+)
+CLOSINGS = (SETTLE, HOOK, SETTLE, STILL_THERE, HOOK)
 _RECENT = 3
 _RECENT_THEMES = 2
 _AREA_FAILURES = 2
@@ -112,8 +129,9 @@ class Storyteller:
 
     def _reset(self, trip: float | None) -> None:
         self._trip = trip
-        self._next = int(trip or 0) % len(OPENINGS)  # 不要每一趟的第一段都是同一種開頭
+        self._turns: Counter[tuple[str, ...]] = Counter()
         self._lines: deque[tuple[str, str]] = deque(maxlen=_RECENT)
+        self._intros: deque[str] = deque(maxlen=_RECENT)
         self._themes: deque[str] = deque(maxlen=_RECENT_THEMES)
         self._last_was_area = False
         self._tried_chain: str | None = None
@@ -126,14 +144,29 @@ class Storyteller:
             self._reset(trip)
 
     def next_opening(self, trip: float | None) -> str:
-        self._on(trip)
-        opening = OPENINGS[self._next]
-        self._next = (self._next + 1) % len(OPENINGS)
-        return opening
+        return self._take(OPENINGS, int(trip or 0), trip)
 
-    def wrote(self, script: str, trip: float | None) -> None:
+    def next_closing(self, trip: float | None) -> str:
+        return self._take(CLOSINGS, int(trip or 0) // len(OPENINGS), trip)
+
+    def next_intro_style(self, trip: float | None) -> str:
+        return self._take(INTRO_STYLES, int(trip or 0) // len(OPENINGS) ** 2, trip)
+
+    def _take(self, kinds: tuple[str, ...], start: int, trip: float | None) -> str:
+        """輪到的那一種。`start`：不要每一趟的第一段都一樣。"""
+        self._on(trip)
+        turn = self._turns[kinds]
+        self._turns[kinds] += 1
+        return kinds[(start + turn) % len(kinds)]
+
+    def wrote(self, script: str, trip: float | None, intros: Sequence[str] = ()) -> None:
         self._on(trip)
         self._lines.append(first_and_last(script))
+        self._intros.extend(intros)
+
+    def recent_intros(self, trip: float | None) -> tuple[str, ...]:
+        self._on(trip)
+        return tuple(self._intros)
 
     def recent(self, trip: float | None) -> tuple[tuple[str, str], ...]:
         self._on(trip)

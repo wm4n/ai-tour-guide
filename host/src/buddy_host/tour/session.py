@@ -193,6 +193,7 @@ class InterruptedStory:
     name: str
     heard: str
     rest: str
+    extra: str = ""  # 同 `PreparedNarration.extra`
 
 
 def split_story(script: str, fraction: float) -> tuple[str, str]:
@@ -409,7 +410,9 @@ class TourSession:
             logger.info("播完：%s", item.name)
         self._played.add(narration_id)
         self._expired.discard(narration_id)
-        self._journey.record_told(told_at, item.candidate_id, item.name, item.script)
+        self._journey.record_told(
+            told_at, item.candidate_id, item.name, item.script, extra=item.extra
+        )
         self._shelf.remove(narration_id)
         return True
 
@@ -428,7 +431,7 @@ class TourSession:
             return self.mark_played(story.place, seconds_ago=self._wall_clock() - at)
         logger.info("從清單聽完：%s", story.name)
         self._shelf.remove(story.id)
-        self._journey.record_heard(at, story.place, story.name, story.script)
+        self._journey.record_heard(at, story.place, story.name, story.script, extra=story.extra)
         if self.active:  # 這趟不再為這裡準備；正在換聲音重做的也不發布
             self._withdrawn.add(story.place)
             self._played.add(story.place)
@@ -446,16 +449,29 @@ class TourSession:
         """使用者不想聽：只從清單拿掉，不算講過。"""
         self._shelf.remove(story_id)
 
-    def interrupted_story(self, narration_id: str, seconds: float) -> InterruptedStory | None:
-        """App 說這段（介紹或清單上的故事）播到 `seconds` 秒被打斷；不認得的是 None。"""
-        item = (
-            self._published.get(narration_id)
-            or self._shelf.find(narration_id)
-            or self._shelf.replaced(narration_id)
-        )
-        if item is None or item.audio_seconds <= 0:
+    def interrupted_story(
+        self, narration_id: str, seconds: float, *, after: str | None = None
+    ) -> InterruptedStory | None:
+        """App 說這段（介紹或清單上的故事）播到 `seconds` 秒被打斷；不認得的是 None。
+
+        `after`：介紹前面先說了哪一句（`StoryLink.after`），`seconds` 從它後面的故事算起；清單上的
+        故事，開場就在錄音裡。"""
+        item = self._published.get(narration_id)
+        if item is not None:
+            length = item.audio_seconds
+            before = next((link.line for link in item.links if link.after == after), "")
+        else:
+            item = self._shelf.find(narration_id) or self._shelf.replaced(narration_id)
+            if item is None:
+                return None
+            length = item.audio_seconds - item.lead_seconds
+            before = item.intro if seconds > 0 else ""
+            seconds = max(0.0, seconds - item.lead_seconds)
+        if length <= 0:
             return None
-        return InterruptedStory(item.name, *split_story(item.script, seconds / item.audio_seconds))
+        heard, rest = split_story(item.script, seconds / length)
+        heard = "\n\n".join(part for part in (before, heard) if part)
+        return InterruptedStory(item.name, heard, rest, item.extra)
 
     def change_voice(self, voice_key: str, *, playing_id: str | None = None) -> None:
         """之後的介紹改用這個聲音；連續切換以最後一次為準。

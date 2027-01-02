@@ -19,6 +19,7 @@ from buddy_host.narration.prompt import (
 from buddy_host.narration.traveler import TravelerContext
 from buddy_host.places.district import District
 from buddy_host.places.models import Location
+from buddy_host.tour.journey import Told
 from buddy_host.tour.session import InterruptedStory
 
 EXTRACT_CHARS = 200  # 每個附近景點的維基條目上限；問答要快，不必把整篇條目塞進去
@@ -81,7 +82,7 @@ class AskContext:
     nearby: tuple[ScriptContext, ...] = ()  # 附近值得一提的地方（含維基條目）
     recent_topics: tuple[str, ...] = ()  # 這趟剛介紹過的地方
     told_before: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # 景點 id → 以前講過
-    last_told: tuple[str, str] | None = None  # 剛剛播完的那段（地方名、稿子）
+    last_told: Told | None = None  # 剛剛播完的那段
     interrupted: InterruptedStory | None = None  # 被這個問題打斷、答完會接著播的那段
     earlier: tuple[EarlierQuestion, ...] = ()  # 這趟之前問過的，舊的在前
     more: bool = False  # 「再多說一點」
@@ -141,12 +142,21 @@ def _nearby_section(ctx: AskContext) -> list[str]:
     return ["他附近的地方（方位以他的行進方向為準）：\n\n" + "\n\n".join(blocks)]
 
 
+def _just_finished(ctx: AskContext) -> Told | None:
+    """剛聽完的那一段。正在聽下一段才問的，也可能是在問它；但他要「再多說一點」時說的是正在聽的。"""
+    told, now = ctx.last_told, ctx.interrupted
+    if told is None or (now is not None and (ctx.more or now.name == told.name)):
+        return None
+    return told
+
+
 def _journey_section(ctx: AskContext) -> list[str]:
     parts = []
     if ctx.recent_topics:
         parts.append("這趟剛介紹過：" + "、".join(ctx.recent_topics) + "。可以拿來對比或串連。")
     for place in ctx.nearby:
-        just_told = ctx.last_told[1] if ctx.last_told and not ctx.interrupted else None
+        finished = _just_finished(ctx)
+        just_told = finished.script if finished else None
         # 剛播完的那份在「他剛聽完」那一段就有了，不再列一次
         told = [t for t in ctx.told_before.get(place.candidate.id, ()) if t != just_told]
         if told:
@@ -156,9 +166,19 @@ def _journey_section(ctx: AskContext) -> list[str]:
     return parts
 
 
+def _unsaid(extra: str) -> list[str]:
+    if not extra:
+        return []
+    return [f"那一段最後提到一件事，故意沒說答案。他問起才告訴他：{extra}"]
+
+
 def _story_section(ctx: AskContext) -> list[str]:
     """他剛聽到的介紹：問題多半就是在問它。"""
     parts = []
+    if (told := _just_finished(ctx)) is not None:
+        before = "你正在講的這段之前，" if ctx.interrupted else ""
+        parts.append(f"{before}他剛聽完你講的「{told.name}」：\n{told.script}")
+        parts += _unsaid(told.extra)
     if ctx.interrupted is not None:
         story = ctx.interrupted
         if story.heard:
@@ -171,9 +191,7 @@ def _story_section(ctx: AskContext) -> list[str]:
                 f"回答完之後會從這裡接著播：\n{story.rest}\n"
                 "後面這些他還沒聽到，等一下就會聽到：他問到了才先講，沒問到就不要先說出來。"
             )
-    elif ctx.last_told is not None:
-        name, script = ctx.last_told
-        parts.append(f"他剛聽完你講的「{name}」：\n{script}")
+        parts += _unsaid(story.extra)
     if ctx.more:
         if parts:
             parts.append("他想再多聽一點：請講還沒講過的部分，不要重複上面已經有的。")

@@ -115,6 +115,8 @@ async def test_by_car_it_may_be_further_and_elsewhere_has_no_limit(tmp_path):
 
     there = await find([LOCAL], HERE, elsewhere=True)
     assert [(e.name, e.minutes) for e in there.eateries] == [("開車到", None), ("別的鎮", None)]
+    search = [body for _, body in google.requests if "textQuery" in body][-1]
+    assert "locationBias" not in search  # 不要被拉回他身邊
 
 
 async def test_one_kind_that_fails_leaves_the_others(tmp_path):

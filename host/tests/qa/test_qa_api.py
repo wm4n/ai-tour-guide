@@ -177,6 +177,8 @@ def test_ask_returns_an_id_and_the_answer_can_be_polled(client, llm):
         "segments": [{"index": 0, "audio_seconds": 2.0}],
         "first_segment_seconds": body["first_segment_seconds"],
         "searching_web": False,
+        "places": [],
+        "invites_reply": False,
         "reason": None,
     }
     assert body["first_segment_seconds"] >= 0

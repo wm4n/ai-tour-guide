@@ -14,7 +14,7 @@ import shutil
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,10 +26,19 @@ from buddy_host.llm.models import ForbiddenModelError, LlmRequest, LlmResult
 from buddy_host.llm.quota import QuotaGate
 from buddy_host.llm.usage_log import UsageLog
 from buddy_host.narration.prompt import WEB_TOOLS, ScriptContext, load_persona
+from buddy_host.narration.traveler import TravelMode
 from buddy_host.places.district import District
+from buddy_host.places.eateries import Eateries, Kind
 from buddy_host.places.models import Location
 from buddy_host.places.sights import Sight
-from buddy_host.qa.asking import about_something_in_sight
+from buddy_host.qa.asking import about_something_in_sight, kinds_to_look_for, looking_for_food
+from buddy_host.qa.eating import (
+    REMEMBERED_S,
+    AnswerPlace,
+    EatsAsked,
+    in_order_told,
+    places_for,
+)
 from buddy_host.qa.history import DEFAULT_RETENTION_S, QaHistory
 from buddy_host.qa.photos import PhotoStore
 from buddy_host.qa.prompt import (
@@ -62,6 +71,12 @@ class NearbyLike(Protocol):
 
 class SightsLike(Protocol):
     async def around(self, lat: float, lon: float) -> tuple[Sight, ...]: ...
+
+
+class EateryFinderLike(Protocol):
+    async def find(
+        self, kinds: Sequence[Kind], here: Location, *, driving: bool = ..., elsewhere: bool = ...
+    ) -> Eateries | None: ...
 
 
 class AnswerTurnLike(Protocol):
@@ -104,7 +119,10 @@ class Answer:
     text: str = ""  # Claude 的完整答案；寫完才有
     segments: list[AnswerSegment] = field(default_factory=list)  # 已經可以下載的段落，依序
     first_segment_seconds: float | None = None  # 收到問題 → 第一段可下載
-    searching_web: bool = False  # Claude 動用了上網工具：App 可以說「我上網查一下」
+    searching_web: bool = False  # 在查店家，或 Claude 動用了上網工具：App 可以說「這個要查一下」
+    # 回答用到的店家（Google 地圖）；有的話 App 一定要顯示來源與連結
+    places: list[AnswerPlace] = field(default_factory=list)
+    invites_reply: bool = False  # 最後問了他一句：App 先安靜一下，讓他回話
     # failed 時：quota／llm_budget／llm_total／forbidden_model／no_audio／error，
     # 或 cancelled（App 放棄）
     reason: str | None = None
@@ -125,6 +143,7 @@ class QaService:
         photos: PhotoStore | None = None,
         history: QaHistory | None = None,
         sights: SightsLike | None = None,
+        eateries: EateryFinderLike | None = None,
         monotonic=time.monotonic,
         wall_clock: Callable[[], float] = time.time,
         nearby_limit: int = NEARBY_LIMIT,
@@ -142,6 +161,8 @@ class QaService:
         self._photos = photos
         self._history = history
         self._sights = sights
+        self._eateries = eateries
+        self._recommended: tuple[float, Eateries] | None = None  # 什麼時候推薦的
         self._monotonic = monotonic
         self._wall_clock = wall_clock
         self._nearby_limit = nearby_limit
@@ -396,7 +417,7 @@ class QaService:
                 answer.searching_web = True
                 segmenter.discard()  # 查資料之前說的開場白不念
 
-        context = await self._context(asked)
+        context = await self._context(answer, asked)
         request = build_answer_request(load_persona(self._persona_path), context)
         result = await self._llm.run(
             request, on_text=lambda delta: enqueue(segmenter.feed(delta)), on_tool=on_tool
@@ -404,11 +425,24 @@ class QaService:
         text = result.text.strip()
         if not text:
             raise ValueError("Claude 回了空的答案")
+        self._note_places(answer, context.eats, text)
         tail = segmenter.finish()
         if not queued and not tail:  # 沒有串流（或串流的文字全被丟掉）：改用最終的答案
             tail = segmenter.feed(text) + segmenter.finish()
         enqueue(tail)
         return text
+
+    def _note_places(self, answer: Answer, eats: EatsAsked | None, text: str) -> None:
+        if eats is None or eats.found is None:
+            return
+        found = eats.found
+        if eats.fresh:
+            found, told = in_order_told(found, text)
+            self._recommended = (self._wall_clock(), found)
+            answer.invites_reply = told > 0
+        places = places_for(found, text)
+        if eats.fresh or any(place.told for place in places):
+            answer.places = places
 
     async def _speak(
         self,
@@ -496,14 +530,52 @@ class QaService:
             logger.warning("查不到眼前有什麼：%s", type(error).__name__)
             return ()
 
-    async def _context(self, asked: _Asked) -> AskContext:
+    async def _eats(
+        self, answer: Answer, asked: _Asked, district: District | None
+    ) -> EatsAsked | None:
+        """他在找吃的就去查；不是的話，剛推薦過的店也附上，他可能在接著問。"""
+        if asked.photo is not None:
+            return None
+        wish = None if asked.more else looking_for_food(asked.question)
+        if wish is None:
+            return self._recommended_lately()
+        if self._eateries is None:
+            return EatsAsked(None, fresh=True, online=wish.online)
+        answer.searching_web = True  # 先應一聲：要等幾秒
+        traveler = asked.fix.traveler
+        here = district.name.replace("臺", "台") if district else ""
+        try:
+            found = await self._eateries.find(
+                kinds_to_look_for(
+                    wish,
+                    wish.town or (district.town if district else ""),
+                    traveler.companions if traveler else None,
+                    bool(traveler and traveler.with_children),
+                ),
+                asked.fix.location,
+                driving=traveler is not None and traveler.mode is TravelMode.DRIVING,
+                elsewhere=wish.town is not None and wish.town.replace("臺", "台") not in here,
+            )
+        except Exception as error:
+            logger.warning("查店家失敗：%s", type(error).__name__)
+            found = None
+        return EatsAsked(found, fresh=True, online=wish.online)
+
+    def _recommended_lately(self) -> EatsAsked | None:
+        if self._recommended is None or self._wall_clock() - self._recommended[0] > REMEMBERED_S:
+            return None
+        return EatsAsked(self._recommended[1], fresh=False)
+
+    async def _context(self, answer: Answer, asked: _Asked) -> AskContext:
         fix = asked.fix
+        district = self.district_near(fix.location) if self.district_near else None
         last_told = self._journey.last_told(
             since=None if asked.more else self._wall_clock() - JUST_TOLD_WINDOW_S
         )
-        nearby, sights = await asyncio.gather(
+        nearby, sights, eats = await asyncio.gather(
             self._places_nearby(fix.location),
             self._in_sight(asked, just_heard_story=bool(asked.interrupted or last_told)),
+            self._eats(answer, asked, district),
         )
         return AskContext(
             question=asked.question,
@@ -517,9 +589,10 @@ class QaService:
             earlier=self._earlier(),
             more=asked.more,
             photo=asked.photo,
-            district=self.district_near(fix.location) if self.district_near else None,
+            district=district,
             facing=asked.facing,
             sights=sights,
+            eats=eats,
         )
 
     @staticmethod

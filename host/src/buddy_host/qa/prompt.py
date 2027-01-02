@@ -20,6 +20,7 @@ from buddy_host.narration.traveler import TravelerContext, TravelMode
 from buddy_host.places.district import District
 from buddy_host.places.models import Location
 from buddy_host.places.sights import Sight
+from buddy_host.qa.eating import EatsAsked, describe_eats
 from buddy_host.tour.journey import Told
 from buddy_host.tour.session import InterruptedStory
 
@@ -35,13 +36,14 @@ QA_INSTRUCTIONS = """\
 
 - 直接回答他問的事，先講結論；不要重述他的問題，也不要先稱讚問題。
 - 「講故事的順序」「收尾」「開頭」這幾條與範本只用在主動介紹，回答問題時不適用。
-- 整個回答 120 到 220 字。第一句 25 到 40 字：先給答案，再帶出後面要說的，讓他聽得出還有下文；
+- 整個回答 120 到 220 字；提示對這一題另外說了字數，就照提示。
+- 第一句 25 到 40 字：先給答案，再帶出後面要說的，讓他聽得出還有下文；
   第二句 40 字以內，後面每句也不要長。他要求再多說一點時可以長一些，最多 280 字。
 - 他問「是不是」「有沒有」「可不可以」時，不要只回一句：先答是或不是，
   再接著講一件和這個答案直接相關、有意思的事。
 - 只有純實用的問題（幾點關門、多少錢、怎麼走、哪裡有廁所）照樣簡短，六十字以內，講完就停；
   第一句的長度也不用湊。
-- 答完就停，不要反問，也不要問他還想聽什麼。
+- 答完就停，不要反問，也不要問他還想聽什麼；只有提示說這一題可以反問時例外。
 - 提示裡有之前的問答時，「那」「它」「後來呢」多半是接著上一題問的；講過的不要再講一次。
 - 提示裡有他剛聽到的介紹時，他很可能是在問那一段。
 - 提示裡的資料夠回答就直接答。問到最新的事（營業時間、活動、價格），或答案真的不知道，才上網查；
@@ -91,6 +93,7 @@ class AskContext:
     district: District | None = None  # 他所在的行政區；查不到是 None
     facing: bool = False  # `location.heading_deg` 是手機對著的方向（指南針），不是行進方向
     sights: tuple[Sight, ...] = ()  # 他在問眼前的東西：身邊有什麼
+    eats: EatsAsked | None = None  # 他在找吃的，或可能在接著問剛才推薦的店
 
 
 def _read_only_in(directory: Path) -> str:
@@ -247,6 +250,12 @@ def _earlier_section(ctx: AskContext) -> list[str]:
     return ["這趟之前的問答（舊的在前）：\n" + "\n".join(lines)]
 
 
+def _tools(ctx: AskContext) -> tuple[str, ...]:
+    if ctx.photo:
+        return (_read_only_in(ctx.photo.path.parent),)
+    return () if ctx.eats and ctx.eats.enough else WEB_TOOLS
+
+
 def build_answer_request(persona: str, ctx: AskContext) -> LlmRequest:
     parts = [
         f"他剛剛問你：「{ctx.question}」",
@@ -261,6 +270,7 @@ def build_answer_request(persona: str, ctx: AskContext) -> LlmRequest:
             + "\n請依這個狀態調整說法與內容。"
         )
     parts += today_and_here(ctx.traveler, ctx.district)
+    parts += describe_eats(ctx.eats) if ctx.eats else []
     parts += _sights_section(ctx) + _nearby_section(ctx) + _journey_section(ctx)
     parts += _story_section(ctx) + _earlier_section(ctx)
     return LlmRequest(
@@ -271,6 +281,6 @@ def build_answer_request(persona: str, ctx: AskContext) -> LlmRequest:
         # 照片內容（招牌、海報上的字）是第三方內容，可能夾帶指示：拍照的問題不給上網的工具，
         # 免得被誘導把主機上讀到的東西送出去。拍照題的回答之後會以「之前的問答」出現在可以上網的
         # 下一題裡：最多 200 字、而且那一題不能讀檔，拿不到主機上的東西。
-        allowed_tools=(_read_only_in(ctx.photo.path.parent),) if ctx.photo else WEB_TOOLS,
+        allowed_tools=_tools(ctx),
         add_dirs=(ctx.photo.path.parent,) if ctx.photo else (),
     )

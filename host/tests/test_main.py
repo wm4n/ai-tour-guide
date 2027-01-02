@@ -181,3 +181,14 @@ def test_replay_mode_labels_narrations_with_the_configured_engine(
     with TestClient(started["app"]) as client:
         listed = client.get("/v1/voices").json()["voices"][0]["key"]
         assert client.get("/v1/tour/narrations").json()["voice"] == listed == "F2@1.2+omnivoice"
+
+
+def test_the_google_key_stays_out_of_the_logs(tmp_path: Path):
+    assert entry.read_google_key(tmp_path) is None
+    (tmp_path / entry.GOOGLE_KEY).write_text("  fake-google-key\n", encoding="utf-8")
+
+    assert entry.read_google_key(tmp_path) == "fake-google-key"
+
+    entry.configure_logging(tmp_path)
+    logging.getLogger("t").warning("送出 fake-google-key")
+    assert "fake-google-key" not in log_path(tmp_path).read_text(encoding="utf-8")

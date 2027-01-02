@@ -112,7 +112,12 @@ def _ways_to_say(name: str, *, shortest: int) -> list[str]:
         for length in (0, 2, 3, 4):
             short = re.sub(rf"[一-鿿]{{{length}}}{_BRANCH}", "", part)
             ways.add(short if len(short) > 2 else "")
+    stuck = re.match(r"([一-鿿]+)[A-Za-z]", bare)  # 「水灣餐廳Waterfront」
+    head = stuck[1] if stuck else ""
+    ways.add(head)
     ways = {w for w in ways if _is_distinct(w, shortest)}
+    if re.search(r"(?:餐廳|餐館|咖啡廳?|料理|小館)$", head) and _COMMON_RE.sub("", head):
+        ways.add(head)
     ways |= {w for w in (_plain(name), _plain(bare)) if len(w) > 1 and _COMMON_RE.sub("", w)}
     return sorted(ways, key=len, reverse=True)
 
@@ -179,7 +184,7 @@ def _how_to_recommend(count: int) -> str:
     return (
         f"這一題回答 150 到 260 字。推薦{many}：店名照名單講（可以省掉分店名），"
         "說出是哪一類的，例如在地人常吃的、現在很熱門的；必吃的是什麼、過去要多久；"
-        "他和別人一起的話，說哪一家適合他們、為什麼。像熟門熟路的朋友在講，不要每家都用同一個句型。"
+        "他和別人一起的話，說哪一家適合他們、為什麼。像熟門熟路的朋友在講，不要每家都用同一個句型。不要另外加小遊戲或小任務。"
         "資料沒寫的菜名、價錢、營業時間都不要講；寫了現在沒開或今天公休的，不要推薦；都沒開就直說。\n"
         + _ASK_BACK
     )

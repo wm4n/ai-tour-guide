@@ -8,7 +8,7 @@ from buddy_host.narration.prompt import WEB_TOOLS
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.district import District
 from buddy_host.places.eateries import Eateries, Eatery
-from buddy_host.qa.eating import in_order_told, places_for
+from buddy_host.qa.eating import in_order_told, names_one_of, places_for
 from buddy_host.tour.session import TourFix
 
 
@@ -234,6 +234,17 @@ async def test_searching_again_starts_with_the_ones_he_has_not_heard(persona):
 
     assert len(eateries.calls) == 2
     assert "紅樓餐廳、阿宗麵線 西門店剛剛推薦過了" in llm.requests[1].prompt
+
+
+def test_the_second_one_is_the_second_he_heard_even_with_english_stuck_to_the_name():
+    names = ("新店路無名米粉湯", "Tapas J", "水灣餐廳Waterfront 碧潭店")
+    answer = "我最推水灣餐廳，水灣就在水邊。想吃在地味，就去新店路無名米粉湯。Tapas J是西班牙餐廳。"
+
+    ordered, told = in_order_told(Eateries(tuple(map(eatery, names))), answer)
+
+    assert told == 3 and [e.name for e in ordered.eateries] == [names[2], names[0], names[1]]
+    assert names_one_of(ordered, "水灣餐廳幾點開")
+    assert not names_one_of(Eateries((eatery("西門町Ximending Cafe"),)), "西門有什麼好吃的")
 
 
 @pytest.mark.parametrize("found", [None, FOUND])

@@ -44,7 +44,7 @@ def test_distance_and_bearing_are_to_the_nearest_point_not_the_middle():
 def test_inside_a_place_the_distance_is_zero():
     square = [(-50, -50), (-50, 50), (50, 50), (50, -50), (-50, -50)]
     park = {
-        "type": "way",
+        "type": "area",
         "id": 3,
         "tags": {"name": "大安森林公園", "leisure": "park"},
     }  # 查「在裡面」的
@@ -52,6 +52,25 @@ def test_inside_a_place_the_distance_is_zero():
     found = sights_among([way("圖書館", square, building="yes"), park], LAT, LON)
 
     assert [(s.name, s.distance_m) for s in found] == [("圖書館", 0.0), ("大安森林公園", 0.0)]
+
+
+def test_something_drawn_without_a_shape_is_not_where_he_stands():
+    road = {"type": "way", "id": 5, "tags": {"name": "環河快速道路", "highway": "trunk"}}
+
+    assert names([road]) == []
+
+
+def test_lanes_and_street_furniture_do_not_crowd_out_the_building_he_means():
+    lanes = [way(f"巷{i}", [(i + 1, -5), (i + 1, 5)], highway="service") for i in range(9)]
+    street = [node(f"停車場{i}", i + 1, amenity="parking") for i in range(9)]
+    exits = [node(f"出口{i}", i + 1, railway="subway_entrance") for i in range(9)]
+    temple = node("太平宮", 60, amenity="place_of_worship")
+    bridge = way("碧潭橋", [(70, -5), (70, 5)], highway="primary", bridge="yes")
+
+    found = names([*lanes, *street, *exits, temple, bridge])
+
+    assert "太平宮" in found and "碧潭橋" in found
+    assert len(found) == 7
 
 
 def test_shops_do_not_crowd_out_the_building_he_means():
@@ -111,6 +130,37 @@ def finder(tmp_path, *elements, asked=None):
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(answer))
     return SightFinder(RetryingHttp(client), JsonCache(tmp_path, 3600))
+
+
+def busy(elements):
+    """忙不過來的站：回 200，附上查到一半的結果。"""
+    remark = 'runtime error: Query timed out in "query" at line 2 after 5 seconds.'
+    return httpx2.Response(200, json={"elements": elements, "remark": remark})
+
+
+async def test_half_an_answer_makes_way_for_a_whole_one(tmp_path):
+    whole = httpx2.Response(200, json={"elements": [node("碧潭吊橋", 20, bridge="yes")]})
+    replies = [busy([node("7-ELEVEN", 5, shop="convenience")]), whole]
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: replies.pop(0)))
+
+    found = await SightFinder(RetryingHttp(client), JsonCache(tmp_path, 3600)).around(LAT, LON)
+
+    assert [s.name for s in found] == ["碧潭吊橋"]
+
+
+async def test_half_an_answer_is_used_but_not_remembered(tmp_path):
+    asked = []
+
+    def answer(request):
+        asked.append(request)
+        return busy([node("7-ELEVEN", 5, shop="convenience")] if len(asked) % 3 == 1 else [])
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(answer))
+    looking = SightFinder(RetryingHttp(client), JsonCache(tmp_path, 3600))
+
+    for _ in range(2):
+        assert [s.name for s in await looking.around(LAT, LON)] == ["7-ELEVEN"]
+    assert len(asked) == 6  # 每次三站都問過
 
 
 async def test_the_position_is_sent_no_finer_than_ten_metres(tmp_path):

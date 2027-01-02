@@ -5,20 +5,20 @@
 """
 
 import math
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from buddy_host.places.cache import JsonCache
 from buddy_host.places.fetch import RetryingHttp
-from buddy_host.places.overpass import fetch_elements
+from buddy_host.places.overpass import cached_elements
 
 NEAR_M = 100
 UNNAMED_WITHIN_M = 50
 WATER_WITHIN_M = 400
-STRUCTURES = 8
-SHOPS = 8
-WATERS = 3
-UNNAMED = 2
+PEAK_WITHIN_M = 3000
+# 各留名額：一條街的店、有名字的巷子、停車場，不然會把他在問的那棟建築擠掉
+LIMITS = {"structure": 8, "shop": 8, "water": 3, "peak": 2, "road": 3, "street": 2, "unnamed": 2}
 SITE_TIMEOUT_S = 4.0
 _DECIMALS = 4  # 送出去的位置約 11 公尺一格
 _M_PER_DEG = 111_195.0
@@ -32,6 +32,11 @@ _TOLD = (
     "building:levels", "addr:street", "addr:housenumber",
 )  # fmt: skip
 _A_SHOP = {"shop", "office", "craft", "healthcare", "cuisine"}
+# 路邊的設施：有名字也很少是他在問的
+_STREET_AMENITY_RE = re.compile(
+    r"parking|bicycle_rental|charging|^(atm|bench|toilets|vending_machine|waste|recycling|post_box"
+    r"|telephone|taxi|drinking_water)"
+)
 _EATING = {"restaurant", "cafe", "fast_food", "bar", "pub", "food_court", "ice_cream"}
 
 
@@ -56,6 +61,7 @@ def _query(lat: float, lon: float) -> str:
         f'way{around(UNNAMED_WITHIN_M)}["building"][!"name"];\nout geom{box};\n'
         f'(way{around(WATER_WITHIN_M)}["waterway"]["name"];'
         f'wr{around(WATER_WITHIN_M)}["natural"="water"]["name"];);\nout geom{box};\n'
+        f'node{around(PEAK_WITHIN_M)}["natural"="peak"]["name"];\nout;\n'
         # 在很大的公園、校園裡面時，邊界離得遠，上面找不到
         f"is_in({lat},{lon})->.a;\narea.a{kinds};\nout tags;"
     )
@@ -106,21 +112,21 @@ def _surrounds(ring: Sequence[tuple[float, float]]) -> bool:
 
 
 def sights_among(elements: Iterable[dict], lat: float, lon: float) -> tuple[Sight, ...]:
-    """近的在前。店家很多時各留名額，不然一條街的店會把他在問的那棟建築擠掉。"""
-    groups: dict[str, list[Sight]] = {"structure": [], "shop": [], "water": [], "unnamed": []}
+    """近的在前。"""
+    groups: dict[str, list[Sight]] = {group: [] for group in LIMITS}
     for element in elements:
         tags = element.get("tags") or {}
         if tags.get("highway") == "bus_stop" or tags.get("tourism") == "information":
             continue
         lines = _lines(element)
-        found = _nearest(lines, lat, lon) if lines else (0.0, 0.0)  # 沒有形狀的：他在裡面
+        # area 是「他在哪些範圍裡面」查來的，本來就沒有形狀
+        found = (0.0, 0.0) if element.get("type") == "area" else _nearest(lines, lat, lon)
         if found is None:
             continue
         what = "；".join(f"{key}={tags[key]}" for key in _TOLD if tags.get(key))
         groups[_group(tags)].append(Sight(tags.get("name"), what, round(found[0], 1), found[1]))
-    limits = {"structure": STRUCTURES, "shop": SHOPS, "water": WATERS, "unnamed": UNNAMED}
     kept: list[Sight] = []
-    for group, limit in limits.items():
+    for group, limit in LIMITS.items():
         nearest: dict[str | int, Sight] = {}
         for sight in sorted(groups[group], key=lambda sight: sight.distance_m):
             nearest.setdefault(sight.name or len(nearest), sight)
@@ -133,6 +139,17 @@ def _group(tags: dict[str, str]) -> str:
         return "unnamed"
     if "waterway" in tags or tags.get("natural") == "water":
         return "water"
+    if tags.get("natural") == "peak":
+        return "peak"
+    if "building" not in tags and "bridge" not in tags:
+        if "highway" in tags:
+            return "road"
+        if (
+            _STREET_AMENITY_RE.search(tags.get("amenity", ""))
+            or "public_transport" in tags
+            or tags.get("railway") in {"subway_entrance", "platform", "stop"}
+        ):
+            return "street"
     return "shop" if _A_SHOP & tags.keys() or tags.get("amenity") in _EATING else "structure"
 
 
@@ -143,9 +160,7 @@ class SightFinder:
 
     async def around(self, lat: float, lon: float) -> tuple[Sight, ...]:
         query = _query(round(lat, _DECIMALS), round(lon, _DECIMALS))
-        elements = self._cache.get(query)
-        if elements is None:
-            elements = await fetch_elements(self._http, query, site_timeout_s=SITE_TIMEOUT_S)
-            if elements:  # 過載的站會回空的結果：下次再問
-                self._cache.set(query, elements)
+        elements = await cached_elements(
+            self._http, self._cache, query, site_timeout_s=SITE_TIMEOUT_S
+        )
         return sights_among(elements, lat, lon)

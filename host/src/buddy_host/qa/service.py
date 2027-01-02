@@ -56,6 +56,7 @@ from buddy_host.tour.session import InterruptedStory, TourFix
 logger = logging.getLogger(__name__)
 
 NEARBY_LIMIT = 5
+JUST_HEARD_S = 3 * 60  # 這麼久之內，只說「那間」的多半是在問剛聽到的故事
 SIGHTS_TIMEOUT_S = 6.0  # 眼前有什麼：查不到就照沒有它的方式回答
 NEARBY_TIMEOUT_S = 10.0  # 附近景點只是輔助：查不到就空手回答，不拖慢答案
 KEPT_ANSWERS = 50
@@ -515,14 +516,14 @@ class QaService:
             logger.exception("查附近景點失敗，不帶附近資料回答")
             return []
 
-    async def _in_sight(self, asked: _Asked, *, just_heard_story: bool) -> tuple[Sight, ...]:
-        """他在問眼前的東西時，身邊有什麼。"""
+    async def _in_sight(self, asked: _Asked, *, just_heard_story: bool) -> tuple[Sight, ...] | None:
+        """他可能在問眼前的東西時，身邊有什麼（沒查到是空的）；沒在問是 None。"""
         if self._sights is None or asked.more:
-            return ()
+            return None
         if asked.photo is None and not about_something_in_sight(
             asked.question, just_heard_story=just_heard_story
         ):
-            return ()
+            return None
         here = asked.fix.location
         try:
             return await asyncio.wait_for(self._sights.around(here.lat, here.lon), SIGHTS_TIMEOUT_S)
@@ -569,12 +570,12 @@ class QaService:
     async def _context(self, answer: Answer, asked: _Asked) -> AskContext:
         fix = asked.fix
         district = self.district_near(fix.location) if self.district_near else None
-        last_told = self._journey.last_told(
-            since=None if asked.more else self._wall_clock() - JUST_TOLD_WINDOW_S
-        )
+        now = self._wall_clock()
+        last_told = self._journey.last_told(since=None if asked.more else now - JUST_TOLD_WINDOW_S)
+        just_heard = asked.interrupted or self._journey.last_told(since=now - JUST_HEARD_S)
         nearby, sights, eats = await asyncio.gather(
             self._places_nearby(fix.location),
-            self._in_sight(asked, just_heard_story=bool(asked.interrupted or last_told)),
+            self._in_sight(asked, just_heard_story=bool(just_heard)),
             self._eats(answer, asked, district),
         )
         return AskContext(

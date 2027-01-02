@@ -1,0 +1,200 @@
+"""找吃的：向 Google 的 Maps Experience agent tools 分類查店家，再查走過去要多久。
+
+條款允許把這些結果交給語言模型（一般的 Places API 不允許），但畫面要標示「Google Maps」並連回
+店家頁面，所以店名與連結要一路帶到 App。金鑰只在主機。查不到、次數用完、太慢都不丟例外：少說一點就好。
+"""
+
+import asyncio
+import logging
+import math
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+
+from buddy_host.places.fetch import RetryingHttp
+from buddy_host.places.geo import haversine_m
+from buddy_host.places.google_allowance import GoogleAllowance
+from buddy_host.places.models import Location
+
+logger = logging.getLogger(__name__)
+
+BASE_URL = "https://mapstools.googleapis.com/v1:"
+SEARCH_TIMEOUT_S = 5.0
+ROUTE_TIMEOUT_S = 2.5
+MAX_SEARCHES = 4
+MAX_PICKS = 4
+SUMMARY_CHARS = 900
+_DECIMALS = 4  # 送出去的位置約 11 公尺一格
+_CITATION_RE = re.compile(r"\s*\[\d+(?:\s*,\s*\d+)*\]")
+
+
+@dataclass(frozen=True)
+class Kind:
+    """要查的一類：講給他聽的說法，以及怎麼查。"""
+
+    label: str  # 「在地人常吃的老店小吃」
+    query: str  # 「新店區 在地老店小吃」
+
+
+@dataclass(frozen=True)
+class Eatery:
+    id: str
+    name: str
+    url: str  # Google 地圖上的店家頁面
+    kind: str
+    lat: float
+    lon: float
+    minutes: int | None = None  # 從他那裡過去；沒查到是 None
+
+
+@dataclass(frozen=True)
+class Eateries:
+    eateries: tuple[Eatery, ...]  # 可以推薦的
+    notes: tuple[tuple[str, str], ...] = field(default=())  # 每一類：說法、Google 整理的一段介紹
+    driving: bool = False
+
+
+@dataclass(frozen=True)
+class _Reach:
+    mode: str
+    bias_m: float
+    straight_m: float  # 直線超過這麼遠的不要
+    unknown_m: float  # 查不到要多久時，這麼近才留
+    minutes: int
+
+
+_WALK = _Reach("WALK", 800, 1500, 800, 25)
+_DRIVE = _Reach("DRIVE", 3000, 6000, 6000, 30)
+
+
+class EateryFinder:
+    def __init__(self, http: RetryingHttp, key: str, allowance: GoogleAllowance):
+        self._http = http
+        self._key = key
+        self._allowance = allowance
+
+    async def find(
+        self, kinds: Sequence[Kind], here: Location, *, driving: bool = False, elsewhere=False
+    ) -> Eateries | None:
+        """`elsewhere`：他問的是別的地方，不限離他多遠。沒有查到能推薦的是 None。"""
+        kinds = kinds[:MAX_SEARCHES]
+        reach = _DRIVE if driving else _WALK
+        if not kinds or not self._allowance.take(len(kinds), leaving=MAX_PICKS):
+            return None
+        found = await asyncio.gather(
+            *(self._search(kind, None if elsewhere else here, reach) for kind in kinds)
+        )
+        groups = [
+            [e for e in eateries if elsewhere or _away(here, e) <= reach.straight_m]
+            for eateries, _ in found
+        ]
+        picked = _take_turns(groups)
+        near = [e for e in picked if _away(here, e) <= reach.straight_m]
+        if near and self._allowance.take(len(near)):
+            minutes = await asyncio.gather(*(self._minutes(here, e, reach) for e in near))
+            known = {e.id: m for e, m in zip(near, minutes, strict=True) if m is not None}
+            picked = [replace(e, minutes=known.get(e.id)) for e in picked]
+        kept = tuple(e for e in picked if elsewhere or _reachable(here, e, reach))
+        if not kept:
+            return None
+        notes = tuple(
+            (kind.label, summary)
+            for kind, (_, summary) in zip(kinds, found, strict=True)
+            if summary and any(e.kind == kind.label for e in kept)
+        )
+        return Eateries(kept, notes, driving)
+
+    async def _search(
+        self, kind: Kind, here: Location | None, reach: _Reach
+    ) -> tuple[list[Eatery], str]:
+        body: dict = {
+            "textQuery": kind.query,
+            "languageCode": "zh-TW",
+            "regionCode": "TW",
+        }
+        if here is not None:
+            center = {
+                "latitude": round(here.lat, _DECIMALS),
+                "longitude": round(here.lon, _DECIMALS),
+            }
+            body["locationBias"] = {"circle": {"center": center, "radiusMeters": reach.bias_m}}
+        try:
+            data = await self._post("searchText", body, SEARCH_TIMEOUT_S)
+            eateries = [e for p in data.get("places") or () if (e := _eatery(p, kind.label))]
+            summary = _CITATION_RE.sub("", str(data.get("summary") or "")).strip()
+            return eateries, summary[:SUMMARY_CHARS]
+        except Exception as error:  # 一類查不到，用其他類
+            logger.warning("查店家失敗：%s", _what(error))
+            return [], ""
+
+    async def _minutes(self, here: Location, eatery: Eatery, reach: _Reach) -> int | None:
+        body = {
+            "origin": {
+                "latLng": {
+                    "latitude": round(here.lat, _DECIMALS),
+                    "longitude": round(here.lon, _DECIMALS),
+                }
+            },
+            "destination": {"placeId": eatery.id},
+            "travelMode": reach.mode,
+        }
+        try:
+            data = await self._post("computeRoutes", body, ROUTE_TIMEOUT_S)
+            return max(1, math.ceil(float(data["routes"][0]["duration"].rstrip("s")) / 60))
+        except Exception as error:
+            logger.warning("查不到到店家要多久：%s", _what(error))
+            return None
+
+    async def _post(self, method: str, body: dict, timeout_s: float) -> dict:
+        async with asyncio.timeout(timeout_s):
+            # 不重試：每送一次都算一次
+            response = await self._http.request(
+                "POST",
+                BASE_URL + method,
+                json=body,
+                headers={"X-Goog-Api-Key": self._key},
+                backoff=(),
+                timeout=timeout_s,
+            )
+        response.raise_for_status()
+        return response.json()
+
+
+def _what(error: Exception) -> str:
+    """不記訊息：裡面可能有查詢內容。"""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return f"{type(error).__name__} {status}" if status else type(error).__name__
+
+
+def _eatery(place: dict, kind: str) -> Eatery | None:
+    try:
+        url = place["googleMapsLinks"]["placeUrl"]
+        name = place["attribution"]["title"].strip()
+        at = place["location"]
+        made = Eatery(
+            str(place["id"]), name, url, kind, float(at["latitude"]), float(at["longitude"])
+        )
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    # App 會打開這個連結
+    return made if name and str(url).startswith("https://") else None
+
+
+def _take_turns(groups: Sequence[Sequence[Eatery]]) -> list[Eatery]:
+    """各類輪流取，才不會四家都是同一類。"""
+    picked: dict[str, Eatery] = {}
+    for turn in range(max(map(len, groups), default=0)):
+        for group in groups:
+            if turn < len(group) and len(picked) < MAX_PICKS:
+                picked.setdefault(group[turn].id, group[turn])
+    return list(picked.values())
+
+
+def _away(here: Location, eatery: Eatery) -> float:
+    return haversine_m(here.lat, here.lon, eatery.lat, eatery.lon)
+
+
+def _reachable(here: Location, eatery: Eatery, reach: _Reach) -> bool:
+    if eatery.minutes is None:
+        return _away(here, eatery) <= reach.unknown_m
+    return eatery.minutes <= reach.minutes

@@ -103,6 +103,7 @@ Future<Harness> makeHarness({
       storyPlayerProvider.overrideWithValue(h.player),
       tourApiProvider.overrideWithValue(h.tourApi),
       qaApiProvider.overrideWithValue(h.qaApi),
+      compassSourceProvider.overrideWithValue(FakeCompass()),
       voiceApiProvider.overrideWithValue(h.voiceApi),
       phraseStoreProvider.overrideWithValue(FakePhraseStore()),
       narrationPlayerProvider.overrideWithValue(h.narration),

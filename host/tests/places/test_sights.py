@@ -1,0 +1,135 @@
+import httpx2
+import pytest
+
+from buddy_host.places.cache import JsonCache
+from buddy_host.places.fetch import RetryingHttp
+from buddy_host.places.sights import Sight, SightFinder, sights_among
+
+LAT, LON = 24.9569, 121.5372
+M = 1 / 111_195  # 一公尺是幾度（緯度）
+
+
+def at(north_m: float, east_m: float = 0.0) -> dict:
+    return {"lat": LAT + north_m * M, "lon": LON + east_m * M / 0.9066}
+
+
+def node(name, north_m, **tags):
+    return {"type": "node", "id": 1, "tags": {"name": name, **tags}, **at(north_m)}
+
+
+def way(name, points, **tags):
+    named = {"name": name} if name else {}
+    return {
+        "type": "way",
+        "id": 2,
+        "tags": named | tags,
+        "geometry": [p and at(*p) for p in points],
+    }
+
+
+def names(elements) -> list[str | None]:
+    return [sight.name for sight in sights_among(elements, LAT, LON)]
+
+
+def test_distance_and_bearing_are_to_the_nearest_point_not_the_middle():
+    bridge = way("碧潭吊橋", [(30, -200), (30, 10)], bridge="yes", highway="footway")
+
+    [sight] = sights_among([bridge], LAT, LON)
+
+    assert sight.distance_m == pytest.approx(30, abs=1)
+    assert sight.bearing_deg == pytest.approx(0, abs=2) or sight.bearing_deg > 358
+    assert "bridge=yes" in sight.what
+
+
+def test_inside_a_place_the_distance_is_zero():
+    square = [(-50, -50), (-50, 50), (50, 50), (50, -50), (-50, -50)]
+    park = {
+        "type": "way",
+        "id": 3,
+        "tags": {"name": "大安森林公園", "leisure": "park"},
+    }  # 查「在裡面」的
+
+    found = sights_among([way("圖書館", square, building="yes"), park], LAT, LON)
+
+    assert [(s.name, s.distance_m) for s in found] == [("圖書館", 0.0), ("大安森林公園", 0.0)]
+
+
+def test_shops_do_not_crowd_out_the_building_he_means():
+    shops = [node(f"店{i}", 10 + i, shop="yes") for i in range(40)]
+    school = way("新店國小", [(80, 0), (80, 40)], amenity="school")
+
+    found = names([*shops, school])
+
+    assert "新店國小" in found and "店0" in found
+    assert len(found) <= 16
+
+
+def test_only_the_nearest_unnamed_buildings_are_kept():
+    plain = [way(None, [(d, -5), (d, 5)], building="yes", **{"building:levels": "5"})
+             for d in (40, 15, 25)]  # fmt: skip
+
+    found = sights_among(plain, LAT, LON)
+
+    assert [round(s.distance_m) for s in found] == [15, 25]
+    assert found[0].name is None and "building:levels=5" in found[0].what
+
+
+def test_a_river_is_found_even_when_it_is_cut_at_the_edge_of_the_query():
+    river = way("新店溪", [None, (200, -50), (200, 50), None], waterway="river")
+    lake = {
+        "type": "relation",
+        "id": 4,
+        "tags": {"name": "碧潭", "natural": "water"},
+        "members": [{"type": "way", "geometry": [None, at(150, 0)]}, {"type": "node"}],
+    }
+
+    found = {s.name: round(s.distance_m) for s in sights_among([river, lake], LAT, LON)}
+
+    assert found == {"新店溪": 200, "碧潭": 150}
+
+
+def test_one_place_drawn_several_times_is_listed_once():
+    found = sights_among(
+        [node("捷運新店站", 30, railway="station"), node("捷運新店站", 12, railway="station")],
+        LAT,
+        LON,
+    )
+
+    assert [(s.name, round(s.distance_m)) for s in found] == [("捷運新店站", 12)]
+
+
+def test_bus_stops_and_signs_are_not_what_he_is_looking_at():
+    assert names([node("碧潭站", 5, highway="bus_stop"),
+                  node("碧潭觀光地圖", 5, tourism="information")]) == []  # fmt: skip
+
+
+def finder(tmp_path, *elements, asked=None):
+    def answer(request):
+        if asked is not None:
+            asked.append(request)
+        return httpx2.Response(200, json={"elements": list(elements)})
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(answer))
+    return SightFinder(RetryingHttp(client), JsonCache(tmp_path, 3600))
+
+
+async def test_the_position_is_sent_no_finer_than_ten_metres(tmp_path):
+    asked = []
+    looking = finder(tmp_path, node("碧潭吊橋", 20, bridge="yes"), asked=asked)
+
+    [first] = await looking.around(24.95693412, 121.53721987)
+    await looking.around(24.95693412, 121.53721987)
+
+    assert isinstance(first, Sight) and first.name == "碧潭吊橋"
+    assert len(asked) == 1  # 第二次用存著的
+    assert b"24.9569%2C121.5372" in asked[0].content and b"24.95693" not in asked[0].content
+
+
+async def test_an_empty_reply_from_an_overloaded_site_is_not_remembered(tmp_path):
+    asked = []
+    looking = finder(tmp_path, asked=asked)
+
+    assert await looking.around(LAT, LON) == ()
+    await looking.around(LAT, LON)
+
+    assert len(asked) == 2

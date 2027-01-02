@@ -89,7 +89,16 @@ class FakePhotoSource implements PhotoSource {
 
 class FakeCompass implements CompassSource {
   double? heading = 270;
+  double? faces;
+  Object? error;
   var reads = 0;
+
+  @override
+  Future<double?> facing() async {
+    reads++;
+    if (error != null) throw error!;
+    return faces;
+  }
 
   @override
   Future<double?> cameraHeading() async {
@@ -108,6 +117,7 @@ typedef AskedPhoto = ({
 class FakeQaApi implements QaApi {
   final asked = <AskedQuestion>[];
   final askedPhotos = <AskedPhoto>[];
+  final facings = <double?>[]; // 每一題語音提問帶上的手機方向
   final interrupted = <InterruptedAt?>[]; // 每一題（含拍照）帶上的被打斷的介紹
   Object? askError;
   Completer<void>? askGate;
@@ -129,11 +139,13 @@ class FakeQaApi implements QaApi {
     PositionFix fix,
     TravelerState traveler, {
     bool more = false,
+    double? facing,
     InterruptedAt? interrupted,
   }) async {
     await askGate?.future;
     if (askError != null) throw askError!;
     asked.add((question: question, more: more, fix: fix, traveler: traveler));
+    facings.add(facing);
     this.interrupted.add(interrupted);
     return 'a${asked.length}';
   }

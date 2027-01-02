@@ -92,6 +92,7 @@ void main() {
       '那間廟拜的是誰？',
       fix,
       traveler,
+      facing: 35,
       interrupted: interrupted,
     );
     await api.askPhoto(

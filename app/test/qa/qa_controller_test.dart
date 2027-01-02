@@ -81,8 +81,12 @@ Future<QaHarness> makeQaHarness({
   FakeRecognizer? recognizer,
   Duration slowAfter = const Duration(seconds: 8),
   Duration timeout = const Duration(minutes: 2),
+  TravelMode mode = TravelMode.walking,
 }) async {
-  SharedPreferences.setMockInitialValues({'host.url': 'http://h:1'});
+  SharedPreferences.setMockInitialValues({
+    'host.url': 'http://h:1',
+    TravelerStore.modeKey: mode.name,
+  });
   final prefs = await SharedPreferences.getInstance();
   final h = QaHarness(recognizer ?? FakeRecognizer());
   h.container = ProviderContainer(
@@ -1278,6 +1282,42 @@ void main() {
         expect(h.answerPlayer.played, ['a1:0', 'a2:0']);
       },
     );
+  });
+
+  group('asking about what is in front of him', () {
+    test('sends where he was and which way he faced when he pressed', () async {
+      final h = await makeQaHarness();
+      h.compass.faces = 90;
+      await h.qa.press();
+      h.location.controller.add(nearFix());
+      h.compass.faces = 180;
+      await h.settle();
+      await h.qa.release();
+      await h.settle();
+
+      expect(h.qaApi.facings, [90]);
+      expect(h.qaApi.asked.single.fix.lat, closeTo(farFix().lat, 1e-9));
+    });
+
+    test('a broken compass does not stop the question', () async {
+      final h = await makeQaHarness();
+      h.compass.error = StateError('no sensor');
+
+      await h.ask();
+
+      expect(h.qaApi.asked, hasLength(1));
+      expect(h.qaApi.facings, [null]);
+    });
+
+    test('driving, the phone in its holder says nothing about him', () async {
+      final h = await makeQaHarness(mode: TravelMode.driving);
+      h.compass.faces = 90;
+
+      await h.ask();
+
+      expect(h.compass.reads, 0);
+      expect(h.qaApi.facings, [null]);
+    });
   });
 
   group('asking with a photo', () {

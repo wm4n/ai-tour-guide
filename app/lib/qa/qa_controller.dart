@@ -13,6 +13,7 @@ import '../tour/playback_policy.dart';
 import '../tour/tour_api.dart';
 import '../stories/stories_controller.dart';
 import '../tour/tour_controller.dart';
+import '../tour/traveler_state.dart';
 import 'compass_source.dart';
 import 'photo_source.dart';
 import 'qa_api.dart';
@@ -131,6 +132,9 @@ class QaController extends Notifier<QaState> {
   bool _holding = false; // 已經通知旅程「正在發問」
   int _openings = 0;
   Future<void> _audio = Future.value(); // 要念、要播的東西排成一列，一件一件來
+  // 按下說話那一刻的位置與面對的方向：開車時說完一句話，「這棟」已經在後面了
+  PositionFix? _askedAt;
+  Future<double?>? _facing;
   Future<void>? _starting; // 最近一次開或收麥克風；沒收乾淨之前，下一次不能開始
   String? _answerId; // 主機已經收下、還在等的答案；放棄時要通知主機
   bool _answerHeard = false; // 這題至少有一段開始播了
@@ -188,6 +192,11 @@ class QaController extends Notifier<QaState> {
     _releaseRequested = false;
     state = QaState(phase: QaPhase.listening, mode: state.mode);
     _log.add('question', {'kind': 'voice'});
+    _askedAt = ref.read(tourProvider.notifier).position;
+    // 開車時手機架在車上，用行進方向
+    _facing = ref.read(travellingProvider).mode == TravelMode.driving
+        ? null
+        : _readFacing();
     _hold();
     final started = _start(generation, _starting);
     _starting = started.then<void>((_) {}, onError: (Object _) {});
@@ -329,6 +338,8 @@ class QaController extends Notifier<QaState> {
       return;
     }
     state = state.copyWith(question: heard);
+    final facing = await _facing;
+    if (generation != _generation) return;
     await _send(
       generation,
       '問題送不出去',
@@ -340,8 +351,10 @@ class QaController extends Notifier<QaState> {
             position,
             ref.read(travellingProvider),
             more: isMoreRequest(heard),
+            facing: facing,
             interrupted: _interrupted,
           ),
+      from: _askedAt,
     );
   }
 
@@ -395,14 +408,25 @@ class QaController extends Notifier<QaState> {
     );
   }
 
-  /// 把問題送給主機並開始聽答案；[send] 回傳答案的 id。
+  /// 指南針只是輔助，壞了也要能發問。
+  Future<double?> _readFacing() async {
+    try {
+      return await ref.read(compassSourceProvider).facing();
+    } catch (error) {
+      debugPrint('讀不到手機方向：$error');
+      return null;
+    }
+  }
+
+  /// 把問題送給主機並開始聽答案；[send] 回傳答案的 id，[from] 是問的時候在哪裡（沒有就用現在的）。
   Future<void> _send(
     int generation,
     String failure,
-    Future<String> Function(PositionFix position) send,
-  ) async {
+    Future<String> Function(PositionFix position) send, {
+    PositionFix? from,
+  }) async {
     final tour = ref.read(tourProvider.notifier);
-    final position = tour.position;
+    final position = from ?? tour.position;
     if (position == null) {
       _fail(generation, '還沒有定位，等一下再問');
       return;

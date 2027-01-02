@@ -15,6 +15,7 @@ from buddy_host.narration.prompt import ScriptContext
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.district import District
 from buddy_host.places.models import Candidate, Location
+from buddy_host.places.sights import Sight
 from buddy_host.qa.history import QaHistory
 from buddy_host.qa.photos import PhotoRejected, PhotoStore
 from buddy_host.qa.service import PhotosUnavailable, QaService
@@ -302,10 +303,11 @@ async def test_each_question_is_a_fresh_conversation(persona):
 )
 async def test_using_a_web_tool_is_reported_while_answering(persona, tool, searching):
     hold = asyncio.Event()
-    service, _ = make(persona, llm=FakeLlm(tools=[tool], hold=hold))
+    service, parts = make(persona, llm=FakeLlm(tools=[tool], hold=hold))
 
     answer_id = service.ask("這間店現在有開嗎？", FIX)
-    await asyncio.sleep(0)
+    while not parts["llm"].requests:  # 先查附近，才問 Claude
+        await asyncio.sleep(0)
 
     assert service.answer(answer_id).searching_web is searching
     hold.set()
@@ -944,3 +946,67 @@ async def test_audio_of_old_answers_is_removed_after_the_same_thirty_days(person
 
     assert service.purge_expired() == 1
     assert [p.name for p in folder.iterdir()] == [new.id]
+
+
+class FakeSights:
+    def __init__(self, error: Exception | None = None):
+        self.error = error
+        self.calls = []
+
+    async def around(self, lat, lon):
+        self.calls.append((lat, lon))
+        if self.error:
+            raise self.error
+        return (Sight("碧潭吊橋", "bridge=yes", 20.0, 90.0),)
+
+
+async def test_asking_what_is_in_front_of_him_brings_what_the_map_shows_there(persona):
+    sights = FakeSights()
+    service, parts = make(persona, sights=sights)
+
+    await ask_and_wait(service, "這座橋叫什麼名字", facing_deg=90.0)
+
+    [request] = parts["llm"].requests
+    assert sights.calls == [(HERE.lat, HERE.lon)]
+    assert "碧潭吊橋" in request.prompt and "面向東" in request.prompt
+    assert parts["nearby"].calls[0][0].heading_deg == 90.0  # 附近的地方也照他面對的方向
+
+
+@pytest.mark.parametrize(
+    ("question", "more"), [("這附近有什麼景點", False), ("這棟是什麼，再多說一點", True)]
+)
+async def test_other_questions_do_not_look_around(persona, question, more):
+    sights = FakeSights()
+    service, _ = make(persona, sights=sights)
+
+    await ask_and_wait(service, question, more=more)
+
+    assert sights.calls == []
+
+
+async def test_right_after_a_story_that_one_is_about_the_story(persona):
+    sights = FakeSights()
+    service, _ = make(persona, sights=sights)
+    story = InterruptedStory("新店國小", "最早在民房上課。", 3.0, 30.0)
+
+    await ask_and_wait(service, "那間學校後來是做什麼的", interrupted=story)
+
+    assert sights.calls == []
+
+
+async def test_a_photo_always_looks_around(persona, tmp_path):
+    sights = FakeSights()
+    service, parts = make(persona, sights=sights, photos=PhotoStore(tmp_path / "photos"))
+
+    await service.ask_photo("這是什麼？", FIX, JPEG)
+    await service.wait_idle()
+
+    assert len(sights.calls) == 1 and "碧潭吊橋" in parts["llm"].requests[0].prompt
+
+
+async def test_when_the_map_cannot_be_reached_he_still_gets_an_answer(persona):
+    service, _ = make(persona, sights=FakeSights(error=TimeoutError()))
+
+    answer = await ask_and_wait(service, "這棟是什麼")
+
+    assert answer.status == "done"

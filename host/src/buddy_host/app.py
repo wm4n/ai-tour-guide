@@ -103,6 +103,8 @@ class AskBody(QuestionBody):
 
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     more: bool = False
+    # 按下說話時手機對著的方向（指南針，0＝北）；讀不準、開車或舊 App 沒有
+    facing_deg: float | None = Field(default=None, ge=0, le=360)
 
 
 class AskPhotoBody(QuestionBody):
@@ -403,7 +405,13 @@ def create_app(
     async def qa_ask(body: AskBody) -> dict[str, str]:
         interrupted = interrupted_story(body)
         return {
-            "id": qa().ask(body.question, body.to_fix(), more=body.more, interrupted=interrupted)
+            "id": qa().ask(
+                body.question,
+                body.to_fix(),
+                more=body.more,
+                interrupted=interrupted,
+                facing_deg=body.facing_deg,
+            )
         }
 
     @app.post("/v1/qa/ask-photo", dependencies=[authed])

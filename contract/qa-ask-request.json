@@ -8,6 +8,7 @@
   "with_children": false,
   "local_time": "2026-10-20T15:04:09+08:00",
   "more": false,
+  "facing_deg": 35,
   "interrupted_id": "wiki:迪化街",
   "interrupted_seconds": 12.5,
   "interrupted_after": "@near"

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from buddy_host.llm.models import Purpose, resolve_model
@@ -6,6 +6,7 @@ from buddy_host.narration.prompt import WEB_TOOLS, ScriptContext
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.district import District
 from buddy_host.places.models import Candidate, Location
+from buddy_host.places.sights import Sight
 from buddy_host.qa.prompt import (
     QA_INSTRUCTIONS,
     AskContext,
@@ -294,3 +295,49 @@ def test_answers_know_what_day_it_is_and_where_this_is():
 
 def test_an_unknown_district_is_left_out():
     assert "這一帶是" not in build().prompt
+
+
+SIGHTS = (
+    Sight("碧潭吊橋", "bridge=yes", 20.0, 290.0),
+    Sight("碧潭風景區", "tourism=attraction", 0.0, 0.0),
+    Sight(None, "building=yes；building:levels=5", 12.0, 200.0),
+)
+
+
+def test_what_is_around_him_is_placed_by_the_way_he_faces():
+    prompt = build(question="這座橋叫什麼", sights=SIGHTS, facing=True).prompt
+
+    assert "面向正南" in prompt or "面向南" in prompt
+    assert "碧潭吊橋：右" in prompt and "20 公尺" in prompt  # 面向 200 度，橋在 290 度
+    assert "碧潭風景區：他就在裡面" in prompt
+    assert "地圖上沒有名字）：" in prompt and "building:levels=5" in prompt
+    assert "拍張照片" in prompt
+
+
+def test_without_a_direction_the_compass_points_are_used():
+    here = Location(25.0, 121.5)
+    prompt = build(question="這座橋叫什麼", location=here, sights=SIGHTS).prompt
+
+    assert "碧潭吊橋：在他的" in prompt and "西" in prompt
+
+
+def test_a_driver_is_not_asked_to_take_a_photo():
+    at = datetime(2026, 10, 20, 15, 0, tzinfo=timezone(timedelta(hours=8)))
+    driving = TravelerContext(TravelMode.DRIVING, Companions.SOLO, False, at)
+    assert "拍張照片" not in build(sights=SIGHTS, traveler=driving).prompt
+
+
+def test_other_questions_say_nothing_about_what_is_in_sight():
+    assert "眼前的東西" not in build().prompt
+
+
+def test_he_may_be_asking_about_the_story_or_something_not_on_the_map():
+    prompt = build(question="這座橋叫什麼", sights=SIGHTS).prompt
+
+    assert "可能在問眼前" in prompt and "不要理會這份清單" in prompt and "不要硬挑" in prompt
+
+
+def test_nothing_on_the_map_is_said_so_he_is_not_told_the_nearest_story_instead():
+    prompt = build(question="這棟是什麼", sights=()).prompt
+
+    assert "沒查到他身邊有什麼" in prompt and "拍張照片" in prompt

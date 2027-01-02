@@ -64,6 +64,7 @@ def build_real_services(allowance: ClaudeAllowance, config: HostConfig, journey:
     from buddy_host.places.cache import JsonCache
     from buddy_host.places.fetch import RetryingHttp
     from buddy_host.places.overpass import OverpassClient
+    from buddy_host.places.sights import SightFinder
     from buddy_host.places.whereabouts import WhereaboutsFinder
     from buddy_host.places.wikipedia import WikipediaClient
     from buddy_host.qa.history import QaHistory
@@ -112,6 +113,7 @@ def build_real_services(allowance: ClaudeAllowance, config: HostConfig, journey:
             latency_log=UsageLog(home / QA_LATENCY_LOG),
             photos=open_photo_store(),
             history=QaHistory(home / QA_HISTORY),
+            sights=SightFinder(http, JsonCache(home / "cache" / "sights", DAY)),
         )
         service.purge_expired()
         service.clear_stored_audio()  # 上次執行留下的答案音檔

@@ -50,13 +50,14 @@ class AnswerPoll {
 }
 
 abstract class QaApi {
-  /// 送出問題，回傳答案的 id。[more]＝「再多說一點」。
+  /// 送出問題，回傳答案的 id。[more]＝「再多說一點」；[facing] 是按下說話時手機面對的方向，讀不準就不帶。
   Future<String> ask(
     HostSettings settings,
     String question,
     PositionFix fix,
     TravelerState traveler, {
     bool more = false,
+    double? facing,
     InterruptedAt? interrupted,
   });
 
@@ -103,6 +104,7 @@ class HttpQaApi implements QaApi {
     PositionFix fix,
     TravelerState traveler, {
     bool more = false,
+    double? facing,
     InterruptedAt? interrupted,
   }) async {
     final response = await _host.post(
@@ -112,6 +114,7 @@ class HttpQaApi implements QaApi {
         'question': question,
         ...locationBody(fix, traveler, offset: offset),
         'more': more,
+        'facing_deg': ?facing,
         ..._interruptedBody(interrupted),
       },
     );

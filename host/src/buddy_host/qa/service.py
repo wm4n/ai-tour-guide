@@ -15,7 +15,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol
@@ -28,6 +28,8 @@ from buddy_host.llm.usage_log import UsageLog
 from buddy_host.narration.prompt import WEB_TOOLS, ScriptContext, load_persona
 from buddy_host.places.district import District
 from buddy_host.places.models import Location
+from buddy_host.places.sights import Sight
+from buddy_host.qa.asking import about_something_in_sight
 from buddy_host.qa.history import DEFAULT_RETENTION_S, QaHistory
 from buddy_host.qa.photos import PhotoStore
 from buddy_host.qa.prompt import (
@@ -45,6 +47,8 @@ from buddy_host.tour.session import InterruptedStory, TourFix
 logger = logging.getLogger(__name__)
 
 NEARBY_LIMIT = 5
+JUST_HEARD_S = 3 * 60  # 這麼久之內，只說「那間」的多半是在問剛聽到的故事
+SIGHTS_TIMEOUT_S = 6.0  # 眼前有什麼：查不到就照沒有它的方式回答
 NEARBY_TIMEOUT_S = 10.0  # 附近景點只是輔助：查不到就空手回答，不拖慢答案
 KEPT_ANSWERS = 50
 
@@ -55,6 +59,10 @@ class LlmLike(Protocol):
 
 class NearbyLike(Protocol):
     async def nearby(self, location: Location, *, limit: int = ...) -> list[ScriptContext]: ...
+
+
+class SightsLike(Protocol):
+    async def around(self, lat: float, lon: float) -> tuple[Sight, ...]: ...
 
 
 class AnswerTurnLike(Protocol):
@@ -81,6 +89,7 @@ class _Asked:
     more: bool = False
     photo: PhotoInput | None = None
     interrupted: InterruptedStory | None = None
+    facing: bool = False  # `fix.location.heading_deg` 是手機對著的方向，不是行進方向
 
 
 @dataclass
@@ -116,6 +125,7 @@ class QaService:
         latency_log: UsageLog | None = None,
         photos: PhotoStore | None = None,
         history: QaHistory | None = None,
+        sights: SightsLike | None = None,
         monotonic=time.monotonic,
         wall_clock: Callable[[], float] = time.time,
         nearby_limit: int = NEARBY_LIMIT,
@@ -132,6 +142,7 @@ class QaService:
         self._latency_log = latency_log
         self._photos = photos
         self._history = history
+        self._sights = sights
         self._monotonic = monotonic
         self._wall_clock = wall_clock
         self._nearby_limit = nearby_limit
@@ -184,12 +195,24 @@ class QaService:
         *,
         more: bool = False,
         interrupted: InterruptedStory | None = None,
+        facing_deg: float | None = None,
     ) -> str:
         """收下問題、開始回答，回傳答案的 id（App 用它輪詢）。需要在事件迴圈裡呼叫。
 
-        `interrupted`：被這個問題打斷、答完會接著播的介紹。
+        `interrupted`：被這個問題打斷、答完會接著播的介紹。`facing_deg`：他拿著手機面向哪裡；
+        有的話，前後左右以它為準，不用行進方向。
         """
-        return self._start(_Asked(question.strip(), fix, more=more, interrupted=interrupted))
+        if facing_deg is not None:
+            fix = replace(fix, location=replace(fix.location, heading_deg=facing_deg))
+        return self._start(
+            _Asked(
+                question.strip(),
+                fix,
+                more=more,
+                interrupted=interrupted,
+                facing=facing_deg is not None,
+            )
+        )
 
     async def ask_photo(
         self,
@@ -449,16 +472,40 @@ class QaService:
             logger.exception("讀不到問答紀錄")
             return ()
 
-    async def _context(self, asked: _Asked) -> AskContext:
-        fix = asked.fix
+    async def _places_nearby(self, location: Location) -> list[ScriptContext]:
         try:
-            nearby = await asyncio.wait_for(
-                self._nearby.nearby(fix.location, limit=self._nearby_limit),
+            return await asyncio.wait_for(
+                self._nearby.nearby(location, limit=self._nearby_limit),
                 self._nearby_timeout_s,
             )
         except Exception:  # 含逾時：沒有附近資料也要能回答（Claude 可以自己上網）
             logger.exception("查附近景點失敗，不帶附近資料回答")
-            nearby = []
+            return []
+
+    async def _in_sight(self, asked: _Asked, *, just_heard_story: bool) -> tuple[Sight, ...] | None:
+        """他可能在問眼前的東西時，身邊有什麼（沒查到是空的）；沒在問是 None。"""
+        if self._sights is None or asked.more:
+            return None
+        if asked.photo is None and not about_something_in_sight(
+            asked.question, just_heard_story=just_heard_story
+        ):
+            return None
+        here = asked.fix.location
+        try:
+            return await asyncio.wait_for(self._sights.around(here.lat, here.lon), SIGHTS_TIMEOUT_S)
+        except Exception as error:
+            logger.warning("查不到眼前有什麼：%s", type(error).__name__)
+            return ()
+
+    async def _context(self, asked: _Asked) -> AskContext:
+        fix = asked.fix
+        now = self._wall_clock()
+        last_told = self._journey.last_told(since=None if asked.more else now - JUST_TOLD_WINDOW_S)
+        just_heard = asked.interrupted or self._journey.last_told(since=now - JUST_HEARD_S)
+        nearby, sights = await asyncio.gather(
+            self._places_nearby(fix.location),
+            self._in_sight(asked, just_heard_story=bool(just_heard)),
+        )
         return AskContext(
             question=asked.question,
             location=fix.location,
@@ -466,14 +513,14 @@ class QaService:
             nearby=tuple(nearby),
             recent_topics=self._journey.recent_topics(),
             told_before=self._journey.told_before(),
-            last_told=self._journey.last_told(
-                since=None if asked.more else self._wall_clock() - JUST_TOLD_WINDOW_S
-            ),
+            last_told=last_told,
             interrupted=asked.interrupted,
             earlier=self._earlier(),
             more=asked.more,
             photo=asked.photo,
             district=self.district_near(fix.location) if self.district_near else None,
+            facing=asked.facing,
+            sights=sights,
         )
 
     @staticmethod

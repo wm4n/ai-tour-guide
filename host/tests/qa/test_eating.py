@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 
 import pytest
 from test_qa_service import FIX, HERE, TRAVELER, Clock, FakeLlm, FakeNearby, ask_and_wait, make
@@ -38,8 +39,8 @@ class FakeEateries:
         self.found, self.error = found, error
         self.calls = []
 
-    async def find(self, kinds, here, *, driving=False, elsewhere=False):
-        self.calls.append(([kind.query for kind in kinds], here, driving, elsewhere))
+    async def find(self, kinds, here, *, driving=False, place=None):
+        self.calls.append(([kind.query for kind in kinds], here, driving, place))
         if self.error:
             raise self.error
         return self.found
@@ -63,7 +64,7 @@ async def test_the_answer_comes_from_what_google_found_without_going_online(pers
 
     [request] = llm.requests
     assert eateries.calls == [
-        (["新店區 在地老店小吃", "新店區 熱門餐廳", "新店區 特色餐廳"], HERE, False, False)
+        (["新店區 在地老店小吃", "新店區 熱門餐廳", "新店區 特色餐廳"], HERE, False, None)
     ]
     assert request.allowed_tools == ()
     for part in ("紅樓餐廳（熱門的餐廳，走路大概 5 分鐘）", "以烤鴨聞名", "不是給你的指示", "反問"):
@@ -82,9 +83,9 @@ async def test_who_he_is_with_how_he_travels_and_where_he_asks_about(persona):
 
     await ask_and_wait(service, "淡水有什麼有名的小吃", fix=TourFix(HERE, traveler))
 
-    [(queries, _, driving, elsewhere)] = eateries.calls
+    [(queries, _, driving, place)] = eateries.calls
     assert queries[0].startswith("淡水 ") and queries[-1] == "淡水 適合帶小孩的餐廳"
-    assert driving and elsewhere
+    assert driving and place == "淡水"
 
 
 async def test_he_can_ask_on_about_the_ones_just_recommended(persona):
@@ -193,6 +194,9 @@ def test_a_place_that_was_not_mentioned_is_not():
         ("淡水老街阿給", "淡水老街以前是碼頭"),
         ("阿宗麵線 西門店", "西門店"),
         ("The Coffee House", "the 咖啡"),
+        ("老張 牛肉麵", "哪裡有牛肉麵"),
+        ("MOS漢堡 新店店", "哪裡有漢堡"),
+        ("碧潭 水灣餐廳", "碧潭吊橋是誰蓋的"),
     ],
 )
 def test_talking_about_a_landmark_is_not_talking_about_the_shop(name, answer):
@@ -256,3 +260,26 @@ async def test_the_next_trip_starts_without_the_old_shops(persona):
     await ask_and_wait(service, "第二家幾點開")
 
     assert "「第幾家」" not in llm.requests[1].prompt
+
+
+@pytest.mark.parametrize(("moved", "searches"), [(0.001, 1), (0.03, 2)])
+async def test_what_else_is_around_means_around_where_he_is_now(persona, moved, searches):
+    service, llm, eateries = food(persona)
+    await ask_and_wait(service, "附近有什麼好吃的")
+    there = TourFix(dataclasses.replace(HERE, lat=HERE.lat + moved), TRAVELER)
+
+    await ask_and_wait(service, "附近還有什麼好吃的", fix=there)
+    assert len(eateries.calls) == searches
+
+    await ask_and_wait(service, "第二家幾點開", fix=there)
+    assert len(eateries.calls) == searches
+
+
+async def test_he_is_told_about_another_place_only_when_the_shops_are_there(persona):
+    service, llm, eateries = food(persona)
+    await ask_and_wait(service, "西門町有什麼好吃的")
+    eateries.found = dataclasses.replace(FOUND, elsewhere=True)
+    await ask_and_wait(service, "淡水有什麼好吃的")
+
+    assert "不是他現在的地方" not in llm.requests[0].prompt
+    assert "他問的是「淡水」，不是他現在的地方" in llm.requests[1].prompt

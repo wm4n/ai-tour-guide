@@ -304,6 +304,25 @@ void main() {
       expect(text.textScaler!.scale(text.style!.fontSize!), closeTo(16, 0.01));
     });
 
+    testWidgets('fit with the largest text and a reminder', (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 3.1;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpHome(
+        tester,
+        ConnectionStatus.connected,
+        stored: {RecommendedPlacesController.key: saved()},
+      );
+      location.first = RawFix(placeLat, placeLon, accuracy: 3000);
+      await tester.tap(find.byKey(const Key('tour-toggle')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('location-poor')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('say so when Google Maps does not open', (tester) async {
       await pumpHome(
         tester,

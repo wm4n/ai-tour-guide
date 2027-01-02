@@ -39,9 +39,13 @@ class PlacesCard extends ConsumerWidget {
               Expanded(
                 child: Semantics(
                   header: true,
-                  child: const Text(
+                  child: Text(
                     '剛才推薦的店',
-                    style: TextStyle(
+                    // 標題讓一點位置給店家：字放到最大時整張卡片才放得下
+                    textScaler: MediaQuery.textScalerOf(
+                      context,
+                    ).clamp(maxScaleFactor: 1.5),
+                    style: const TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.w800,
                       color: PanelColors.text,

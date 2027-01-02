@@ -15,6 +15,7 @@ from buddy_host.places.fetch import RetryingHttp
 from buddy_host.places.geo import haversine_m
 from buddy_host.places.google_allowance import GoogleAllowance
 from buddy_host.places.models import Location
+from buddy_host.places.taiwan import is_county, is_district
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ class Eateries:
     eateries: tuple[Eatery, ...]  # 可以推薦的
     notes: tuple[tuple[str, str], ...] = field(default=())  # 每一類：說法、Google 整理的一段介紹
     driving: bool = False
+    elsewhere: bool = False  # 都在他說的那個地方，不在他身邊
 
 
 @dataclass(frozen=True)
@@ -65,8 +67,8 @@ class _Reach:
 
 _WALK = _Reach("WALK", 800, 1500, 800, 25)
 _DRIVE = _Reach("DRIVE", 3000, 6000, 6000, 30)
-# 問的是別的地方：仍偏向他這一帶，同名的地方才不會查到外縣市去
-_ELSEWHERE_BIAS_M = 30_000
+_DISTRICT_BIAS_M = 30_000  # 他說了鄉鎮市區：同名的有好幾個，偏向近的
+_SAME_SPOT_M = 2000  # 查到的店互相這麼近，那個地名才是真的有那個地方
 
 
 class EateryFinder:
@@ -76,18 +78,29 @@ class EateryFinder:
         self._allowance = allowance
 
     async def find(
-        self, kinds: Sequence[Kind], here: Location, *, driving: bool = False, elsewhere=False
+        self,
+        kinds: Sequence[Kind],
+        here: Location,
+        *,
+        driving: bool = False,
+        place: str | None = None,
     ) -> Eateries | None:
-        """`elsewhere`：他問的是別的地方，不限離他多遠。沒有查到能推薦的是 None。"""
+        """`place`：他說的、不像是這裡的地名；店真的都在那裡，才不限離他多遠。
+        沒有查到能推薦的是 None。"""
         kinds = kinds[:MAX_SEARCHES]
         reach = _DRIVE if driving else _WALK
         if not kinds or not self._allowance.take(len(kinds), leaving=MAX_PICKS):
             return None
-        bias_m = _ELSEWHERE_BIAS_M if elsewhere else reach.bias_m
+        if place and is_county(place):
+            bias_m = None
+        else:
+            bias_m = _DISTRICT_BIAS_M if place and is_district(place) else reach.bias_m
         found = await asyncio.gather(*(self._search(kind, here, bias_m) for kind in kinds))
-        groups = [
-            [e for e in eateries if elsewhere or _away(here, e) <= reach.straight_m]
-            for eateries, _ in found
+        groups = [eateries for eateries, _ in found]
+        there = _at_the_place(groups, here, reach, place) if place else None
+        elsewhere = there is not None
+        groups = there or [
+            [e for e in eateries if _away(here, e) <= reach.straight_m] for eateries in groups
         ]
         picked = _take_turns(groups)
         near = [e for e in picked if _away(here, e) <= reach.straight_m]
@@ -103,23 +116,22 @@ class EateryFinder:
             for kind, (_, summary) in zip(kinds, found, strict=True)
             if summary and any(e.kind == kind.label for e in kept)
         )
-        return Eateries(kept, notes, driving)
+        return Eateries(kept, notes, driving, elsewhere)
 
-    async def _search(self, kind: Kind, here: Location, bias_m: float) -> tuple[list[Eatery], str]:
+    async def _search(
+        self, kind: Kind, here: Location, bias_m: float | None
+    ) -> tuple[list[Eatery], str]:
         body: dict = {
             "textQuery": kind.query,
             "languageCode": "zh-TW",
             "regionCode": "TW",
-            "locationBias": {
-                "circle": {
-                    "center": {
-                        "latitude": round(here.lat, _DECIMALS),
-                        "longitude": round(here.lon, _DECIMALS),
-                    },
-                    "radiusMeters": bias_m,
-                }
-            },
         }
+        if bias_m is not None:
+            center = {
+                "latitude": round(here.lat, _DECIMALS),
+                "longitude": round(here.lon, _DECIMALS),
+            }
+            body["locationBias"] = {"circle": {"center": center, "radiusMeters": bias_m}}
         try:
             data = await self._post("searchText", body, SEARCH_TIMEOUT_S)
             eateries = [e for p in data.get("places") or () if (e := _eatery(p, kind.label))]
@@ -190,6 +202,32 @@ def _take_turns(groups: Sequence[Sequence[Eatery]]) -> list[Eatery]:
             if turn < len(group) and len(picked) < MAX_PICKS:
                 picked.setdefault(group[turn].id, group[turn])
     return list(picked.values())
+
+
+def _at_the_place(
+    groups: Sequence[Sequence[Eatery]], here: Location, reach: _Reach, place: str
+) -> list[list[Eatery]] | None:
+    """他說的是別的地方時，在那裡的店；他就在那裡，或那根本不是地名，都是 None。
+
+    行政區的名稱可靠。其他的（碧潭，或聽錯的話）看店在不在同一塊：真的地名，查到的店會聚在一起。
+    """
+    found = {e.id: e for group in groups for e in group}
+    if sum(_away(here, e) <= reach.straight_m for e in found.values()) * 2 >= len(found):
+        return None
+    if is_district(place):
+        return [list(group) for group in groups]
+    spots = [
+        {
+            other.id
+            for other in found.values()
+            if _away(Location(e.lat, e.lon), other) <= _SAME_SPOT_M
+        }
+        for e in found.values()
+    ]
+    spot = max(spots, key=len)
+    if len(spot) < 3 or len(spot) * 2 < len(found):
+        return None
+    return [[e for e in group if e.id in spot] for group in groups]
 
 
 def _away(here: Location, eatery: Eatery) -> float:

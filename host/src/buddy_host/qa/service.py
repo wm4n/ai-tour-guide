@@ -29,6 +29,7 @@ from buddy_host.narration.prompt import WEB_TOOLS, ScriptContext, load_persona
 from buddy_host.narration.traveler import TravelMode
 from buddy_host.places.district import District
 from buddy_host.places.eateries import Eateries, Kind
+from buddy_host.places.geo import haversine_m
 from buddy_host.places.models import Location
 from buddy_host.places.sights import Sight
 from buddy_host.qa.asking import about_something_in_sight
@@ -42,9 +43,10 @@ from buddy_host.qa.eating import (
 )
 from buddy_host.qa.food_wish import (
     FoodWish,
-    about_the_same_ones,
+    about_one_of_them,
     kinds_to_look_for,
     looking_for_food,
+    wants_others,
 )
 from buddy_host.qa.history import DEFAULT_RETENTION_S, QaHistory
 from buddy_host.qa.photos import PhotoStore
@@ -63,6 +65,8 @@ from buddy_host.tour.session import InterruptedStory, TourFix
 logger = logging.getLogger(__name__)
 
 NEARBY_LIMIT = 5
+_STILL_HERE_M = 500  # 離推薦的地方這麼近，「還有別的嗎」才是問同一批
+_STILL_HERE_DRIVING_M = 2000
 JUST_HEARD_S = 3 * 60  # 這麼久之內，只說「那間」的多半是在問剛聽到的故事
 SIGHTS_TIMEOUT_S = 6.0  # 眼前有什麼：查不到就照沒有它的方式回答
 NEARBY_TIMEOUT_S = 10.0  # 附近景點只是輔助：查不到就空手回答，不拖慢答案
@@ -83,7 +87,7 @@ class SightsLike(Protocol):
 
 class EateryFinderLike(Protocol):
     async def find(
-        self, kinds: Sequence[Kind], here: Location, *, driving: bool = ..., elsewhere: bool = ...
+        self, kinds: Sequence[Kind], here: Location, *, driving: bool = ..., place: str | None = ...
     ) -> Eateries | None: ...
 
 
@@ -142,13 +146,17 @@ class _Recommended:
     trip: float | None  # 哪一趟推薦的
     found: Eateries  # 講到的排前面
     told: int  # 講到幾家
+    here: Location  # 在哪裡推薦的
 
 
-def _asks_on(question: str, wish: FoodWish, found: Eateries) -> bool:
-    """問的還是剛才那幾家，不是要重新找。"""
-    if about_the_same_ones(question, wish):
+def _asks_on(question: str, wish: FoodWish, lately: _Recommended, here: Location) -> bool:
+    """問的還是剛才那幾家，不是要重新找。走遠了的「附近還有什麼」就要重新找。"""
+    if about_one_of_them(question):
         return True
-    return "附近" not in question and names_one_of(found, question)
+    if wants_others(question, wish):
+        moved = haversine_m(here.lat, here.lon, lately.here.lat, lately.here.lon)
+        return moved <= (_STILL_HERE_DRIVING_M if lately.found.driving else _STILL_HERE_M)
+    return "附近" not in question and names_one_of(lately.found, question)
 
 
 class QaService:
@@ -448,24 +456,26 @@ class QaService:
         text = result.text.strip()
         if not text:
             raise ValueError("Claude 回了空的答案")
-        self._note_places(answer, context.eats, text)
+        self._note_places(answer, context.eats, text, asked.fix.location)
         tail = segmenter.finish()
         if not queued and not tail:  # 沒有串流（或串流的文字全被丟掉）：改用最終的答案
             tail = segmenter.feed(text) + segmenter.finish()
         enqueue(tail)
         return text
 
-    def _note_places(self, answer: Answer, eats: EatsAsked | None, text: str) -> None:
+    def _note_places(
+        self, answer: Answer, eats: EatsAsked | None, text: str, here: Location
+    ) -> None:
         if eats is None:
             return
         found, told = eats.found, 0
         if eats.fresh:
             if found:
                 found, told = in_order_told(found, text)
-            # 講的不是名單上的（上網查的、沒查到）：「第二家」就不能對到名單
+            # 講的不是、或不全是名單上的（上網查的、沒查到）：「第二家」就不能對到名單
             self._recommended = (
-                _Recommended(self._wall_clock(), self._journey.trip_started_at, found, told)
-                if found and told
+                _Recommended(self._wall_clock(), self._journey.trip_started_at, found, told, here)
+                if found and told and not eats.online
                 else None
             )
             answer.invites_reply = told > 0 or text.rstrip("」』 \n").endswith(("？", "?"))
@@ -569,10 +579,10 @@ class QaService:
             return None
         lately = self._recommended_lately()
         wish = None if asked.more else looking_for_food(asked.question)
-        if wish is None or (lately and _asks_on(asked.question, wish, lately.found)):
+        if wish is None or (lately and _asks_on(asked.question, wish, lately, asked.fix.location)):
             return EatsAsked(lately.found, fresh=False) if lately else None
         here = district.name.replace("臺", "台") if district else ""
-        elsewhere = wish.town is not None and wish.town.replace("臺", "台") not in here
+        place = wish.town if wish.town and wish.town.replace("臺", "台") not in here else None
         found = None
         if self._eateries is not None:
             answer.searching_web = True  # 先應一聲：要等幾秒
@@ -587,7 +597,7 @@ class QaService:
                     ),
                     asked.fix.location,
                     driving=traveler is not None and traveler.mode is TravelMode.DRIVING,
-                    elsewhere=elsewhere,
+                    place=place,
                 )
             except Exception as error:
                 logger.warning("查店家失敗：%s", type(error).__name__)
@@ -596,7 +606,7 @@ class QaService:
             found,
             fresh=True,
             online=wish.online,
-            town=wish.town if elsewhere else None,
+            town=place if found and found.elsewhere else None,
             told_before=tuple(eatery.name for eatery in told),
         )
 

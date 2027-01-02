@@ -3,9 +3,10 @@ import pytest
 from buddy_host.narration.traveler import Companions
 from buddy_host.qa.food_wish import (
     FoodWish,
-    about_the_same_ones,
+    about_one_of_them,
     kinds_to_look_for,
     looking_for_food,
+    wants_others,
 )
 
 
@@ -88,17 +89,61 @@ def test_a_dish_he_names_is_what_is_looked_for():
 
 
 @pytest.mark.parametrize(
-    ("question", "same"),
+    "question",
     [
-        ("第二家有什麼好吃的", True),
-        ("我想吃第二家", True),
-        ("剛剛推薦的有沒有素食", True),
-        ("還有別的餐廳嗎", True),
-        ("有沒有別家", True),
-        ("還有沒有火鍋", False),
-        ("淡水還有什麼好吃的", False),
-        ("附近有什麼好吃的", False),
+        "車站對面有什麼好吃的",
+        "車站前面有沒有咖啡廳",
+        "捷運站旁邊有什麼好吃的",
+        "捷運站出口有什麼好吃的",
+        "走路五分鐘有什麼好吃的",
+        "開車十分鐘內有什麼好吃的",
+        "早上有什麼好吃的",
+        "明天早上有什麼好吃的",
+        "冬天有什麼好吃的",
+        "我們現在的位置附近有什麼好吃的",
+        "走路可以到的地方有什麼好吃的",
+        "等一下要吃什麼",
+        "附近有沒有好吃的",
+        "還沒吃飽，附近有什麼好吃的",
+        "剛剛走好久，哪裡有好吃的",
+        "在地人都去哪裡吃",
     ],
 )
-def test_asking_on_about_the_ones_just_recommended(question, same):
-    assert about_the_same_ones(question, looking_for_food(question)) is same
+def test_around_here_is_not_the_name_of_a_place(question):
+    assert looking_for_food(question).town is None
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "淡水有好吃的嗎",
+        "淡水有推薦的餐廳嗎",
+        "淡水可以吃什麼",
+        "去淡水要吃什麼",
+        "淡水的小吃推薦",
+        "介紹淡水的小吃",
+        "我想吃淡水的阿給",
+        "淡水必吃的小吃",
+    ],
+)
+def test_a_district_is_recognised_wherever_it_is_said(question):
+    assert looking_for_food(question).town == "淡水"
+
+
+@pytest.mark.parametrize(
+    ("question", "one", "others"),
+    [
+        ("第二家有什麼好吃的", True, False),
+        ("我想吃第二家", True, False),
+        ("剛剛推薦的有沒有素食", True, False),
+        ("還有別的餐廳嗎", False, True),
+        ("附近還有什麼好吃的", False, True),
+        ("還有沒有火鍋", False, False),
+        ("淡水還有什麼好吃的", False, False),
+        ("附近有什麼好吃的", False, False),
+    ],
+)
+def test_asking_on_about_the_ones_just_recommended(question, one, others):
+    assert about_one_of_them(question) is one
+    wish = looking_for_food(question)
+    assert (wish is not None and wants_others(question, wish)) is others

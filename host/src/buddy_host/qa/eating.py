@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, replace
 
 from buddy_host.places.eateries import Eateries, Eatery
+from buddy_host.qa.food_wish import DISH_RE
 from buddy_host.speech.text_prep import numbers_to_chinese
 
 REMEMBERED_S = 30 * 60  # 這麼久之內，他接著問的多半還是這幾家
@@ -78,7 +79,7 @@ def _told(found: Eateries, text: str, *, loosely: bool) -> dict[str, int]:
 
 def _where_told(name: str, said: str, *, loosely: bool) -> tuple[int, int] | None:
     """（在哪裡，對上幾個字）。回答會把店名說短：不說分店、不唸英文、不唸括號裡的。"""
-    for way in _ways_to_say(name):
+    for way in _ways_to_say(name, shortest=2 if loosely else 3):
         if way in said:
             return said.index(way), len(way)
     if loosely:  # 「小李子清粥小菜」說成「小李子」
@@ -90,21 +91,23 @@ def _where_told(name: str, said: str, *, loosely: bool) -> tuple[int, int] | Non
     return None
 
 
-def _ways_to_say(name: str) -> list[str]:
-    """由長到短。"""
+def _ways_to_say(name: str, *, shortest: int) -> list[str]:
+    """由長到短。店名裡的一段要夠特別才算：「老張 牛肉麵」的牛肉麵不算。"""
     bare = _BRACKETED_RE.sub(" ", name).strip()
     first, *others = re.split(r"[\s\-－–—|｜/／·・]+", bare)
     others += re.findall(r"[一-鿿]+", bare)[1 if re.match(r"[一-鿿]", bare) else 0 :]
     # 後面那段只是分店名的不算：「西門店」
     parts = [bare, first, *(part for part in others if not re.search(_BRANCH, part))]
-    ways = {_plain(name)}
+    ways = set()
     for part in map(_plain, parts):
         ways.add(part)
         # 「鼎泰豐信義店」：分店名兩到四個字
         for length in (0, 2, 3, 4):
             short = re.sub(rf"[一-鿿]{{{length}}}{_BRANCH}", "", part)
             ways.add(short if len(short) > 2 else "")
-    return sorted((w for w in ways if len(w) > 1 and _COMMON_RE.sub("", w)), key=len, reverse=True)
+    ways = {w for w in ways if len(DISH_RE.sub("", _COMMON_RE.sub("", w))) >= shortest}
+    ways |= {w for w in (_plain(name), _plain(bare)) if len(w) > 1 and _COMMON_RE.sub("", w)}
+    return sorted(ways, key=len, reverse=True)
 
 
 def _plain(text: str) -> str:

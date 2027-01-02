@@ -2,6 +2,7 @@ import json
 from datetime import date
 
 import httpx2
+import pytest
 
 from buddy_host.places.eateries import Eatery, EateryFinder, Kind
 from buddy_host.places.fetch import RetryingHttp
@@ -105,18 +106,45 @@ async def test_too_far_to_walk_is_not_recommended(tmp_path):
     assert [(e.name, e.minutes) for e in eats.eateries] == [("就在旁邊", None)]
 
 
-async def test_by_car_it_may_be_further_and_elsewhere_has_no_limit(tmp_path):
+async def test_by_car_it_may_be_further(tmp_path):
     google = Google({LOCAL.query: [place("開車到", 4000), place("別的鎮", 40_000)]})
-    find = finder(tmp_path, google).find
 
-    by_car = await find([LOCAL], HERE, driving=True)
+    by_car = await finder(tmp_path, google).find([LOCAL], HERE, driving=True)
+
     assert [e.name for e in by_car.eateries] == ["開車到"]
     assert google.requests[1][1]["travelMode"] == "DRIVE"
 
-    there = await find([LOCAL], HERE, elsewhere=True)
-    assert [(e.name, e.minutes) for e in there.eateries] == [("開車到", None), ("別的鎮", None)]
-    search = [body for _, body in google.requests if "textQuery" in body][-1]
-    assert search["locationBias"]["circle"]["radiusMeters"] == 30_000  # 放寬，但不會跑到外縣市
+
+FAR = [place("甲", 12_000), place("乙", 12_300), place("丙", 12_600)]
+SPREAD = [place("甲", 12_000), place("乙", 20_000), place("丙", 28_000)]
+NEAR = [place("甲", 100), place("乙", 200), place("丙", 12_000)]
+
+
+@pytest.mark.parametrize(
+    ("said", "found", "names", "elsewhere"),
+    [
+        ("淡水", SPREAD, ["甲", "乙", "丙"], True),  # 行政區：名稱可靠
+        ("西門町", FAR, ["甲", "乙", "丙"], True),  # 店聚在一起：真的有這個地方
+        ("西門町", NEAR, ["甲", "乙"], False),  # 他就在那裡
+        ("北門", NEAR, ["甲", "乙"], False),  # 同名的行政區在台南，他說的是身邊的
+        ("下過雨", SPREAD, None, False),  # 聽錯的話：不推薦走不到的
+        ("下過雨", FAR[:1], None, False),
+    ],
+)
+async def test_another_place_has_to_be_a_real_one(tmp_path, said, found, names, elsewhere):
+    eats = await finder(tmp_path, Google({LOCAL.query: found})).find([LOCAL], HERE, place=said)
+
+    assert (eats and [e.name for e in eats.eateries]) == names
+    assert names is None or eats.elsewhere is elsewhere
+
+
+@pytest.mark.parametrize(("said", "radius"), [(None, 800), ("淡水", 30_000), ("台南", None)])
+async def test_same_names_are_looked_for_nearby_first(tmp_path, said, radius):
+    google = Google({LOCAL.query: FAR})
+    await finder(tmp_path, google).find([LOCAL], HERE, place=said)
+
+    [(_, search)] = [r for r in google.requests if "textQuery" in r[1]]
+    assert search.get("locationBias", {}).get("circle", {}).get("radiusMeters") == radius
 
 
 async def test_one_kind_that_fails_leaves_the_others(tmp_path):

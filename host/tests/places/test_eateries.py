@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import date, datetime
 
 import httpx2
 import pytest
@@ -32,6 +32,7 @@ class Google:
     def __init__(self, found, seconds=None, fails=()):
         self.found, self.seconds, self.fails = found, seconds or {}, fails
         self.requests = []
+        self.summary = ""
 
     def __call__(self, request):
         body = json.loads(request.content)
@@ -42,7 +43,10 @@ class Google:
             places = self.found.get(body["textQuery"], [])
             return httpx2.Response(
                 200,
-                json={"summary": f"{body['textQuery']}的介紹 [0]，很香[1, 2]。", "places": places},
+                json={
+                    "summary": self.summary or f"{body['textQuery']}的介紹 [0]，很香[1, 2]。",
+                    "places": places,
+                },
             )
         seconds = self.seconds.get(body["destination"]["placeId"], 300)
         if seconds is None:
@@ -173,3 +177,56 @@ async def test_a_place_that_cannot_be_shown_properly_is_left_out(tmp_path):
 
 def test_an_eatery_is_plain_data():
     assert Eatery("a", "甲", "https://x", "k", 1.0, 2.0).minutes is None
+
+
+async def test_the_name_comes_without_where_it_was_found(tmp_path):
+    shop = place("x", attribution={"title": "三十三間堂 - Google Maps", "url": "https://x"})
+    eats = await finder(tmp_path, Google({LOCAL.query: [shop]})).find([LOCAL], HERE)
+
+    assert eats.eateries[0].name == "三十三間堂"
+
+
+async def test_a_kind_whose_first_choice_is_taken_offers_its_next(tmp_path):
+    both = place("兩類都有", 100)
+    google = Google(
+        {
+            LOCAL.query: [both, place("老店二", 110), place("老店三", 120), place("老店四", 130)],
+            HOT.query: [both, place("熱門二", 140)],
+        }
+    )
+    eats = await finder(tmp_path, google).find([LOCAL, HOT], HERE)
+
+    assert [e.name for e in eats.eateries] == ["兩類都有", "熱門二", "老店二", "老店三"]
+
+
+async def test_the_near_ones_come_first(tmp_path):
+    google = Google({LOCAL.query: [place("遠", 1200), place("近", 200), place("也近", 500)]})
+    eats = await finder(tmp_path, google).find([LOCAL], HERE)
+
+    assert [e.name for e in eats.eateries] == ["近", "也近", "遠"]
+
+
+def about(number, name, hours):
+    facts = f"4.1★ (122) · 某路 · https://x.tw/?a=1 · {hours}"
+    return f"**{name}** [{number}] ({facts}) 是老店，招牌是{name}的麵 [1, 2]。"
+
+
+async def test_what_to_eat_and_whether_it_is_open_go_with_the_shop(tmp_path):
+    google = Google({LOCAL.query: [place("甲"), place("乙"), place("丙")]})
+    hours = {"甲": "Mon-Sun: 7AM-3PM", "乙": "Mon-Sun: 11AM-9PM", "丙": "Mon-Sun: 5-9PM"}
+    google.summary = "\n\n".join(about(n, name, h) for n, (name, h) in enumerate(hours.items()))
+
+    eats = await finder(tmp_path, google).find([LOCAL], HERE, now=datetime(2027, 1, 2, 14, 50))
+
+    assert [(e.name, e.open) for e in eats.eateries] == [("乙", True), ("甲", False), ("丙", False)]
+    assert eats.eateries[0].about == (
+        "乙 (4.1★ (122) · 某路 · Mon-Sun: 11AM-9PM) 是老店，招牌是乙的麵。"
+    )
+    assert eats.notes == ()
+
+
+async def test_a_district_with_a_namesake_far_away_means_the_near_one(tmp_path):
+    google = Google({LOCAL.query: [place("苗栗的", 90_000), place("台北的", 6000)]})
+    eats = await finder(tmp_path, google).find([LOCAL], HERE, place="公館")
+
+    assert [e.name for e in eats.eateries] == ["台北的"] and eats.elsewhere

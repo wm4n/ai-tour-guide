@@ -89,7 +89,13 @@ class SightsLike(Protocol):
 
 class EateryFinderLike(Protocol):
     async def find(
-        self, kinds: Sequence[Kind], here: Location, *, driving: bool = ..., place: str | None = ...
+        self,
+        kinds: Sequence[Kind],
+        here: Location,
+        *,
+        driving: bool = ...,
+        place: str | None = ...,
+        now: datetime | None = ...,
     ) -> Eateries | None: ...
 
 
@@ -609,6 +615,7 @@ class QaService:
                     asked.fix.location,
                     driving=traveler is not None and traveler.mode is TravelMode.DRIVING,
                     place=place,
+                    now=traveler.local_time if traveler else None,
                 )
             except Exception as error:
                 logger.warning("查店家失敗：%s", type(error).__name__)

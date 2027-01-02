@@ -165,7 +165,9 @@ _ASK_BACK = "最後用一句話問他對哪一家有興趣，可以幫他看營�
 
 def _describe(eatery: Eatery, driving: bool) -> str:
     away = f"，{'開車' if driving else '走路'}大概 {eatery.minutes} 分鐘" if eatery.minutes else ""
-    return f"{_one_line(eatery.name)}（{eatery.kind}{away}）"
+    closed = "，現在沒開" if eatery.open is False else ""
+    about = f"\n   {' '.join(eatery.about.split())}" if eatery.about else ""
+    return f"{_one_line(eatery.name)}（{eatery.kind}{away}{closed}）{about}"
 
 
 def _one_line(name: str) -> str:
@@ -178,5 +180,6 @@ def _how_to_recommend(count: int) -> str:
         f"這一題回答 150 到 260 字。推薦{many}：店名照名單講（可以省掉分店名），"
         "說出是哪一類的，例如在地人常吃的、現在很熱門的；必吃的是什麼、過去要多久；"
         "他和別人一起的話，說哪一家適合他們、為什麼。像熟門熟路的朋友在講，不要每家都用同一個句型。"
-        "資料沒寫的菜名、價錢、營業時間都不要講；寫了現在沒開或今天公休的，不要推薦。\n" + _ASK_BACK
+        "資料沒寫的菜名、價錢、營業時間都不要講；寫了現在沒開或今天公休的，不要推薦；都沒開就直說。\n"
+        + _ASK_BACK
     )

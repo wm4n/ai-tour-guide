@@ -39,7 +39,7 @@ class FakeEateries:
         self.found, self.error = found, error
         self.calls = []
 
-    async def find(self, kinds, here, *, driving=False, place=None):
+    async def find(self, kinds, here, *, driving=False, place=None, now=None):
         self.calls.append(([kind.query for kind in kinds], here, driving, place))
         if self.error:
             raise self.error

@@ -10,11 +10,13 @@ import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 
 from buddy_host.places.fetch import RetryingHttp
 from buddy_host.places.geo import haversine_m
 from buddy_host.places.google_allowance import GoogleAllowance
 from buddy_host.places.models import Location
+from buddy_host.places.opening_hours import open_at
 from buddy_host.places.taiwan import is_county, is_district
 
 logger = logging.getLogger(__name__)
@@ -25,7 +27,13 @@ ROUTE_TIMEOUT_S = 2.5
 MAX_SEARCHES = 4
 MAX_PICKS = 4
 SUMMARY_CHARS = 900
+ABOUT_CHARS = 450
+_GETTING_THERE = timedelta(minutes=15)  # 走到的時候要還開著
+# 介紹一段講一家：「**店名** [0] (4.1★ … 營業時間) 是……」，[0] 是清單上的第幾家
+_ABOUT_RE = re.compile(r"\s*\*\*.+?\*\*\s*\[(\d+)\]")
+_LINK_RE = re.compile(r"\s*·?\s*https?://[^\s)]+")
 _DECIMALS = 4  # 送出去的位置約 11 公尺一格
+_SOURCE_RE = re.compile(r"\s*-\s*Google Maps\s*$")  # 店名後面帶的來源；畫面上另外標示
 _CITATION_RE = re.compile(r"\s*\[\d+(?:\s*,\s*\d+)*\]")
 
 
@@ -46,12 +54,15 @@ class Eatery:
     lat: float
     lon: float
     minutes: int | None = None  # 從他那裡過去；沒查到是 None
+    about: str = ""  # Google 寫的介紹：評分、營業時間、招牌
+    open: bool | None = None  # 現在過去有沒有開；不知道是 None
 
 
 @dataclass(frozen=True)
 class Eateries:
     eateries: tuple[Eatery, ...]  # 可以推薦的
-    notes: tuple[tuple[str, str], ...] = field(default=())  # 每一類：說法、Google 整理的一段介紹
+    # 分不出哪一段在講哪一家時才有：（類別的說法，整段介紹）
+    notes: tuple[tuple[str, str], ...] = field(default=())
     driving: bool = False
     elsewhere: bool = False  # 都在他說的那個地方，不在他身邊
 
@@ -62,11 +73,12 @@ class _Reach:
     bias_m: float
     straight_m: float  # 直線超過這麼遠的不要
     unknown_m: float  # 查不到要多久時，這麼近才留
+    near_m: float  # 這麼近的先推薦
     minutes: int
 
 
-_WALK = _Reach("WALK", 800, 1500, 800, 25)
-_DRIVE = _Reach("DRIVE", 3000, 6000, 6000, 30)
+_WALK = _Reach("WALK", 800, 1500, 800, 600, 25)
+_DRIVE = _Reach("DRIVE", 3000, 6000, 6000, 3000, 30)
 _DISTRICT_BIAS_M = 30_000  # 他說了鄉鎮市區：同名的有好幾個，偏向近的
 _SAME_SPOT_M = 2000  # 查到的店互相這麼近，那個地名才是真的有那個地方
 
@@ -84,6 +96,7 @@ class EateryFinder:
         *,
         driving: bool = False,
         place: str | None = None,
+        now: datetime | None = None,
     ) -> Eateries | None:
         """`place`：他說的、不像是這裡的地名；店真的都在那裡，才不限離他多遠。
         沒有查到能推薦的是 None。"""
@@ -96,13 +109,16 @@ class EateryFinder:
         else:
             bias_m = _DISTRICT_BIAS_M if place and is_district(place) else reach.bias_m
         found = await asyncio.gather(*(self._search(kind, here, bias_m) for kind in kinds))
-        groups = [eateries for eateries, _ in found]
+        arrival = now and now + _GETTING_THERE
+        groups = [
+            [replace(e, open=open_at(e.about, arrival) if arrival else None) for e in eateries]
+            for eateries, _ in found
+        ]
         there = _at_the_place(groups, here, reach, place) if place else None
         elsewhere = there is not None
-        groups = there or [
-            [e for e in eateries if _away(here, e) <= reach.straight_m] for eateries in groups
-        ]
-        picked = _take_turns(groups)
+        groups = there or [_nearer_first(here, eateries, reach) for eateries in groups]
+        # 現在沒開的排最後
+        picked = _take_turns([sorted(g, key=lambda e: e.open is False) for g in groups])
         near = [e for e in picked if _away(here, e) <= reach.straight_m]
         if near and self._allowance.take(len(near)):
             minutes = await asyncio.gather(*(self._minutes(here, e, reach) for e in near))
@@ -134,9 +150,7 @@ class EateryFinder:
             body["locationBias"] = {"circle": {"center": center, "radiusMeters": bias_m}}
         try:
             data = await self._post("searchText", body, SEARCH_TIMEOUT_S)
-            eateries = [e for p in data.get("places") or () if (e := _eatery(p, kind.label))]
-            summary = _CITATION_RE.sub("", str(data.get("summary") or "")).strip()
-            return eateries, summary[:SUMMARY_CHARS]
+            return _with_about(data, kind.label)
         except Exception as error:  # 一類查不到，用其他類
             logger.warning("查店家失敗：%s", _what(error))
             return [], ""
@@ -180,10 +194,26 @@ def _what(error: Exception) -> str:
     return f"{type(error).__name__} {status}" if status else type(error).__name__
 
 
+def _with_about(data: dict, kind: str) -> tuple[list[Eatery], str]:
+    """（店家，分不出在講哪一家時的整段介紹）。"""
+    summary = str(data.get("summary") or "")
+    about = {
+        int(match[1]): _CITATION_RE.sub("", _LINK_RE.sub("", part)).replace("**", "").strip()
+        for part in re.split(r"\n\s*\n", summary)
+        if (match := _ABOUT_RE.match(part))
+    }
+    eateries = [
+        replace(e, about=about.get(index, "")[:ABOUT_CHARS])
+        for index, place in enumerate(data.get("places") or ())
+        if (e := _eatery(place, kind))
+    ]
+    return eateries, "" if about else _CITATION_RE.sub("", summary).strip()[:SUMMARY_CHARS]
+
+
 def _eatery(place: dict, kind: str) -> Eatery | None:
     try:
         url = place["googleMapsLinks"]["placeUrl"]
-        name = place["attribution"]["title"].strip()
+        name = _SOURCE_RE.sub("", place["attribution"]["title"]).strip()
         at = place["location"]
         made = Eatery(
             str(place["id"]), name, url, kind, float(at["latitude"]), float(at["longitude"])
@@ -195,12 +225,16 @@ def _eatery(place: dict, kind: str) -> Eatery | None:
 
 
 def _take_turns(groups: Sequence[Sequence[Eatery]]) -> list[Eatery]:
-    """各類輪流取，才不會四家都是同一類。"""
+    """各類輪流取，才不會四家都是同一類；別類已經取走的，換那一類的下一家。"""
     picked: dict[str, Eatery] = {}
-    for turn in range(max(map(len, groups), default=0)):
+    while len(picked) < MAX_PICKS:
+        before = len(picked)
         for group in groups:
-            if turn < len(group) and len(picked) < MAX_PICKS:
-                picked.setdefault(group[turn].id, group[turn])
+            fresh = next((e for e in group if e.id not in picked), None)
+            if fresh and len(picked) < MAX_PICKS:
+                picked[fresh.id] = fresh
+        if len(picked) == before:
+            break
     return list(picked.values())
 
 
@@ -214,8 +248,11 @@ def _at_the_place(
     found = {e.id: e for group in groups for e in group}
     if sum(_away(here, e) <= reach.straight_m for e in found.values()) * 2 >= len(found):
         return None
-    if is_district(place):
+    if is_county(place):
         return [list(group) for group in groups]
+    if is_district(place):  # 同名的（台北的公館、苗栗的公館）：近的那裡有，就不要遠的
+        near = [[e for e in g if _away(here, e) <= _DISTRICT_BIAS_M] for g in groups]
+        return near if any(near) else [list(group) for group in groups]
     spots = [
         {
             other.id
@@ -228,6 +265,12 @@ def _at_the_place(
     if len(spot) < 3 or len(spot) * 2 < len(found):
         return None
     return [[e for e in group if e.id in spot] for group in groups]
+
+
+def _nearer_first(here: Location, eateries: Sequence[Eatery], reach: _Reach) -> list[Eatery]:
+    """太遠的不要。Google 照熱門排，不看遠近：近的先，其餘照它的順序。"""
+    within = [e for e in eateries if _away(here, e) <= reach.straight_m]
+    return sorted(within, key=lambda e: _away(here, e) > reach.near_m)
 
 
 def _away(here: Location, eatery: Eatery) -> float:

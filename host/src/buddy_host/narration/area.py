@@ -52,7 +52,7 @@ def area_story(
         return None
     return Candidate(
         min(left, key=lambda id: len((told or {}).get(id, ()))),
-        f"{_town(district)}一帶",
+        f"{town_of(district)}一帶",
         location.lat,
         location.lon,
         wiki_extract=district.article or district.background,
@@ -87,19 +87,24 @@ def split_title(text: str) -> tuple[str | None, str]:
     return (title if 0 < len(title) <= _TITLE_CHARS else None), story
 
 
-def _town(district: District) -> str:
+def town_of(district: District) -> str:
     return district.town or district.name
 
 
 def title_of(district: District, title: str | None) -> str:
     """清單上分得出是哪一段：「大同區：河邊的茶行」。"""
-    return f"{_town(district)}：{title}" if title else f"{_town(district)}一帶"
+    return f"{town_of(district)}：{title}" if title else f"{town_of(district)}一帶"
+
+
+def names_the_area(script: str, district: District) -> bool:
+    town = town_of(district)
+    short = town[:-1] if len(town) > 2 else town
+    return short.replace("臺", "台") in script[:_OPENING_CHARS].replace("臺", "台")
 
 
 def with_area_name(script: str, district: District) -> str:
     """開頭沒講到是哪一區的補一句；說「大同」也算。"""
-    town = _town(district)
-    short = town[:-1] if len(town) > 2 else town
-    if not script or short.replace("臺", "台") in script[:_OPENING_CHARS].replace("臺", "台"):
+    town = town_of(district)
+    if not script or names_the_area(script, district):
         return script
     return f"跟你說說{town}的故事。\n\n{script}"

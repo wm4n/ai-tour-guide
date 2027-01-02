@@ -13,6 +13,7 @@ from buddy_host.narration.prompt import (
     load_persona,
     script_chars,
 )
+from buddy_host.narration.storytelling import HOOK, SETTLE, STILL_THERE
 from buddy_host.narration.traveler import Companions, TravelerContext
 from buddy_host.places.district import District
 from buddy_host.places.models import Candidate
@@ -74,7 +75,7 @@ def test_direction_and_distance_are_left_out_because_he_will_have_moved_on():
 def test_enough_material_asks_for_one_complete_story():
     request = build_script_request("p", ctx())
 
-    assert "280" in request.prompt and "410" in request.prompt
+    assert "300" in request.prompt and "440" in request.prompt
     assert "一個故事" in request.prompt
     assert "略過" not in request.prompt
     assert "只輸出" in request.prompt
@@ -100,7 +101,7 @@ def test_the_expected_length_is_the_one_in_the_prompt():
 
 def test_the_length_fits_the_seconds_at_the_measured_speed():
     # 1.0 倍實測每秒 4.6 字（含標點與停頓）；換語速時要重量、一起改
-    for brief, seconds in ((False, (60, 90)), (True, (30, 45))):
+    for brief, seconds in ((False, (65, 95)), (True, (35, 50))):
         low, high = script_chars(ctx(), brief)
 
         assert (low / 4.6, high / 4.6) == pytest.approx(seconds, abs=1)
@@ -109,13 +110,13 @@ def test_the_length_fits_the_seconds_at_the_measured_speed():
 def test_a_brief_version_can_be_asked_for():
     request = build_script_request("p", ctx(), brief=True)
 
-    assert "410" not in request.prompt and "205" in request.prompt
+    assert "440" not in request.prompt and "230" in request.prompt
 
 
 def test_little_material_is_looked_up_and_may_be_skipped():
     request = build_script_request("p", ctx(wiki_extract="一間小廟。"))
 
-    assert "410" not in request.prompt and "205" in request.prompt
+    assert "440" not in request.prompt and "230" in request.prompt
     assert "上網" in request.prompt
     assert "略過" in request.prompt
 
@@ -127,6 +128,27 @@ def test_the_opening_is_assigned_and_recent_ones_are_shown():
 
     assert "從一個畫面開始。" in request.prompt
     assert "從前有座橋。" in request.prompt and "橋還在。" in request.prompt
+
+
+def test_the_last_sentence_is_assigned():
+    prompt = build_script_request("p", ctx(), closing=STILL_THERE).prompt
+
+    assert STILL_THERE in prompt and HOOK not in prompt
+
+
+def test_something_left_unsaid_comes_with_its_answer_when_there_is_room_for_it():
+    prompt = build_script_request("p", ctx(), closing=HOOK).prompt
+    assert HOOK in prompt and "補充" in prompt.splitlines()[-1]
+
+    for context, brief in ((ctx(), True), (ctx(wiki_extract="一間小廟。"), False)):
+        short = build_script_request("p", context, closing=HOOK, brief=brief).prompt
+        assert "補充" not in short and SETTLE in short
+
+
+def test_openings_are_asked_for_next_to_the_script():
+    prompt = build_script_request("p", ctx(), intros="另外寫兩句開場。").prompt
+
+    assert "另外寫兩句開場。" in prompt and "開場" in prompt.splitlines()[-1]
 
 
 def test_phrases_he_is_tired_of_are_never_quoted_to_claude():
@@ -246,7 +268,7 @@ def test_the_district_does_not_count_as_material_about_the_place():
     request = build_script_request("p", ctx(wiki_extract="一間小廟。", district=WANHUA))
 
     assert request.allowed_tools == WEB_TOOLS
-    assert "205" in request.prompt
+    assert "230" in request.prompt
 
 
 def test_the_listener_is_told_early_which_place_it_is():

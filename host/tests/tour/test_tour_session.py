@@ -2327,6 +2327,40 @@ async def test_a_question_can_interrupt_a_story_from_the_list(tmp_path):
     assert session.interrupted_story(old.id, 31.5).heard == "舊的的稿子"
 
 
+async def test_a_question_during_the_story_knows_which_opening_he_heard(tmp_path):
+    session = TourSession(FakePreparer(tmp_path))
+    session.start(fix())
+    await session.wait_idle()
+    session._publish(
+        dataclasses.replace(
+            narration("A", tmp_path),
+            script="前半段。後半段。",
+            audio_seconds=10.0,
+            links=(StoryLink("@near", "這附近的A。"), StoryLink("@far", "在台北市區的A。")),
+            extra="那是鐵味。",
+        )
+    )
+
+    story = session.interrupted_story("wiki:A", 5, after="@near")
+    assert (story.heard, story.rest) == ("這附近的A。\n\n前半段。", "後半段。")
+    assert story.extra == "那是鐵味。"
+    assert session.interrupted_story("wiki:A", 5).heard == "前半段。"  # 舊 App 沒說
+
+
+async def test_where_he_was_in_a_story_from_the_list_does_not_count_its_intro(tmp_path):
+    shelf = StoryShelf()
+    item = dataclasses.replace(narration("A", tmp_path), script="前半段。後半段。")
+    story = shelf.put(item, (), 0.0)
+    shelf._stories["wiki:A"] = dataclasses.replace(
+        story, intro="在台北市區的A。", lead_seconds=3.0, audio_seconds=13.0
+    )
+    session = TourSession(FakePreparer(tmp_path), shelf=shelf)
+
+    assert session.interrupted_story(story.id, 2).heard == "在台北市區的A。"
+    assert session.interrupted_story(story.id, 8).heard == "在台北市區的A。\n\n前半段。"
+    assert session.interrupted_story(story.id, 0).heard == ""
+
+
 async def test_a_skipped_story_is_gone_but_not_remembered_as_told(tmp_path):
     journey = JourneyMemory(None)
     session = TourSession(FakePreparer(tmp_path, [["A"]]), journey=journey)
@@ -2357,14 +2391,19 @@ async def test_a_story_heard_in_the_old_voice_counts_for_the_new_recording(tmp_p
 
 async def test_hearing_an_older_script_leaves_the_rewritten_one_on_the_list(tmp_path):
     shelf, journey = StoryShelf(), JourneyMemory(None)
-    old = shelf.put(narration("A", tmp_path), (), 0.0)
+    first = dataclasses.replace(narration("A", tmp_path), extra="那是鐵味。")
+    old = shelf.put(first, (), 0.0)
     new = shelf.put(dataclasses.replace(narration("A", tmp_path), script="重寫過"), (), 1.0)
     session = TourSession(FakePreparer(tmp_path), journey=journey, shelf=shelf)
+
+    session.start(fix())
+    await session.wait_idle()
 
     assert session.mark_played(old.id)
 
     assert shelf.find("wiki:A") == new
     assert journey.told_before() == {"wiki:A": ("A的稿子",)}
+    assert journey.last_told().extra == "那是鐵味。"  # 他問的是聽到的那一份
 
 
 async def test_a_story_heard_on_this_trip_is_not_prepared_again_after_resuming(tmp_path):

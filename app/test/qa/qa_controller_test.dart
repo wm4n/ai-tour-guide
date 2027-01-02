@@ -954,7 +954,11 @@ void main() {
       await h.settle();
 
       // 從被打斷那一句的開頭接著播，所以他聽過的是到那裡為止
-      const interrupted = (id: 'A', at: Duration(milliseconds: 1500));
+      const interrupted = (
+        id: 'A',
+        at: Duration(milliseconds: 1500),
+        after: null,
+      );
       expect(h.qaApi.interrupted.first, isNull);
       expect(h.qaApi.interrupted.sublist(1), everyElement(interrupted));
       expect(h.qaApi.interrupted, hasLength(3));

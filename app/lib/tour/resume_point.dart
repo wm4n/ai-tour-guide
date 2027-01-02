@@ -25,3 +25,14 @@ Duration resumePoint(Duration position, List<double> unitStarts) {
 
 Duration _seconds(double value) =>
     Duration(microseconds: (value * Duration.microsecondsPerSecond).round());
+
+/// 後面補的安靜也算一個單位：安靜時來電，結束後不必重播最後一句。
+List<double> withEnd(List<double> unitStarts, Duration? end) =>
+    end == null || unitStarts.isEmpty
+    ? unitStarts
+    : [
+        ...unitStarts,
+        // 故事的最後一個字一直到 end：不像句子之間前面就有安靜
+        (end + _silenceBeforeSentence).inMicroseconds /
+            Duration.microsecondsPerSecond,
+      ];

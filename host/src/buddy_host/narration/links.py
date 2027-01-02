@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from buddy_host.narration.asides import is_label
 from buddy_host.narration.freshness import says_just_now
 
 MAX_LINKS = 2
@@ -111,7 +112,9 @@ def split_links(text: str, earlier: Sequence[EarlierStory]) -> tuple[str, tuple[
         written = line[marker.end() :]
         if not written.strip(_WRAPPING):  # 句子寫在下一行
             following = next((n for n, text in enumerate(lines) if text.strip()), None)
-            if following is not None and _MARKER_RE.match(lines[following]) is None:
+            if following is not None and not (
+                _MARKER_RE.match(lines[following]) or is_label(lines[following])
+            ):
                 below = lines[following]
                 if says_just_now(below) or len(below.strip()) <= _NOTHING_CHARS:
                     written = below

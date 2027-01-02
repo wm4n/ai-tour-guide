@@ -26,6 +26,7 @@ from buddy_host.narration.traveler import Companions, TravelerContext, TravelMod
 from buddy_host.places.district import District
 from buddy_host.places.models import Candidate, Location
 from buddy_host.places.ranking import Ranked
+from buddy_host.places.whereabouts import Whereabouts
 from buddy_host.places.wikipedia import WikiArticle, WikiHit
 from buddy_host.speech.pipeline import ChunkResult, SpeechResult
 from buddy_host.tour.journey import JourneyMemory
@@ -98,7 +99,16 @@ class FakeSpeech:
         return SpeechResult(np.full(self.seconds * 1000, 0.1, dtype=np.float32), 1000, [], 0.5)
 
 
-def make(tmp_path: Path, candidates, wiki=None, llm=None, speech=None, limit=2, voice_key=None):
+def make(
+    tmp_path: Path,
+    candidates,
+    wiki=None,
+    llm=None,
+    speech=None,
+    limit=2,
+    voice_key=None,
+    whereabouts=None,
+):
     persona = tmp_path / "buddy.md"
     tmp_path.mkdir(exist_ok=True)
     persona.write_text("你是小花。", encoding="utf-8")
@@ -116,6 +126,7 @@ def make(tmp_path: Path, candidates, wiki=None, llm=None, speech=None, limit=2, 
         persona_path=persona,
         out_dir=tmp_path / "out",
         limit=limit,
+        whereabouts=whereabouts,
         **({"voice_key": voice_key} if voice_key else {}),
     )
     return preparer, parts
@@ -718,6 +729,57 @@ async def test_links_keep_their_own_audio_when_one_could_not_be_voiced(tmp_path)
 
     [again] = await preparer.prepare(HERE, earlier=both)
     assert again.links == (link,)
+
+
+NEAR = "這附近的霞海城隍廟，門口那盞燈從來不關。"
+FAR = "在台北市區，離大橋頭站走路大概十分鐘，有間霞海城隍廟。"
+WRITTEN = f"這是故事。\n\n補充：燈是老闆娘點的。\n近開場：{NEAR}\n遠開場：{FAR}"
+
+
+class FakeWhereabouts:
+    def __init__(self):
+        self.asked = []
+
+    async def of(self, place):
+        self.asked.append(place.name)
+        return Whereabouts("在台北市區", ("離捷運大橋頭站走路大概十分鐘",))
+
+
+async def test_openings_become_their_own_audio_and_the_answer_is_kept_unsaid(tmp_path):
+    preparer, parts = make(
+        tmp_path, [osm("霞海城隍廟", 100)], llm=FakeLlm(WRITTEN), whereabouts=FakeWhereabouts()
+    )
+
+    [made] = await preparer.prepare(HERE)
+
+    assert made.script.endswith("這是故事。") and "補充" not in made.script
+    assert made.extra == "燈是老闆娘點的。"
+    assert [(link.after, link.line) for link in made.links] == [("@near", NEAR), ("@far", FAR)]
+    assert parts["speech"].texts[1:] == [NEAR, FAR]
+    assert "離捷運大橋頭站走路大概十分鐘" in parts["llm"].requests[0].prompt
+    assert len(parts["llm"].requests) == 1
+
+    again, others = make(tmp_path, [osm("霞海城隍廟", 100)])
+    assert await again.prepare(HERE) == [made]
+    assert others["llm"].requests == []
+
+
+async def test_without_a_lookup_an_opening_cannot_claim_a_landmark(tmp_path):
+    preparer, _ = make(tmp_path, [osm("霞海城隍廟", 100)], llm=FakeLlm(WRITTEN))
+
+    [made] = await preparer.prepare(HERE)
+
+    assert [link.after for link in made.links] == ["@near"]
+
+
+async def test_the_next_story_sees_how_the_last_one_was_opened(tmp_path):
+    places = [osm("霞海城隍廟", 100), osm("B", 200)]
+    preparer, parts = make(tmp_path, places, llm=FakeLlm(WRITTEN))
+
+    await preparer.prepare(HERE)
+
+    assert NEAR not in parts["llm"].requests[0].prompt
+    assert NEAR in parts["llm"].requests[1].prompt
 
 
 async def test_a_script_that_still_says_just_now_is_never_reused(tmp_path):
@@ -1581,7 +1643,7 @@ async def test_after_a_slow_synthesis_the_next_script_is_brief(tmp_path):
         [made] = await preparer.prepare(HERE, exclude_ids=done)
         done.add(made.candidate_id)
 
-    assert ["410" in r.prompt for r in parts["llm"].requests] == [True, False, True]
+    assert ["440" in r.prompt for r in parts["llm"].requests] == [True, False, True]
 
 
 async def test_a_brief_script_is_measured_against_the_brief_length(tmp_path):
@@ -1869,9 +1931,11 @@ def brand(name, north_m):
     return osm(name, north_m, tourism="", brand=name, shop="convenience", start_date="2020")
 
 
-def make_area(tmp_path, candidates, *, limit=2, articles=None, llm=None):
+def make_area(tmp_path, candidates, *, limit=2, articles=None, llm=None, whereabouts=None):
     wiki = FakeWiki({"大同區": "大同區舊名大稻埕。" * 60, **(articles or {})})
-    preparer, parts = make(tmp_path, candidates, wiki, llm=llm, limit=limit)
+    preparer, parts = make(
+        tmp_path, candidates, wiki, llm=llm, limit=limit, whereabouts=whereabouts
+    )
     parts["overpass"].areas = TAIPEI_TATUNG
     return preparer, parts
 
@@ -1888,6 +1952,20 @@ async def test_where_there_is_nothing_the_area_has_a_story(tmp_path):
     assert (item.candidate_id, item.name) == (f"{TATUNG_ID}:0", "大同區一帶")
     assert (item.lat, item.lon) == (HERE.lat, HERE.lon)
     assert "大稻埕" in parts["llm"].requests[0].prompt
+
+
+async def test_an_opening_for_the_area_never_sends_out_where_he_is(tmp_path):
+    where = FakeWhereabouts()
+    near, far = "這附近的大同區，以前滿街都是茶香。", "在台北市區的大同區，以前滿街都是茶香。"
+    llm = FakeLlm(f"題目：河邊的茶行\n這是大同區的故事。\n近開場：{near}\n遠開場：{far}")
+    preparer, parts = make_area(tmp_path, [], llm=llm, whereabouts=where)
+
+    [made] = await preparer.prepare(HERE)
+
+    assert where.asked == []
+    assert "在台北市區。" in parts["llm"].requests[0].prompt
+    assert (made.name, made.script) == ("大同區：河邊的茶行", "這是大同區的故事。")
+    assert [link.line for link in made.links] == [near, far]
 
 
 async def test_places_with_a_story_leave_no_room_for_the_area(tmp_path):
@@ -2218,3 +2296,13 @@ async def test_raising_the_limit_while_a_story_is_being_made_is_not_lost(tmp_pat
     assert session.stopped_reason is None
     assert {event.name for event in session.narrations_after(0)} == {"甲", "乙"}
     assert journey.llm_calls == 2
+
+
+async def test_the_kept_answer_belongs_to_the_version_that_is_told(tmp_path):
+    first = "這個視頻很有名。\n\n那口井後來封了，原因沒幾個人知道。\n補充：井是颱風封的。"
+    second = "這個影片很有名。\n\n門口那盞燈從來不關，理由很特別。\n補充：燈是老闆娘點的。"
+    preparer, _ = make(tmp_path, [osm("霞海城隍廟", 100)], llm=ScriptedLlm(first, second))
+
+    [made] = await preparer.prepare(HERE)
+
+    assert "那盞燈" in made.script and made.extra == "燈是老闆娘點的。"

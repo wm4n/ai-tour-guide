@@ -123,16 +123,28 @@ class OverpassClient:
         return [element["tags"] for element in elements]
 
     async def _fetch(self, query: str) -> list[dict]:
-        last = len(self._urls) - 1
-        for i, url in enumerate(self._urls):
-            try:
-                # 最後一站才做完整退避；前面的站失敗就直接換站
-                response = await self._http.request(
-                    "POST", url, data={"data": query}, backoff=None if i == last else ()
-                )
-                response.raise_for_status()
-                return response.json().get("elements", [])
-            except httpx2.HTTPError:
-                if i == last:
-                    raise
-        raise AssertionError("unreachable")
+        return await fetch_elements(self._http, query, self._urls)
+
+
+async def fetch_elements(
+    http: RetryingHttp,
+    query: str,
+    urls: tuple[str, ...] = OVERPASS_URLS,
+    *,
+    site_timeout_s: float | None = None,
+) -> list[dict]:
+    """`site_timeout_s`：一站最多等多久；趕時間的查詢用，不讓一個沒反應的站把時間用完。"""
+    last = len(urls) - 1
+    limit = {} if site_timeout_s is None else {"timeout": site_timeout_s}
+    for i, url in enumerate(urls):
+        try:
+            # 最後一站才做完整退避；前面的站失敗就直接換站
+            response = await http.request(
+                "POST", url, data={"data": query}, backoff=None if i == last else (), **limit
+            )
+            response.raise_for_status()
+            return response.json().get("elements", [])
+        except httpx2.HTTPError:
+            if i == last:
+                raise
+    raise AssertionError("unreachable")

@@ -1,6 +1,7 @@
 """還沒聽的故事：準備好、但 App 還沒播完過的介紹，讓使用者之後可以點來聽。
 
 - 發布一段就放上來，同一個地方只留最新的一份；App 回報播完就拿掉。
+- 離開之後才聽，所以錄音前面接上遠開場（講的是哪裡、大概在什麼地方）。
 - 錄音另存一份：下次路過重寫稿子時，介紹快取裡的舊錄音會先刪掉。
 - 跨趟、跨主機重啟都在（`~/.buddy-host/shelf/`，看得出走過哪裡，不入 repo）。
   `folder=None` 只存在記憶體裡（重播模式），直接用原本的錄音。
@@ -12,15 +13,20 @@ import json
 import logging
 import shutil
 import time
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 
 from buddy_host.files import replacing
+from buddy_host.narration.asides import FAR
+from buddy_host.narration.links import StoryLink
 from buddy_host.narration.preparer import PreparedNarration
+from buddy_host.speech.units import unit_starts as starts_in
 
 logger = logging.getLogger(__name__)
 
 KEPT_FOR_S = 30 * 24 * 3600.0
+INTRO_GAP_S = 0.75  # 和 App 接銜接句時停的一樣久
 
 
 @dataclass(frozen=True)
@@ -33,10 +39,14 @@ class Story:
     audio_seconds: float
     unit_starts: tuple[float, ...]
     ready_at: float
+    extra: str = ""  # 同 `PreparedNarration.extra`
+    intro: str = ""  # 錄音前面接的那一句
+    lead_seconds: float = 0.0  # 故事從錄音的第幾秒開始
 
 
-def story_id(item: PreparedNarration) -> str:
-    text = json.dumps([item.candidate_id, item.script, item.voice], ensure_ascii=False)
+def story_id(item: PreparedNarration, intro: str = "") -> str:
+    parts = [item.candidate_id, item.script, item.voice, *([intro] if intro else [])]
+    text = json.dumps(parts, ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:20]
 
 
@@ -50,7 +60,25 @@ def _story_from(data: dict) -> Story:
         float(data["audio_seconds"]),
         tuple(float(start) for start in data["unit_starts"]),
         float(data["ready_at"]),
+        # 舊檔案沒有這幾個欄位
+        str(data.get("extra", "")),
+        str(data.get("intro", "")),
+        float(data.get("lead_seconds", 0.0)),
     )
+
+
+def _join(first: Path, second: Path, out: Path) -> float:
+    """兩段錄音接在一起、中間停一下；回傳第二段從第幾秒開始。格式不同就丟 `wave.Error`。"""
+    with wave.open(str(first)) as a, wave.open(str(second)) as b:
+        if a.getparams()[:3] != b.getparams()[:3]:
+            raise wave.Error("兩段錄音的格式不同")
+        gap = round(INTRO_GAP_S * a.getframerate())
+        with wave.open(str(out), "wb") as joined:
+            joined.setparams(a.getparams())
+            joined.writeframes(a.readframes(a.getnframes()))
+            joined.writeframes(bytes(gap * a.getsampwidth() * a.getnchannels()))
+            joined.writeframes(b.readframes(b.getnframes()))
+        return (a.getnframes() + gap) / a.getframerate()
 
 
 class StoryShelf:
@@ -66,9 +94,8 @@ class StoryShelf:
         return self._folder / "stories.json" if self._folder else None
 
     def put(self, item: PreparedNarration, unit_starts: tuple[float, ...], now: float) -> Story:
-        id = story_id(item)
-        story = Story(
-            id,
+        story = self._with_intro(item, now) or Story(
+            (id := story_id(item)),
             item.candidate_id,
             item.name,
             item.script,
@@ -76,6 +103,7 @@ class StoryShelf:
             item.audio_seconds,
             tuple(unit_starts),
             now,
+            item.extra,
         )
         old = self._stories.pop(story.place, None)
         self._stories[story.place] = story
@@ -123,6 +151,34 @@ class StoryShelf:
             if now - story.ready_at <= KEPT_FOR_S and story.wav.is_file()
         ]
         return sorted(listed, key=lambda story: story.ready_at, reverse=True)
+
+    def _with_intro(self, item: PreparedNarration, now: float) -> Story | None:
+        """前面接上遠開場的那一份；沒有那一句、或接不起來是 None（直接講故事）。"""
+        far: StoryLink | None = next((link for link in item.links if link.after == FAR), None)
+        if far is None or self._folder is None:
+            return None
+        id = story_id(item, far.line)
+        kept = self._folder / f"{id}.wav"
+        try:
+            self._folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with replacing(kept) as temp:
+                lead = _join(far.wav_path, item.wav_path, temp)
+        except (OSError, EOFError, wave.Error):
+            logger.exception("開場接不上，直接講故事：%s", item.name)
+            return None
+        return Story(
+            id,
+            item.candidate_id,
+            item.name,
+            item.script,
+            kept,
+            round(lead + item.audio_seconds, 2),
+            starts_in(kept),
+            now,
+            item.extra,
+            far.line,
+            round(lead, 2),
+        )
 
     def _keep(self, wav: Path, id: str) -> Path:
         if self._folder is None:

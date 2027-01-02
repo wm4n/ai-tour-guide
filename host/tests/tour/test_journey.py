@@ -188,7 +188,19 @@ def test_last_told_is_the_most_recent_narration_that_finished_playing(tmp_path):
     journey.record_told(T0 + 60, "wiki:A", "A", "A 的稿子")
     journey.record_told(T0 + 600, "wiki:B", "B", "B 的稿子")
 
-    assert journey.last_told() == ("B", "B 的稿子")
+    assert journey.last_told()[:2] == ("B", "B 的稿子")
+
+
+def test_what_the_story_left_unsaid_is_remembered_across_a_restart(tmp_path):
+    path = tmp_path / "journey.json"
+    journey = JourneyMemory(path)
+    journey.begin(T0)
+    journey.record_told(T0 + 60, "wiki:A", "A", "稿", extra="那是鐵味。")
+
+    assert JourneyMemory(path).last_told() == ("A", "稿", "那是鐵味。")
+
+    journey.record_heard(T0 + 90, "wiki:B", "B", "稿", extra="那是海。")
+    assert journey.last_told() == ("B", "稿", "那是海。")
 
 
 def test_last_told_is_clipped_like_the_rest_of_the_summary(tmp_path):
@@ -196,7 +208,7 @@ def test_last_told_is_clipped_like_the_rest_of_the_summary(tmp_path):
     journey.begin(T0)
     journey.record_told(T0 + 60, "wiki:A", "A", "一二三四五六七八九十十一十二")
 
-    name, script = journey.last_told()
+    name, script, _ = journey.last_told()
 
     assert name == "A"
     assert len(script) == 10 and script.endswith("…")
@@ -361,11 +373,11 @@ def test_a_story_just_heard_from_the_list_is_what_more_refers_to(tmp_path):
     journey.begin(T0)
     journey.record_told(T0 + 60, "wiki:A", "A", "A 的稿")
     journey.record_heard(T0 + 90, "wiki:B", "B", "B 的稿")
-    assert journey.last_told() == ("B", "B 的稿")
+    assert journey.last_told()[:2] == ("B", "B 的稿")
     assert journey.last_told(since=T0 + 100) is None
 
     journey.record_told(T0 + 120, "wiki:C", "C", "C 的稿")
-    assert journey.last_told() == ("C", "C 的稿")
+    assert journey.last_told()[:2] == ("C", "C 的稿")
 
     journey.finish(T0 + 200)
     journey.begin(T0 + 9 * HOUR)

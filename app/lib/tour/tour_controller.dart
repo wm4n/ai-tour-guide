@@ -277,7 +277,10 @@ class TourController extends Notifier<TourState> {
   // 這趟自動播完的 → 哪一份稿子、什麼時候播完（新的在後）
   final _heard = <String, ({String? version, DateTime at})>{};
   static const _justHeardFor = Duration(minutes: 30); // 這麼久以內才能說「剛剛」
+  static const _newAreaM = 5000.0; // 離上次交代位置這麼遠，就再交代一次
+  NarrationInfo? _placed; // 這趟最近一次交代「大概在哪裡」的是哪一段
   static const _linkGap = Duration(milliseconds: 750); // 銜接句與故事之間
+  static const _tail = Duration(milliseconds: 1200); // 說完之後留一段安靜
   // 使用者正在發問、等答案或聽答案、試聽、聽清單上的故事：不開始新的主動介紹。
   // 每個占用都會自己放開，所以出發／結束時不歸零：歸零的話，上一趟晚到的放開會扣掉這一趟的
   int _questionHolds = 0;
@@ -333,14 +336,15 @@ class TourController extends Notifier<TourState> {
   PositionFix? get position => _position?.at(_now);
 
   /// 被問題打斷、答完會接著播的介紹，與從哪裡接著播；沒有就是 null。問答要告訴主機他聽到哪裡。
-  ({String id, Duration at})? get interruptedNarration {
+  InterruptedAt? get interruptedNarration {
     final interrupted = _interrupted;
     if (interrupted == null) return null;
-    // 主機只知道故事本身多長：扣掉前面的銜接句
+    // 主機只知道故事本身多長：扣掉前面先說的那一句，另外告訴它是哪一句
     final inStory = interrupted.resumeAt - interrupted.playing.clip.lead;
     return (
       id: interrupted.playing.item.info.id,
       at: inStory.isNegative ? Duration.zero : inStory,
+      after: interrupted.playing.clip.after,
     );
   }
 
@@ -764,6 +768,11 @@ class TourController extends Notifier<TourState> {
     _session++;
     _cancelWatching();
     final stories = ref.read(storiesProvider.notifier);
+    final playing = _playing;
+    if (playing != null && _toldAll(playing)) {
+      playing.finished = true; // 只剩後面的安靜：算聽過
+      _unreportedPlayed[playing.item.info.id] = _now;
+    }
     stories.reportLater(_unreportedPlayed);
     _resetTour();
     state = const TourState();
@@ -1098,18 +1107,28 @@ class TourController extends Notifier<TourState> {
     }
   }
 
-  /// 抓銜接句，抓不到就算了。故事通常不必等它；前一段已經聽完的，這一段隨時會開播，才等一下。
+  /// 抓銜接句與開場句，抓不到就算了。先抓現在開播會用到的那一句，只等它一下；其他的慢慢抓。
   Future<void> _downloadLinks(String id, _Audio audio) async {
     final info = _queue.firstWhere((item) => item.info.id == id).info;
-    final fetching = _fetchLinks(info, audio);
-    if (info.links.any(_justHeard)) {
+    final first = _openingsFor(info).firstOrNull;
+    final others = [
+      for (final link in info.links)
+        if (link.after != first) link.after,
+    ];
+    final fetching = _fetchLinks(info, audio, [?first]);
+    unawaited(fetching.then((_) => _fetchLinks(info, audio, others)));
+    if (first != null) {
       await fetching.timeout(ref.read(linkWaitProvider), onTimeout: () {});
     }
   }
 
-  Future<void> _fetchLinks(NarrationInfo info, _Audio audio) async {
+  Future<void> _fetchLinks(
+    NarrationInfo info,
+    _Audio audio,
+    List<String> wanted,
+  ) async {
     final id = info.id;
-    for (final NarrationLink(:after) in info.links) {
+    for (final after in wanted) {
       if (!identical(_audio[id], audio)) return; // 開播了，或已經丟掉
       try {
         audio.links[after] = await ref
@@ -1135,14 +1154,41 @@ class TourController extends Notifier<TourState> {
         _since(heard.at) <= _justHeardFor;
   }
 
-  /// 開播時決定：剛聽完的裡面，最近的一段有銜接句就接在前面。
+  /// 現在開播的話，故事前面可以先說哪一句，最合適的在前：剛聽完的裡面最近一段的銜接句，
+  /// 再來是開場句。這趟的第一段、或離上次交代位置已經很遠，才交代大概在哪裡；每段都報會很煩。
+  List<String> _openingsFor(NarrationInfo info) {
+    final has = {for (final link in info.links) link.after};
+    final linked = {
+      for (final link in info.links.where(_justHeard)) link.after,
+    };
+    final placed = _placed;
+    final newArea =
+        placed == null ||
+        haversineM(placed.lat, placed.lon, info.lat, info.lon) > _newAreaM;
+    const near = NarrationLink.near, far = NarrationLink.far;
+    return [
+      ..._heard.keys.toList().reversed.where(linked.contains),
+      ...(newArea ? [far, near] : [near, far]).where(has.contains),
+    ];
+  }
+
+  /// 開播時決定前面接哪一句。
   _Clip _clipFor(QueuedNarration item, _Audio audio) {
+    final clip = _withLink(item, audio);
+    final (:bytes, :end) = withTail(clip.bytes, _tail);
+    return _Clip(
+      bytes,
+      unitStarts: clip.unitStarts,
+      lead: clip.lead,
+      after: clip.after,
+      end: end,
+    );
+  }
+
+  _Clip _withLink(QueuedNarration item, _Audio audio) {
     final story = audio.bytes!;
     final unitStarts = item.info.unitStarts;
-    final usable = {
-      for (final link in item.info.links.where(_justHeard)) link.after,
-    };
-    for (final after in _heard.keys.toList().reversed.where(usable.contains)) {
+    for (final after in _openingsFor(item.info)) {
       final link = audio.links[after];
       if (link == null) continue;
       final joined = joinWav(link, story, gap: _linkGap);
@@ -1391,6 +1437,7 @@ class TourController extends Notifier<TourState> {
     _syncRemote(title: item.info.name);
     final playing = _Playing(item, clip);
     _playing = playing;
+    if (clip.after == NarrationLink.far) _placed = item.info;
     _log.add('play_start', {
       'id': item.info.id,
       'from_ms': start.inMilliseconds,
@@ -1398,14 +1445,15 @@ class TourController extends Notifier<TourState> {
       'after': ?clip.after,
     });
     try {
-      final completed = await ref
+      final played = await ref
           .read(narrationPlayerProvider)
           .play(
             clip.bytes,
             title: item.info.name,
             start: start,
-            unitStarts: clip.unitStarts,
+            unitStarts: withEnd(clip.unitStarts, clip.end),
           );
+      final completed = played || playing.finished;
       _log.add('play_end', {
         'id': item.info.id,
         'completed': completed,
@@ -1448,14 +1496,28 @@ class TourController extends Notifier<TourState> {
     // 已經播完的不用打斷；已經在等著接續的（例如使用者暫停中又問一次）要保留原本的接續點，
     // 這時播放器已經停了，位置不可靠
     if (playing == null || playing.finished || playing.interrupted) return;
-    playing.interrupted = true;
     final player = ref.read(narrationPlayerProvider);
+    if (_toldAll(playing)) {
+      playing.finished = true; // 都講完了，只剩後面的安靜：答完不用再接
+      await player.stop(releaseFocus: false);
+      return;
+    }
+    playing.interrupted = true;
     _interrupted = _Interrupted(
       playing,
       resumePoint(player.position, playing.clip.unitStarts),
     );
     // 不釋放 audio focus：緊接著要念短句、播答案，其他 App 的音量不要在中間跳回來
     await player.stop(releaseFocus: false);
+  }
+
+  /// 故事講完了，只剩後面的安靜。
+  bool _toldAll(_Playing playing) {
+    final end = playing.clip.end;
+    return end != null &&
+        !playing.finished &&
+        !playing.interrupted &&
+        ref.read(narrationPlayerProvider).position >= end;
   }
 
   Future<void> _resumeInterrupted() async {
@@ -1566,6 +1628,7 @@ class TourController extends Notifier<TourState> {
     _setAside.clear();
     _seen.clear();
     _heard.clear();
+    _placed = null;
     _ownChoice.clear();
     _playing = null;
     _interrupted = null;
@@ -1600,6 +1663,7 @@ class _Clip {
     required this.unitStarts,
     this.lead = Duration.zero,
     this.after,
+    this.end,
   });
 
   final Uint8List bytes;
@@ -1610,6 +1674,9 @@ class _Clip {
 
   /// 銜接句接的是哪一段；沒有銜接句是 null。
   final String? after;
+
+  /// 故事講到哪裡結束，之後是安靜；不知道是 null。
+  final Duration? end;
 }
 
 /// 一次播放。每次播放各有一個，旗標與完成訊號不會和下一次混在一起。

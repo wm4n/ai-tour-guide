@@ -130,16 +130,16 @@ def sights_among(elements: Iterable[dict], lat: float, lon: float) -> tuple[Sigh
         if "wikidata" in tags:
             what += "；有維基百科條目"
         groups[_group(tags)].append(Sight(tags.get("name"), what, round(found[0], 1), found[1]))
+    nearest: dict[str, dict[str | int, Sight]] = {}
+    for group, sights in groups.items():
+        first = nearest[group] = {}
+        for sight in sorted(sights, key=lambda sight: sight.distance_m):
+            first.setdefault(sight.name or len(first), sight)
     # 有名的先留名額，多的照一般建築排
-    famous = sorted(groups["known"], key=lambda sight: sight.distance_m)
-    groups["known"] = famous[: LIMITS["known"]]
-    groups["structure"] += famous[LIMITS["known"] :]
-    kept: list[Sight] = []
-    for group, limit in LIMITS.items():
-        nearest: dict[str | int, Sight] = {}
-        for sight in sorted(groups[group], key=lambda sight: sight.distance_m):
-            nearest.setdefault(sight.name or len(nearest), sight)
-        kept += list(nearest.values())[:limit]
+    famous = list(nearest["known"].items())[LIMITS["known"] :]
+    structures = [*nearest["structure"].items(), *famous]
+    nearest["structure"] = dict(sorted(structures, key=lambda item: item[1].distance_m))
+    kept = [s for group, limit in LIMITS.items() for s in list(nearest[group].values())[:limit]]
     return tuple(sorted(kept, key=lambda sight: (sight.name is None, sight.distance_m)))
 
 

@@ -29,11 +29,11 @@ from buddy_host.narration.area import (
     town_of,
     with_area_name,
 )
-from buddy_host.narration.asides import EXTRA, split_asides
+from buddy_host.narration.asides import EXTRA, split_asides, unlabelled_intros
 from buddy_host.narration.freshness import only_for_now, only_today, says_just_now
 from buddy_host.narration.intros import describe_intros, usable_intros
 from buddy_host.narration.links import EarlierStory, StoryLink, split_links, version_of
-from buddy_host.narration.naming import with_name
+from buddy_host.narration.naming import names_the_place, with_name
 from buddy_host.narration.prompt import (
     THIN_FACTS_CHARS,
     ScriptContext,
@@ -689,12 +689,17 @@ class AreaPreparer:
         )
 
     async def _ask(
-        self, request: LlmRequest, min_chars: int, earlier: tuple[EarlierStory, ...]
+        self,
+        request: LlmRequest,
+        min_chars: int,
+        earlier: tuple[EarlierStory, ...],
+        names: Callable[[str], bool],
     ) -> tuple[str, tuple[StoryLink, ...], dict[str, str]]:
         """寫一份稿子，分出銜接句與另外寫的幾行（`asides`），去掉不該念出來的開頭與結尾。
-        `min_chars`：這份稿子的字數下限。"""
+        `min_chars`：這份稿子的字數下限。`names`：這一句有沒有講出是哪裡。"""
         story, links = split_links((await self._llm.run(request)).text, earlier)
         story, said = split_asides(story, min_chars=min_chars)
+        story, said = unlabelled_intros(story, said, min_chars=min_chars, names=names)
         script = without_nagging_end(without_preamble(story))
         if is_skip(script):
             return script, (), {}
@@ -764,13 +769,17 @@ class AreaPreparer:
             self._teller.next_intro_style(trip),
             self._teller.recent_intros(trip),
         )
-        script, links, said = await self._ask(request(intros=intros), min_chars, earlier)
+        names = partial(names_the_place, name=candidate.name)
+        if nearby is not None and district:
+            names = partial(names_the_area, district=district)
+        script, links, said = await self._ask(request(intros=intros), min_chars, earlier, names)
         issues = find_issues(script, self._terms)
         for _ in range(self._max_rewrites):
             if not script or not issues:
                 break
             # 銜接句與開場用第一次寫的：重寫只是換用語。鉤子可能跟著換，答案要用同一次的
-            script, _, again = await self._ask(request(revise=(script, issues)), min_chars, earlier)
+            revised = request(revise=(script, issues))
+            script, _, again = await self._ask(revised, min_chars, earlier, names)
             if EXTRA in again:
                 said[EXTRA] = again[EXTRA]
             issues = find_issues(script, self._terms)
@@ -784,9 +793,6 @@ class AreaPreparer:
         # 一句話不值得再請 Claude 重寫：用語有問題、或以後再用會說錯時間的就不要了
         day = _local_date(traveler)
         today = day or datetime.now().date()
-        names = None
-        if nearby is not None and district:
-            names = partial(names_the_area, district=district)
         opening_lines = [
             line
             for line in usable_intros(said, about, whereabouts, today, names=names)

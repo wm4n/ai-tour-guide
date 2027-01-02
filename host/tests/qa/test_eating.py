@@ -1,7 +1,7 @@
 import asyncio
 import dataclasses
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import pytest
 from test_qa_service import FIX, HERE, TRAVELER, Clock, FakeLlm, FakeNearby, ask_and_wait, make
@@ -270,13 +270,13 @@ def hours(name, text):
 
 
 def test_closed_ones_do_not_count_as_places_to_recommend():
-    shops = [replace(eatery(n), open=n == "甲") for n in "甲乙丙"]
+    shops = tuple(replace(eatery(n), open=n == "甲") for n in "甲乙丙")
 
-    asked = EatsAsked(Eateries(tuple(shops)), fresh=True)
-    none_open = EatsAsked(Eateries(tuple(shops[1:])), fresh=True)
+    some = describe_eats(EatsAsked(Eateries(shops), fresh=True))[0]
+    none = describe_eats(EatsAsked(Eateries(shops[1:]), fresh=True))[0]
 
-    assert not asked.enough and "推薦這一家" in describe_eats(asked)[0]
-    assert not none_open.enough and "都沒開" in describe_eats(none_open)[0]
+    assert "推薦有開的那一家" in some and "不要推薦" in some
+    assert "都沒開" in none and "不要推薦" not in none
 
 
 @pytest.mark.parametrize(
@@ -295,15 +295,15 @@ async def test_whether_it_is_open_now_only_matters_when_he_goes_now(persona, que
     assert eateries.now == now
 
 
-async def test_asking_on_sees_whether_it_is_open_by_then(persona):
+async def test_asking_on_goes_by_the_hours_not_by_whether_it_was_open_then(persona):
     found = Eateries((replace(hours("甲店", "Mon-Sun: 5-9PM"), open=False),))
     service, llm, _ = food(persona, "推薦甲店，有興趣嗎？", "開著。", found=found)
     await ask_and_wait(service, "附近有什麼好吃的", fix=FIX_AT_FOUR)
-    later = replace(FIX_AT_FOUR.traveler, local_time=AT_FOUR + timedelta(minutes=70))
 
-    await ask_and_wait(service, "第一家怎麼樣", fix=replace(FIX_AT_FOUR, traveler=later))
+    await ask_and_wait(service, "第一家怎麼樣", fix=FIX_AT_FOUR)
 
-    assert "沒開" in llm.requests[0].prompt and "現在過去沒開" not in llm.requests[1].prompt
+    assert "現在過去沒開" in llm.requests[0].prompt
+    assert "現在過去沒開" not in llm.requests[1].prompt and "5-9PM" in llm.requests[1].prompt
 
 
 @pytest.mark.parametrize("found", [None, FOUND])

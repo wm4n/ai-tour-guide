@@ -66,11 +66,6 @@ class Eateries:
     driving: bool = False
     elsewhere: bool = False  # 都在他說的那個地方，不在他身邊
 
-    def as_of(self, now: datetime | None) -> "Eateries":
-        """過了一陣子，有沒有開要重算。"""
-        again = (replace(e, open=open_at(e.about, now) if now else None) for e in self.eateries)
-        return replace(self, eateries=tuple(again))
-
 
 @dataclass(frozen=True)
 class _Reach:
@@ -121,6 +116,8 @@ class EateryFinder:
         ]
         there = _at_the_place(groups, here, reach, place) if place else None
         elsewhere = there is not None
+        if there:  # 不是馬上要去：現在有沒有開不重要
+            there = [[replace(e, open=None) for e in group] for group in there]
         groups = there or [_nearer_first(here, eateries, reach) for eateries in groups]
         picked = _take_turns(groups)
         near = [e for e in picked if _away(here, e) <= reach.straight_m]

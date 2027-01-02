@@ -596,7 +596,7 @@ class QaService:
         if wish is None or (lately and _asks_on(asked.question, wish, lately, asked.fix.location)):
             if lately is None:
                 return None
-            found = lately.found.as_of(now)
+            found = lately.found
             if lately.left(asked.fix.location):  # 走遠了，要走多久已經不對
                 here_now = (dataclasses.replace(e, minutes=None) for e in found.eateries)
                 found = dataclasses.replace(found, eateries=tuple(here_now))

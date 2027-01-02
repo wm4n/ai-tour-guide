@@ -25,7 +25,8 @@ def open_at(text: str, when: datetime) -> bool | None:
     if week is None:
         return None
     special = text[week.end() :].split(" / ", 1)[0]  # 後面是外送、廚房的時間
-    partly = special.startswith(";")  # 後面還有看不懂的
+    # 前後還有看不懂的
+    partly = special.startswith(";") or text[: week.start()].rstrip().endswith(";")
     now = when.hour * 60 + when.minute
     today = when.date()
     # 昨天開過午夜的，現在可能還開著

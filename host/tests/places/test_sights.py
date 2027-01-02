@@ -99,6 +99,12 @@ def test_old_streets_keep_their_nearest_well_known_buildings():
     assert len(names([*famous, node("大樓", 90, building="yes")])) == 7
 
 
+def test_one_name_drawn_many_times_takes_one_place():
+    same = [node("紅樓", i + 1, building="yes", wikidata="Q1") for i in range(5)]
+
+    assert names([*same, node("總督府", 55, building="yes", wikidata="Q2")]) == ["紅樓", "總督府"]
+
+
 def test_bus_routes_cameras_and_survey_points_are_never_what_he_means():
     square = [(-5, -5), (-5, 5), (5, 5)]
     bus = {**way("640 路", square, type="route", route="bus", public_transport="1"), "id": 9}

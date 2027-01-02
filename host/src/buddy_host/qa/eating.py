@@ -49,12 +49,8 @@ class EatsAsked:
     @property
     def enough(self) -> bool:
         """查到的就夠回答，不必再上網：他在等。"""
-        return self.fresh and not self.online and self.not_closed >= 2
-
-    @property
-    def not_closed(self) -> int:
         found = self.found.eateries if self.found else ()
-        return sum(eatery.open is not False for eatery in found)
+        return self.fresh and not self.online and len(found) >= 2
 
 
 def in_order_told(found: Eateries, answer: str) -> tuple[Eateries, int]:
@@ -147,7 +143,7 @@ def describe_eats(asked: EatsAsked) -> list[str]:
             "挑兩三家現在真的還有在營業的，說出招牌是什麼；查不到就老實說。" + _ASK_BACK
         ]
     lines = "\n".join(
-        f"{number}. {_describe(eatery, asked.found.driving)}"
+        f"{number}. {_describe(eatery, asked)}"
         for number, eatery in enumerate(asked.found.eateries, 1)
     )
     notes = "\n".join(f"- {label}：{summary}" for label, summary in asked.found.notes)
@@ -167,20 +163,19 @@ def describe_eats(asked: EatsAsked) -> list[str]:
             "他要的是網路上有名的店：再上網查一次，說清楚是在哪裡紅的；名單上的也可以用。"
             if asked.online
             else "只能推薦名單上的。"
-            if asked.not_closed
-            else ""
         )
         + (f"{before}剛剛推薦過了，先挑別家。" if before else "")
-        + _how_to_recommend(asked.not_closed)
+        + _how_to_recommend(asked.found.eateries)
     ]
 
 
 _ASK_BACK = "最後用一句話問他對哪一家有興趣，可以幫他看營業時間。只有這一題可以反問。"
 
 
-def _describe(eatery: Eatery, driving: bool) -> str:
-    away = f"，{'開車' if driving else '走路'}大概 {eatery.minutes} 分鐘" if eatery.minutes else ""
-    closed = "，現在過去沒開" if eatery.open is False else ""
+def _describe(eatery: Eatery, asked: EatsAsked) -> str:
+    by = "開車" if asked.found.driving else "走路"
+    away = f"，{by}大概 {eatery.minutes} 分鐘" if eatery.minutes else ""
+    closed = "，現在過去沒開" if asked.fresh and eatery.open is False else ""
     about = f"\n   {' '.join(eatery.about.split())}" if eatery.about else ""
     return f"{_one_line(eatery.name)}（{eatery.kind}{away}{closed}）{about}"
 
@@ -189,17 +184,19 @@ def _one_line(name: str) -> str:
     return " ".join(name.split())[:_NAME_CHARS]
 
 
-def _how_to_recommend(count: int) -> str:
-    if not count:
-        return (
-            "這些現在過去都沒開：先直說，再上網查一次附近現在有開的。查不到就挑名單上一兩家，"
-            "說招牌是什麼、什麼時候開。" + _ASK_BACK
-        )
-    many = "三家、盡量不同類" if count >= 3 else "兩家" if count == 2 else "這一家"
+def _how_to_recommend(eateries: Sequence[Eatery]) -> str:
+    count = sum(eatery.open is not False for eatery in eateries)
+    which = "有開的" if 0 < count < len(eateries) else ""
+    many = "三家、盡量不同類" if count >= 3 else "兩家" if count == 2 else "那一家"
+    recommend = (
+        f"推薦{which}{many}" if count else "這幾家現在過去都沒開：先直說，再挑一兩家說什麼時候開"
+    )
     return (
-        f"這一題回答 150 到 260 字。推薦{many}：店名照名單講（可以省掉分店名），"
+        f"這一題回答 150 到 260 字。{recommend}：店名照名單講（可以省掉分店名），"
         "說出是哪一類的，例如在地人常吃的、現在很熱門的；必吃的是什麼、過去要多久；"
         "他和別人一起的話，說哪一家適合他們、為什麼。像熟門熟路的朋友在講，不要每家都用同一個句型。"
         "不要另外加小遊戲或小任務。"
-        "資料沒寫的菜名、價錢、營業時間都不要講；他要去的時候沒開的，不要推薦。\n" + _ASK_BACK
+        "資料沒寫的菜名、價錢、營業時間都不要講"
+        + ("；他要去的時候沒開的，不要推薦。\n" if count else "。\n")
+        + _ASK_BACK
     )

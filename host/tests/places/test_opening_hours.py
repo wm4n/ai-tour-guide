@@ -30,6 +30,7 @@ MON = "2027-01-04"
         ("", f"{SAT} 15:00", None),
         ("Fri-Mon: 11AM-9PM", f"{SUN} 12:00", True),
         ("Mon-Fri: 9AM-5PM; Sat: By appointment only; Sun: 11AM-2PM", f"{SUN} 12:00", None),
+        ("Sat: By appointment only; Sun-Fri: 9AM-5PM", f"{SAT} 12:00", None),
         ("Mon-Fri: 9AM-5PM; Sat: By appointment only", f"{MON} 12:00", True),
     ],
 )

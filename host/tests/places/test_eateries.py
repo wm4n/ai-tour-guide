@@ -259,3 +259,14 @@ async def test_one_nearby_branch_does_not_replace_the_town_he_asked_about(tmp_pa
     eats = await finder(tmp_path, google).find([LOCAL], HERE, place="萬巒")
 
     assert len(eats.eateries) == 4 and eats.elsewhere
+
+
+async def test_whether_it_is_open_now_says_nothing_about_a_town_far_away(tmp_path):
+    google = Google({LOCAL.query: [place(f"礁溪{n}", 40_000) for n in "甲乙丙"]})
+    google.summary = about(0, "礁溪甲", "Mon-Sun: 9AM-7PM")
+
+    eats = await finder(tmp_path, google).find(
+        [LOCAL], HERE, place="礁溪", now=datetime(2027, 1, 2, 20, 0)
+    )
+
+    assert [e.open for e in eats.eateries] == [None] * 3

@@ -6,6 +6,7 @@
 
 import logging
 import re
+from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ _TITLE_RE = re.compile(r"[\s*#]*題目\s*\**\s*[：:]")
 _COUNT_RE = re.compile(rf"\s*{_OPEN}[^\]】)）]*字{_CLOSE}\s*$")
 _WRAPPING = ' \t*_`「」『』《》〈〉"()（）[]【】'
 _NOTHING_RE = re.compile(r"\W*(?:無|沒有|略過|不需要|不適用)?\W*")
+_WHERE_RE = re.compile(r"分鐘|市區|[東西南北]邊")  # 遠開場會交代在哪裡
 _OPENING_CHARS = 90  # 標記下面緊接著的比這長，就不是一句開場，是故事
 _EXTRA_CHARS = 200
 _TOLD_ENOUGH = 0.7  # Claude 常常少寫一點：到下限的這個比例，故事就算講完了
@@ -107,6 +109,30 @@ def split_asides(text: str, *, min_chars: int) -> tuple[str, dict[str, str]]:
     # 標記旁邊的分隔線、落單的星號也不能唸
     kept = [line.rstrip() if re.search(r"\w", line) else "" for line in story]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip(), said
+
+
+def unlabelled_intros(
+    story: str, said: dict[str, str], *, min_chars: int, names: Callable[[str], bool]
+) -> tuple[str, dict[str, str]]:
+    """Claude 有時忘了寫標記，開場就成了故事的最後一兩段。
+
+    故事已經夠長，最後各自一行的兩段都講出是哪裡、前一段又說「附近」，才當成開場：故事不會這樣收尾。
+    """
+    if NEAR in said:
+        return story, said
+    which = [NEAR] if FAR in said else [NEAR, FAR]
+    parts = re.split(r"\n\s*", story.strip())
+    told, lines = parts[: -len(which)], parts[-len(which) :]
+    if (
+        sum(map(len, told)) < min_chars * _TOLD_ENOUGH
+        or "附近" not in lines[0]
+        or (len(lines) > 1 and not _WHERE_RE.search(lines[1]))
+        or not all(len(line) <= _OPENING_CHARS and names(line) for line in lines)
+    ):
+        return story, said
+    logger.warning("開場沒寫標記，從稿子最後面拿出來")
+    kept = story[: story.rindex(lines[0])].strip()
+    return kept, said | dict(zip(which, (line.strip(_WRAPPING) for line in lines), strict=True))
 
 
 def _label(marker: re.Match[str]) -> str:

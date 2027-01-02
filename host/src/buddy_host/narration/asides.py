@@ -91,12 +91,9 @@ def split_asides(text: str, *, min_chars: int) -> tuple[str, dict[str, str]]:
         below = _paragraph_below(rest, skip_blank=marker and not written[0].strip(_WRAPPING))
         if told >= min_chars * _TOLD_ENOUGH:
             del lines[:upcoming]
-            if label == EXTRA:
-                written += rest
-            else:
-                written += rest[:below]
-                if over := "".join(rest[below:]).strip():
-                    logger.warning("稿子後面多寫的不唸：%s", over)
+            written += rest if label == EXTRA else rest[:below]
+            if over := "".join(rest[below:]).strip():  # 也可能是寫錯地方的結局：留下來才查得到
+                logger.warning("稿子後面多寫的不唸：%s", over)
         elif told:
             limit = _EXTRA_CHARS if label == EXTRA else _OPENING_CHARS
             if sum(len(line.strip()) for line in rest[:below]) <= limit:

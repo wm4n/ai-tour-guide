@@ -768,6 +768,11 @@ class TourController extends Notifier<TourState> {
     _session++;
     _cancelWatching();
     final stories = ref.read(storiesProvider.notifier);
+    final playing = _playing;
+    if (playing != null && _toldAll(playing)) {
+      playing.finished = true; // 只剩後面的安靜：算聽過
+      _unreportedPlayed[playing.item.info.id] = _now;
+    }
     stories.reportLater(_unreportedPlayed);
     _resetTour();
     state = const TourState();
@@ -1446,7 +1451,7 @@ class TourController extends Notifier<TourState> {
             clip.bytes,
             title: item.info.name,
             start: start,
-            unitStarts: clip.unitStarts,
+            unitStarts: withEnd(clip.unitStarts, clip.end),
           );
       final completed = played || playing.finished;
       _log.add('play_end', {
@@ -1492,8 +1497,7 @@ class TourController extends Notifier<TourState> {
     // 這時播放器已經停了，位置不可靠
     if (playing == null || playing.finished || playing.interrupted) return;
     final player = ref.read(narrationPlayerProvider);
-    final end = playing.clip.end;
-    if (end != null && player.position >= end) {
+    if (_toldAll(playing)) {
       playing.finished = true; // 都講完了，只剩後面的安靜：答完不用再接
       await player.stop(releaseFocus: false);
       return;
@@ -1505,6 +1509,15 @@ class TourController extends Notifier<TourState> {
     );
     // 不釋放 audio focus：緊接著要念短句、播答案，其他 App 的音量不要在中間跳回來
     await player.stop(releaseFocus: false);
+  }
+
+  /// 故事講完了，只剩後面的安靜。
+  bool _toldAll(_Playing playing) {
+    final end = playing.clip.end;
+    return end != null &&
+        !playing.finished &&
+        !playing.interrupted &&
+        ref.read(narrationPlayerProvider).position >= end;
   }
 
   Future<void> _resumeInterrupted() async {

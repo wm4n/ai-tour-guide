@@ -57,6 +57,11 @@ def test_an_opening_for_someone_nearby_must_hold_wherever_he_stands(line):
         "離烏來瀑布不遠，有一間新店國小。",
         "新店國小在碧潭吊橋旁邊，最早在民房上課。",
         "離碧潭吊橋一公里，有一間新店國小。",
+        "離碧潭吊橋走路10分鐘，有一間新店國小。",
+        "離碧潭吊橋走路不到半小時，有一間新店國小。",
+        "台北市北邊有一間新店國小，最早在民房上課。",
+        "在台北的南邊，信義商圈後頭，有一間新店國小。",
+        "新店國小就在總統府隔一條街的地方，最早在民房上課。",
     ],
 )
 def test_an_opening_for_later_only_says_what_the_host_looked_up(line):
@@ -71,6 +76,9 @@ def test_an_opening_for_later_only_says_what_the_host_looked_up(line):
         "離新店捷運站走路大概十分鐘的新店國小，最早在民房上課。",
         "離文山農場走路幾分鐘，有一間新店國小。",
         "新店國小最早是在民房裡上課的，學生得自己搬椅子。",  # 沒說在哪裡也沒說錯
+        "在台北的南邊，離碧潭走路大概15分鐘，有一間新店國小。",
+        "新店國小在台北的南邊，從前老師每天走路來上課。",
+        "在文山農場附近，有一間新店國小。",
     ],
 )
 def test_ways_to_say_what_was_looked_up(line):
@@ -104,3 +112,42 @@ def test_the_request_gives_the_place_the_style_and_recent_openings():
     ):
         assert part in text
     assert "近開場：" in text and "遠開場：" in text
+
+
+@pytest.mark.parametrize(
+    ("name", "city", "mark", "near", "far"),
+    [
+        (
+            "左營舊城",
+            "在高雄的北邊",
+            "離捷運左營站走路大概十分鐘",
+            "這附近的左營舊城，蓋好以後一直沒有人肯搬進去。",
+            "在高雄的北邊，有一座左營舊城，蓋好以後十年左右都沒人住。",
+        ),
+        (
+            "南港老街",
+            "在台北的東邊",
+            "離南港車站走路大概十分鐘",
+            "這附近的南港老街，以前整條都是黑的。",
+            "台北南港有一條南港老街，離南港車站走路大概十分鐘。",
+        ),
+        (
+            "西門紅樓",
+            "在台北市區",
+            "離捷運西門站走路幾分鐘",
+            "這附近的西門紅樓，原本賣的是菜。",
+            "在台北西門町，捷運西門站附近，有一棟西門紅樓。",
+        ),
+        (
+            "南門市場",
+            "在台北市區",
+            "離中正紀念堂走路大概五分鐘",
+            "這附近的南門市場，賣的是鄉愁。",
+            "南門市場在台北市區，離中正紀念堂走路大概五分鐘。",
+        ),
+    ],
+)
+def test_names_with_directions_in_them_are_not_directions(name, city, mark, near, far):
+    lines = usable_intros({"@near": near, "@far": far}, name, Whereabouts(city, (mark,)), DAY)
+
+    assert [line.after for line in lines] == ["@near", "@far"]

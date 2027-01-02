@@ -694,7 +694,7 @@ class AreaPreparer:
         """寫一份稿子，分出銜接句與另外寫的幾行（`asides`），去掉不該念出來的開頭與結尾。
         `min_chars`：這份稿子的字數下限。"""
         story, links = split_links((await self._llm.run(request)).text, earlier)
-        story, said = split_asides(story)
+        story, said = split_asides(story, min_chars=min_chars)
         script = without_nagging_end(without_preamble(story))
         if is_skip(script):
             return script, (), {}
@@ -769,8 +769,10 @@ class AreaPreparer:
         for _ in range(self._max_rewrites):
             if not script or not issues:
                 break
-            # 銜接句與開場用第一次寫的：重寫只是換用語
-            script, *_ = await self._ask(request(revise=(script, issues)), min_chars, earlier)
+            # 銜接句與開場用第一次寫的：重寫只是換用語。鉤子可能跟著換，答案要用同一次的
+            script, _, again = await self._ask(request(revise=(script, issues)), min_chars, earlier)
+            if EXTRA in again:
+                said[EXTRA] = again[EXTRA]
             issues = find_issues(script, self._terms)
         title = None
         if nearby is not None:

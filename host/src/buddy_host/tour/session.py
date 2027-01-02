@@ -425,7 +425,7 @@ class TourSession:
             story = self._shelf.find(old.place)
             if story is None or story.script != old.script:
                 # 稿子重寫過：聽到的是舊的，新的還沒聽
-                self._journey.record_heard(at, old.place, old.name, old.script)
+                self._journey.record_heard(at, old.place, old.name, old.script, extra=old.extra)
                 return True
         if story.place != story_id and story.place in self._published:
             return self.mark_played(story.place, seconds_ago=self._wall_clock() - at)

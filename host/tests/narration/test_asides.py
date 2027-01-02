@@ -197,3 +197,10 @@ def test_a_story_a_little_short_still_has_nothing_extra_read_out(told, after):
 @pytest.mark.parametrize("written", ["（補充：{}）", "（補充）{}", "（近開場）{}", "【近開場】{}"])
 def test_marks_in_brackets_right_behind_the_story_are_found(written):
     assert split_asides(STORY + written.format("這附近有間麵店。"))[0] == STORY
+
+
+def test_an_ending_written_after_the_answer_leaves_a_trace(caplog):
+    told, asides = split_asides(f"{STORY}\n\n補充：那是鐵味。\n\n後來他關了店。")
+
+    assert told == STORY and asides["extra"].startswith("那是鐵味。")
+    assert "後來他關了店。" in caplog.text

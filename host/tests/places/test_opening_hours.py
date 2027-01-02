@@ -28,6 +28,9 @@ MON = "2027-01-04"
         ("[店] Mon-Sun: 11AM-2PM / [Delivery] Mon-Sun: 11AM-9PM", f"{SAT} 15:00", False),
         ("**店** (4★ (12) · 某路1號 · 02 1234 5678)", f"{SAT} 15:00", None),
         ("", f"{SAT} 15:00", None),
+        ("Fri-Mon: 11AM-9PM", f"{SUN} 12:00", True),
+        ("Mon-Fri: 9AM-5PM; Sat: By appointment only; Sun: 11AM-2PM", f"{SUN} 12:00", None),
+        ("Mon-Fri: 9AM-5PM; Sat: By appointment only", f"{MON} 12:00", True),
     ],
 )
 def test_open_at(text, when, opened):

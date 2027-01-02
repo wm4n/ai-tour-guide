@@ -20,6 +20,10 @@ _BRANCH = r"(?:門市|分店|總店|本店|旗艦店|店)$"
 _COMMON_RE = re.compile(
     r"台灣|老街|夜市|小吃|美食|餐廳|餐館|咖啡廳?|麵店|早餐|火鍋|料理|市場|車站|商圈|^the$"
 )
+_GENERIC_RE = re.compile(
+    r"餐廳|餐館|咖啡廳?|料理|小館|日本|韓國|泰國|越南|印度|義大利|法國|美國|台灣|[日韓泰越美法義中港川台歐]式"
+    r"|景觀|[海河湖山]景|庭園|親子|主題|家庭|無菜單|創意|特色"
+)
 
 
 @dataclass(frozen=True)
@@ -45,8 +49,12 @@ class EatsAsked:
     @property
     def enough(self) -> bool:
         """查到的就夠回答，不必再上網：他在等。"""
+        return self.fresh and not self.online and self.not_closed >= 2
+
+    @property
+    def not_closed(self) -> int:
         found = self.found.eateries if self.found else ()
-        return self.fresh and not self.online and len(found) >= 2
+        return sum(eatery.open is not False for eatery in found)
 
 
 def in_order_told(found: Eateries, answer: str) -> tuple[Eateries, int]:
@@ -114,9 +122,9 @@ def _ways_to_say(name: str, *, shortest: int) -> list[str]:
             ways.add(short if len(short) > 2 else "")
     stuck = re.match(r"([一-鿿]+)[A-Za-z]", bare)  # 「水灣餐廳Waterfront」
     head = stuck[1] if stuck else ""
-    ways.add(head)
     ways = {w for w in ways if _is_distinct(w, shortest)}
-    if re.search(r"(?:餐廳|餐館|咖啡廳?|料理|小館)$", head) and _COMMON_RE.sub("", head):
+    own = _GENERIC_RE.sub("", DISH_RE.sub("", head))  # 「日本料理SAKURA」「景觀餐廳Sky」不算
+    if re.search(r"(?:餐廳|餐館|咖啡廳?|料理|小館)$", head) and len(own) > 1:
         ways.add(head)
     ways |= {w for w in (_plain(name), _plain(bare)) if len(w) > 1 and _COMMON_RE.sub("", w)}
     return sorted(ways, key=len, reverse=True)
@@ -159,9 +167,11 @@ def describe_eats(asked: EatsAsked) -> list[str]:
             "他要的是網路上有名的店：再上網查一次，說清楚是在哪裡紅的；名單上的也可以用。"
             if asked.online
             else "只能推薦名單上的。"
+            if asked.not_closed
+            else ""
         )
         + (f"{before}剛剛推薦過了，先挑別家。" if before else "")
-        + _how_to_recommend(len(asked.found.eateries))
+        + _how_to_recommend(asked.not_closed)
     ]
 
 
@@ -170,7 +180,7 @@ _ASK_BACK = "最後用一句話問他對哪一家有興趣，可以幫他看營�
 
 def _describe(eatery: Eatery, driving: bool) -> str:
     away = f"，{'開車' if driving else '走路'}大概 {eatery.minutes} 分鐘" if eatery.minutes else ""
-    closed = "，現在沒開" if eatery.open is False else ""
+    closed = "，現在過去沒開" if eatery.open is False else ""
     about = f"\n   {' '.join(eatery.about.split())}" if eatery.about else ""
     return f"{_one_line(eatery.name)}（{eatery.kind}{away}{closed}）{about}"
 
@@ -180,11 +190,16 @@ def _one_line(name: str) -> str:
 
 
 def _how_to_recommend(count: int) -> str:
+    if not count:
+        return (
+            "這些現在過去都沒開：先直說，再上網查一次附近現在有開的。查不到就挑名單上一兩家，"
+            "說招牌是什麼、什麼時候開。" + _ASK_BACK
+        )
     many = "三家、盡量不同類" if count >= 3 else "兩家" if count == 2 else "這一家"
     return (
         f"這一題回答 150 到 260 字。推薦{many}：店名照名單講（可以省掉分店名），"
         "說出是哪一類的，例如在地人常吃的、現在很熱門的；必吃的是什麼、過去要多久；"
-        "他和別人一起的話，說哪一家適合他們、為什麼。像熟門熟路的朋友在講，不要每家都用同一個句型。不要另外加小遊戲或小任務。"
-        "資料沒寫的菜名、價錢、營業時間都不要講；寫了現在沒開或今天公休的，不要推薦；都沒開就直說。\n"
-        + _ASK_BACK
+        "他和別人一起的話，說哪一家適合他們、為什麼。像熟門熟路的朋友在講，不要每家都用同一個句型。"
+        "不要另外加小遊戲或小任務。"
+        "資料沒寫的菜名、價錢、營業時間都不要講；他要去的時候沒開的，不要推薦。\n" + _ASK_BACK
     )

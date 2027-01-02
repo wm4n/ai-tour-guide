@@ -130,6 +130,10 @@ def sights_among(elements: Iterable[dict], lat: float, lon: float) -> tuple[Sigh
         if "wikidata" in tags:
             what += "；有維基百科條目"
         groups[_group(tags)].append(Sight(tags.get("name"), what, round(found[0], 1), found[1]))
+    # 有名的先留名額，多的照一般建築排
+    famous = sorted(groups["known"], key=lambda sight: sight.distance_m)
+    groups["known"] = famous[: LIMITS["known"]]
+    groups["structure"] += famous[LIMITS["known"] :]
     kept: list[Sight] = []
     for group, limit in LIMITS.items():
         nearest: dict[str | int, Sight] = {}

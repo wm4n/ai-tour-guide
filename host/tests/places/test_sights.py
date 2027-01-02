@@ -93,6 +93,12 @@ def test_a_well_known_building_is_listed_even_when_eight_others_are_nearer():
     assert "有維基百科條目" in next(s.what for s in found if s.name == "西門紅樓")
 
 
+def test_old_streets_keep_their_nearest_well_known_buildings():
+    famous = [node(f"古蹟{i}", 5 * i + 5, building="yes", wikidata="Q1") for i in range(6)]
+
+    assert len(names([*famous, node("大樓", 90, building="yes")])) == 7
+
+
 def test_bus_routes_cameras_and_survey_points_are_never_what_he_means():
     square = [(-5, -5), (-5, 5), (5, 5)]
     bus = {**way("640 路", square, type="route", route="bus", public_transport="1"), "id": 9}

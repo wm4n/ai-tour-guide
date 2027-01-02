@@ -66,6 +66,11 @@ class Eateries:
     driving: bool = False
     elsewhere: bool = False  # 都在他說的那個地方，不在他身邊
 
+    def as_of(self, now: datetime | None) -> "Eateries":
+        """過了一陣子，有沒有開要重算。"""
+        again = (replace(e, open=open_at(e.about, now) if now else None) for e in self.eateries)
+        return replace(self, eateries=tuple(again))
+
 
 @dataclass(frozen=True)
 class _Reach:
@@ -117,8 +122,7 @@ class EateryFinder:
         there = _at_the_place(groups, here, reach, place) if place else None
         elsewhere = there is not None
         groups = there or [_nearer_first(here, eateries, reach) for eateries in groups]
-        # 現在沒開的排最後
-        picked = _take_turns([sorted(g, key=lambda e: e.open is False) for g in groups])
+        picked = _take_turns(groups)
         near = [e for e in picked if _away(here, e) <= reach.straight_m]
         if near and self._allowance.take(len(near)):
             minutes = await asyncio.gather(*(self._minutes(here, e, reach) for e in near))
@@ -225,16 +229,18 @@ def _eatery(place: dict, kind: str) -> Eatery | None:
 
 
 def _take_turns(groups: Sequence[Sequence[Eatery]]) -> list[Eatery]:
-    """各類輪流取，才不會四家都是同一類；別類已經取走的，換那一類的下一家。"""
+    """各類輪流取，才不會四家都是同一類；別類已經取走的，換那一類的下一家。沒開的最後才補。"""
     picked: dict[str, Eatery] = {}
-    while len(picked) < MAX_PICKS:
-        before = len(picked)
-        for group in groups:
-            fresh = next((e for e in group if e.id not in picked), None)
-            if fresh and len(picked) < MAX_PICKS:
-                picked[fresh.id] = fresh
-        if len(picked) == before:
-            break
+    for closed in (False, True):
+        while len(picked) < MAX_PICKS:
+            before = len(picked)
+            for group in groups:
+                left = (e for e in group if e.id not in picked and (e.open is False) is closed)
+                fresh = next(left, None)
+                if fresh and len(picked) < MAX_PICKS:
+                    picked[fresh.id] = fresh
+            if len(picked) == before:
+                break
     return list(picked.values())
 
 
@@ -250,9 +256,11 @@ def _at_the_place(
         return None
     if is_county(place):
         return [list(group) for group in groups]
-    if is_district(place):  # 同名的（台北的公館、苗栗的公館）：近的那裡有，就不要遠的
-        near = [[e for e in g if _away(here, e) <= _DISTRICT_BIAS_M] for g in groups]
-        return near if any(near) else [list(group) for group in groups]
+    if is_district(place):
+        # 同名的（台北的公館、苗栗的公館）：多半在近的那裡，就不要遠的。只有一兩家近的，可能是分店
+        near = {e.id for e in found.values() if _away(here, e) <= _DISTRICT_BIAS_M}
+        keep = near if len(near) * 2 > len(found) else found.keys()
+        return [[e for e in group if e.id in keep] for group in groups]
     spots = [
         {
             other.id

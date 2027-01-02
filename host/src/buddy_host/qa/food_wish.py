@@ -60,6 +60,11 @@ _ANYWHERE = frozenset(
 _NOT_A_PLACE_RE = re.compile(
     r"[這那他哪有還最吃喝餓嗎呢了幫什麼誰第幾]|附近|對面|旁邊|[前後]面|隔壁|[出入]口|分鐘|公[里尺]|早上|[明後]天|^的|[的天]$"
 )
+# 不是現在要去：「現在有沒有開」就不重要
+_ANOTHER_TIME_RE = re.compile(
+    r"早餐|早午餐|brunch|午餐|中餐|午飯|晚餐|晚飯|宵夜|消夜|等一?下|等會|待會|晚一?點|晚上|今晚|中午|下午(?!茶)|早上"
+    r"|明天|後天|大後天|週末|周末|假日|下次|改天|(?:星期|禮拜|[週周])[一二三四五六日天]"
+)
 # 推薦過之後：是在接著問那幾家
 _ONE_OF_THEM_RE = re.compile(r"第[一二三四五1-5][家間]|[這那剛]幾[家間]|剛[剛才](說|講|推薦|介紹)")
 _ANOTHER_RE = re.compile(r"別的|別家|其他|其它|另外|換一?[家間]|還有")
@@ -70,6 +75,10 @@ class FoodWish:
     dish: str | None = None  # 指名要吃的：「牛肉麵」
     town: str | None = None  # 他說的地名
     online: bool = False  # 指名要網路名店：Google 沒有這一類，要上網查
+
+
+def for_another_time(question: str) -> bool:
+    return bool(_ANOTHER_TIME_RE.search(question))
 
 
 def looking_for_food(question: str) -> FoodWish | None:

@@ -1,5 +1,7 @@
 import asyncio
 import dataclasses
+from dataclasses import replace
+from datetime import datetime, timedelta
 
 import pytest
 from test_qa_service import FIX, HERE, TRAVELER, Clock, FakeLlm, FakeNearby, ask_and_wait, make
@@ -8,7 +10,7 @@ from buddy_host.narration.prompt import WEB_TOOLS
 from buddy_host.narration.traveler import Companions, TravelerContext, TravelMode
 from buddy_host.places.district import District
 from buddy_host.places.eateries import Eateries, Eatery
-from buddy_host.qa.eating import in_order_told, names_one_of, places_for
+from buddy_host.qa.eating import EatsAsked, describe_eats, in_order_told, names_one_of, places_for
 from buddy_host.tour.session import TourFix
 
 
@@ -34,12 +36,18 @@ FOUND = Eateries(
 SAID = "先去紅樓餐廳吃烤鴨，走路五分鐘；想站著吃的話，阿宗麵線的大腸麵線。你對哪一家有興趣？"
 
 
+AT_FOUR = datetime.fromisoformat("2027-01-09T16:00:00+08:00")
+FIX_AT_FOUR = replace(FIX, traveler=replace(TRAVELER, local_time=AT_FOUR))
+
+
 class FakeEateries:
     def __init__(self, found=FOUND, error=None):
         self.found, self.error = found, error
         self.calls = []
+        self.now = None
 
     async def find(self, kinds, here, *, driving=False, place=None, now=None):
+        self.now = now
         self.calls.append(([kind.query for kind in kinds], here, driving, place))
         if self.error:
             raise self.error
@@ -244,7 +252,58 @@ def test_the_second_one_is_the_second_he_heard_even_with_english_stuck_to_the_na
 
     assert told == 3 and [e.name for e in ordered.eateries] == [names[2], names[0], names[1]]
     assert names_one_of(ordered, "水灣餐廳幾點開")
-    assert not names_one_of(Eateries((eatery("西門町Ximending Cafe"),)), "西門有什麼好吃的")
+    assert not names_one_of(Eateries((eatery("西門町Ximending Cafe"),)), "西門町有什麼好吃的")
+
+
+@pytest.mark.parametrize("other", ["碧潭Bistro", "日本料理SAKURA", "景觀餐廳Sky"])
+def test_a_place_or_a_cuisine_stuck_to_english_is_not_the_shop(other):
+    found = Eateries(tuple(map(eatery, ("老張牛肉麵", other, "阿婆乾麵"))))
+    answer = "碧潭這邊不想吃日本料理、景觀餐廳的話，先去老張牛肉麵，再來是阿婆乾麵。"
+
+    ordered, told = in_order_told(found, answer)
+
+    assert told == 2 and ordered.eateries[1].name == "阿婆乾麵"
+
+
+def hours(name, text):
+    return replace(eatery(name), about=f"{name} ({text}) 是老店")
+
+
+def test_closed_ones_do_not_count_as_places_to_recommend():
+    shops = [replace(eatery(n), open=n == "甲") for n in "甲乙丙"]
+
+    asked = EatsAsked(Eateries(tuple(shops)), fresh=True)
+    none_open = EatsAsked(Eateries(tuple(shops[1:])), fresh=True)
+
+    assert not asked.enough and "推薦這一家" in describe_eats(asked)[0]
+    assert not none_open.enough and "都沒開" in describe_eats(none_open)[0]
+
+
+@pytest.mark.parametrize(
+    ("question", "now"),
+    [
+        ("附近有什麼好吃的", AT_FOUR),
+        ("附近晚餐推薦哪一家", None),
+        ("明天早餐附近有什麼好吃的", None),
+    ],
+)
+async def test_whether_it_is_open_now_only_matters_when_he_goes_now(persona, question, now):
+    service, _, eateries = food(persona)
+
+    await ask_and_wait(service, question, fix=FIX_AT_FOUR)
+
+    assert eateries.now == now
+
+
+async def test_asking_on_sees_whether_it_is_open_by_then(persona):
+    found = Eateries((replace(hours("甲店", "Mon-Sun: 5-9PM"), open=False),))
+    service, llm, _ = food(persona, "推薦甲店，有興趣嗎？", "開著。", found=found)
+    await ask_and_wait(service, "附近有什麼好吃的", fix=FIX_AT_FOUR)
+    later = replace(FIX_AT_FOUR.traveler, local_time=AT_FOUR + timedelta(minutes=70))
+
+    await ask_and_wait(service, "第一家怎麼樣", fix=replace(FIX_AT_FOUR, traveler=later))
+
+    assert "沒開" in llm.requests[0].prompt and "現在過去沒開" not in llm.requests[1].prompt
 
 
 @pytest.mark.parametrize("found", [None, FOUND])

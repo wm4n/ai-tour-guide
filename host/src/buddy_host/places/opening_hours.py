@@ -25,23 +25,29 @@ def open_at(text: str, when: datetime) -> bool | None:
     if week is None:
         return None
     special = text[week.end() :].split(" / ", 1)[0]  # 後面是外送、廚房的時間
+    partly = special.startswith(";")  # 後面還有看不懂的
     now = when.hour * 60 + when.minute
     today = when.date()
     # 昨天開過午夜的，現在可能還開著
     for day, minute in ((today, now), (today - timedelta(days=1), now + _DAY_MINUTES)):
         hours = _hours_on(day, week[0], special)
+        if hours is None:
+            if partly and day == today:
+                return None
+            continue
         if any(start <= minute < end for start, end in _spans(hours)):
             return True
     return False
 
 
-def _hours_on(day: date, week: str, special: str) -> str:
+def _hours_on(day: date, week: str, special: str) -> str | None:
+    """那天的營業時間；沒寫到那一天是 None。"""
     for first, last, hours in _EXCEPTION_RE.findall(special):
         if first <= day.isoformat() <= (last or first):
             return hours
     return next(
         (hours for days, hours in _RULE_RE.findall(week) if day.weekday() in _weekdays(days)),
-        "Closed",
+        None,
     )
 
 
@@ -49,7 +55,7 @@ def _weekdays(text: str) -> Iterator[int]:
     for part in text.split(", "):
         first, _, last = part.partition("-")
         start, end = _DAYS.index(first), _DAYS.index(last or first)
-        yield from range(start, end + 1)
+        yield from ((start + n) % 7 for n in range((end - start) % 7 + 1))  # 「Fri-Mon」
 
 
 def _spans(hours: str) -> Iterator[tuple[int, int]]:

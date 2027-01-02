@@ -46,6 +46,7 @@ from buddy_host.qa.eating import (
 from buddy_host.qa.food_wish import (
     FoodWish,
     about_one_of_them,
+    for_another_time,
     kinds_to_look_for,
     looking_for_food,
     wants_others,
@@ -589,11 +590,13 @@ class QaService:
         if asked.photo is not None:
             return None
         lately = self._recommended_lately()
+        traveler = asked.fix.traveler
+        now = None if for_another_time(asked.question) or not traveler else traveler.local_time
         wish = None if asked.more else looking_for_food(asked.question)
         if wish is None or (lately and _asks_on(asked.question, wish, lately, asked.fix.location)):
             if lately is None:
                 return None
-            found = lately.found
+            found = lately.found.as_of(now)
             if lately.left(asked.fix.location):  # 走遠了，要走多久已經不對
                 here_now = (dataclasses.replace(e, minutes=None) for e in found.eateries)
                 found = dataclasses.replace(found, eateries=tuple(here_now))
@@ -603,7 +606,6 @@ class QaService:
         found = None
         if self._eateries is not None:
             answer.searching_web = True  # 先應一聲：要等幾秒
-            traveler = asked.fix.traveler
             try:
                 found = await self._eateries.find(
                     kinds_to_look_for(
@@ -615,7 +617,7 @@ class QaService:
                     asked.fix.location,
                     driving=traveler is not None and traveler.mode is TravelMode.DRIVING,
                     place=place,
-                    now=traveler.local_time if traveler else None,
+                    now=now,
                 )
             except Exception as error:
                 logger.warning("查店家失敗：%s", type(error).__name__)

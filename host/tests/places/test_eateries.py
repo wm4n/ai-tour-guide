@@ -33,6 +33,7 @@ class Google:
         self.found, self.seconds, self.fails = found, seconds or {}, fails
         self.requests = []
         self.summary = ""
+        self.summaries = {}
 
     def __call__(self, request):
         body = json.loads(request.content)
@@ -41,10 +42,11 @@ class Google:
             if body["textQuery"] in self.fails:
                 return httpx2.Response(429, json={})
             places = self.found.get(body["textQuery"], [])
+            summary = self.summaries.get(body["textQuery"], self.summary)
             return httpx2.Response(
                 200,
                 json={
-                    "summary": self.summary or f"{body['textQuery']}的介紹 [0]，很香[1, 2]。",
+                    "summary": summary or f"{body['textQuery']}的介紹 [0]，很香[1, 2]。",
                     "places": places,
                 },
             )
@@ -226,7 +228,34 @@ async def test_what_to_eat_and_whether_it_is_open_go_with_the_shop(tmp_path):
 
 
 async def test_a_district_with_a_namesake_far_away_means_the_near_one(tmp_path):
-    google = Google({LOCAL.query: [place("苗栗的", 90_000), place("台北的", 6000)]})
+    near = [place(f"台北{n}", 6000) for n in "甲乙丙"]
+    google = Google({LOCAL.query: [place("苗栗的", 90_000), *near]})
     eats = await finder(tmp_path, google).find([LOCAL], HERE, place="公館")
 
-    assert [e.name for e in eats.eateries] == ["台北的"] and eats.elsewhere
+    assert [e.name for e in eats.eateries] == ["台北甲", "台北乙", "台北丙"] and eats.elsewhere
+
+
+async def test_places_open_now_come_before_closed_ones_of_every_kind(tmp_path):
+    google = Google(
+        {
+            LOCAL.query: [place("甲"), place("乙"), place("丙")],
+            HOT.query: [place("丁"), place("戊"), place("己")],
+        }
+    )
+    day, night = "Mon-Sun: 7AM-3PM", "Mon-Sun: 5-9PM"
+    google.summary = "\n\n".join(about(n, "店", h) for n, h in enumerate([day, day, night]))
+    hot = [about(n, "店", h) for n, h in enumerate([night, day, night])]
+    google.summaries = {HOT.query: "\n\n".join(hot)}
+
+    eats = await finder(tmp_path, google).find([LOCAL, HOT], HERE, now=datetime(2027, 1, 2, 12, 0))
+
+    assert [e.name for e in eats.eateries] == ["甲", "戊", "乙", "丙"]
+
+
+async def test_one_nearby_branch_does_not_replace_the_town_he_asked_about(tmp_path):
+    far = [place(f"萬巒{n}", 300_000) for n in "甲乙丙"]
+    google = Google({LOCAL.query: [*far, place("萬巒豬腳 台北店", 6000)]})
+
+    eats = await finder(tmp_path, google).find([LOCAL], HERE, place="萬巒")
+
+    assert len(eats.eateries) == 4 and eats.elsewhere

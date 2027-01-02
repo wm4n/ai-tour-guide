@@ -30,4 +30,9 @@ Duration _seconds(double value) =>
 List<double> withEnd(List<double> unitStarts, Duration? end) =>
     end == null || unitStarts.isEmpty
     ? unitStarts
-    : [...unitStarts, end.inMicroseconds / Duration.microsecondsPerSecond];
+    : [
+        ...unitStarts,
+        // 故事的最後一個字一直到 end：不像句子之間前面就有安靜
+        (end + _silenceBeforeSentence).inMicroseconds /
+            Duration.microsecondsPerSecond,
+      ];

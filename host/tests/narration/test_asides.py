@@ -118,6 +118,10 @@ def test_a_long_text_after_the_note_is_still_the_story():
         "接近開場的時候，他才從後門跑進來。",
         "他替球隊補充體力，一煮就是三十年。",
         "離開場：還有五分鐘，他就在這裡等。",
+        "補充一下：那時候一碗麵只要兩毛錢。",
+        "近開場的時候，他才從後門跑進來。",
+        "遠開場還有半小時，門口就排滿了人。",
+        "開場白：「各位鄉親，今天不收錢。」",
     ],
 )
 def test_a_story_may_use_the_words_itself(story):
@@ -171,3 +175,25 @@ def test_an_empty_link_does_not_hide_the_opening_below_it():
     story, links = split_links(written, [EarlierStory("a", "迪化街", "稿")])
 
     assert split_asides(story) == (STORY, {NEAR: NEAR_LINE}) and links == ()
+
+
+@pytest.mark.parametrize("told", [160, 60])
+@pytest.mark.parametrize(
+    "after",
+    [
+        "補充：那是鐵味。\n鍋子放了一夜。",
+        "補充：\n那是鐵味。\n鍋子放了一夜。",
+        "近開場：這附近有間麵店。\n第一鍋湯從來不賣。",
+        "近開場：這附近有間麵店。\n\n（以上開場在字數內）",
+        "開場1：\n這附近有間麵店。",
+    ],
+)
+def test_a_story_a_little_short_still_has_nothing_extra_read_out(told, after):
+    story = "他把湯倒掉，重新煮。" * (told // 10)
+
+    assert split_asides(f"{story}\n\n{after}", min_chars=170)[0] == story
+
+
+@pytest.mark.parametrize("written", ["（補充：{}）", "（補充）{}", "（近開場）{}", "【近開場】{}"])
+def test_marks_in_brackets_right_behind_the_story_are_found(written):
+    assert split_asides(STORY + written.format("這附近有間麵店。"))[0] == STORY

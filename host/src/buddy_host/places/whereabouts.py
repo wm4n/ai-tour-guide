@@ -31,7 +31,7 @@ ITSELF_M = 60.0
 TOO_LONG_MIN = 25
 
 # 沒去過的人也聽過的城市：主要車站或市中心
-_CITIES = {
+CITIES = {
     "基隆": (25.1318, 121.7383),
     "台北": (25.0478, 121.5170),
     "桃園": (24.9893, 121.3133),
@@ -54,7 +54,7 @@ _CITIES = {
 _SIDES = ("北", "東北", "東", "東南", "南", "西南", "西", "西北")
 # 「台北南港」「屏東東港」是地名，不是方位
 CITY_SIDE_RE = re.compile(
-    rf"({'|'.join(_CITIES)})[市縣]?的?以?(市區|[東西南北]{{1,2}}(?=[邊方部面側端，。]))"
+    rf"({'|'.join(CITIES)})[市縣]?的?(市區|[東西南北]{{1,2}}(?=[邊方部面側端，。]))"
 )
 _ROUNDED = {5: "五", 10: "十", 15: "十五", 20: "二十", 25: "二十五"}
 _NOT_A_LANDMARK_RE = re.compile(r"墓|靈骨|殯|公路$|國道|快速道路")
@@ -76,12 +76,12 @@ class Landmark:
 
 def city_side(lat: float, lon: float) -> str:
     def away(city: str) -> float:
-        return haversine_m(*_CITIES[city], lat, lon)
+        return haversine_m(*CITIES[city], lat, lon)
 
-    city = min(_CITIES, key=away)
+    city = min(CITIES, key=away)
     if away(city) <= DOWNTOWN_M:
         return f"在{city}市區"
-    side = _SIDES[round(bearing_deg(*_CITIES[city], lat, lon) / 45) % 8]
+    side = _SIDES[round(bearing_deg(*CITIES[city], lat, lon) / 45) % 8]
     return f"在{city}的{side}邊"
 
 

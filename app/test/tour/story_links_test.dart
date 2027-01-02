@@ -329,7 +329,7 @@ void main() {
       await h.settle();
       expect(h.player.starts.last, _lead + const Duration(milliseconds: 500));
       expect(lastPlayed(h), withLink);
-      expect(h.player.unitStartsGiven.last, [0.0, 1.75, 2.25, 2.75]);
+      expect(h.player.unitStartsGiven.last, [0.0, 1.75, 2.25, 3.2]);
     });
 
     test('during the link starts over with the link', () async {

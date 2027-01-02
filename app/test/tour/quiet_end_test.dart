@@ -58,8 +58,13 @@ void main() {
     final starts = withEnd([0, 5], const Duration(seconds: 9));
 
     expect(
-      resumePoint(const Duration(milliseconds: 9500), starts),
-      const Duration(seconds: 9),
+      resumePoint(const Duration(milliseconds: 9100), starts),
+      const Duration(milliseconds: 9450),
+    );
+    // 最後一個字講到一半：還是要聽完
+    expect(
+      resumePoint(const Duration(milliseconds: 8900), starts),
+      const Duration(seconds: 5),
     );
     expect(
       resumePoint(const Duration(seconds: 7), starts),

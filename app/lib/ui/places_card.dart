@@ -125,47 +125,50 @@ class _PlaceRow extends ConsumerWidget {
         '${driving ? '開車' : '走路'}約 ${place.minutes} 分鐘',
       if (!place.told) '也查到',
     ].join('・');
-    return InkWell(
-      onTap: () => unawaited(_open(context, ref)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 48),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Row(
-            spacing: 8,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      place.name,
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        color: place.told
-                            ? PanelColors.accent
-                            : PanelColors.textSoft,
-                      ),
-                    ),
-                    if (detail.isNotEmpty)
+    return Semantics(
+      link: true,
+      child: InkWell(
+        onTap: () => unawaited(_open(context, ref)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              spacing: 8,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        detail,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          color: PanelColors.textSoft,
+                        place.name,
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                          color: place.told
+                              ? PanelColors.accent
+                              : PanelColors.textSoft,
                         ),
                       ),
-                  ],
+                      if (detail.isNotEmpty)
+                        Text(
+                          detail,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            color: PanelColors.textSoft,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-              const Icon(
-                Icons.open_in_new,
-                size: 20,
-                color: PanelColors.textSoft,
-                semanticLabel: '開啟 Google 地圖',
-              ),
-            ],
+                const Icon(
+                  Icons.open_in_new,
+                  size: 20,
+                  color: PanelColors.textSoft,
+                  semanticLabel: '開啟 Google 地圖',
+                ),
+              ],
+            ),
           ),
         ),
       ),

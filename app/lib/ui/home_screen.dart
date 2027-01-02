@@ -147,44 +147,43 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                               color: SceneColors.at(sky).text,
                             ),
                           ),
-                          // 旅程中的提醒蓋在人物的衣服上：出現、消失時人物不會跳
                           if (tour.active)
                             Positioned(
+                              top: top + text,
                               left: 0,
                               right: 0,
                               bottom: 0,
-                              child: ConstrainedBox(
-                                // 店家卡片是他要看的，可以蓋到臉，但不蓋大字
-                                constraints: BoxConstraints(
-                                  maxHeight: stage.maxHeight - top - text,
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    ConstrainedBox(
-                                      constraints: BoxConstraints(
-                                        maxHeight: math.min(
-                                          screen.maxHeight * 0.2,
-                                          stage.maxHeight - chin - 6, // 不蓋到臉
-                                        ),
+                              child: Column(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  // 他要看的，可以蓋到臉。頂端固定：下面的提醒出現、消失時，
+                                  // 店家那幾行不會移動，才不會點錯家
+                                  const Flexible(
+                                    child: Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: 12,
                                       ),
-                                      child: ColoredBox(
-                                        color: PanelColors.background,
-                                        child: SingleChildScrollView(
-                                          child: _Notes(status: status),
-                                        ),
+                                      child: PlacesCard(),
+                                    ),
+                                  ),
+                                  // 旅程中的提醒蓋在人物的衣服上：出現、消失時人物不會跳
+                                  ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxHeight: math.min(
+                                        screen.maxHeight * 0.2,
+                                        stage.maxHeight - chin - 6, // 不蓋到臉
                                       ),
                                     ),
-                                    const Flexible(
-                                      child: Padding(
-                                        padding: EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                        ),
-                                        child: PlacesCard(),
+                                    child: ColoredBox(
+                                      color: PanelColors.background,
+                                      child: SingleChildScrollView(
+                                        child: _Notes(status: status),
                                       ),
                                     ),
-                                  ],
-                                ),
+                                  ),
+                                ],
                               ),
                             ),
                         ],

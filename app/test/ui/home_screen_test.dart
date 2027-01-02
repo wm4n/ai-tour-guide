@@ -264,6 +264,24 @@ void main() {
       });
     }
 
+    testWidgets('stay put when a reminder comes and goes', (tester) async {
+      await pumpHome(
+        tester,
+        ConnectionStatus.connected,
+        stored: {RecommendedPlacesController.key: saved()},
+      );
+      location.first = RawFix(placeLat, placeLon, accuracy: 3000);
+      await tester.tap(find.byKey(const Key('tour-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('location-poor')), findsOneWidget);
+      final before = tester.getCenter(find.text('巷口麵店'));
+
+      location.controller.add(farFix());
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('location-poor')), findsNothing);
+      expect(tester.getCenter(find.text('巷口麵店')), before);
+    });
+
     testWidgets('say so when Google Maps does not open', (tester) async {
       await pumpHome(
         tester,

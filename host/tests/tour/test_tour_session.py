@@ -2391,14 +2391,19 @@ async def test_a_story_heard_in_the_old_voice_counts_for_the_new_recording(tmp_p
 
 async def test_hearing_an_older_script_leaves_the_rewritten_one_on_the_list(tmp_path):
     shelf, journey = StoryShelf(), JourneyMemory(None)
-    old = shelf.put(narration("A", tmp_path), (), 0.0)
+    first = dataclasses.replace(narration("A", tmp_path), extra="那是鐵味。")
+    old = shelf.put(first, (), 0.0)
     new = shelf.put(dataclasses.replace(narration("A", tmp_path), script="重寫過"), (), 1.0)
     session = TourSession(FakePreparer(tmp_path), journey=journey, shelf=shelf)
+
+    session.start(fix())
+    await session.wait_idle()
 
     assert session.mark_played(old.id)
 
     assert shelf.find("wiki:A") == new
     assert journey.told_before() == {"wiki:A": ("A的稿子",)}
+    assert journey.last_told().extra == "那是鐵味。"  # 他問的是聽到的那一份
 
 
 async def test_a_story_heard_on_this_trip_is_not_prepared_again_after_resuming(tmp_path):

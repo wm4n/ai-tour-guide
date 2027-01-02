@@ -239,6 +239,7 @@ class StoriesController extends Notifier<StoriesState> {
       ref.read(storyApiProvider).download(ref.read(settingsProvider), story.id);
 
   Future<void> _perform(Story first, Uint8List wav) async {
+    _noteToldAll();
     final run = _endRun();
     final over = _over;
     final tour = ref.read(tourProvider.notifier);
@@ -319,7 +320,7 @@ class StoriesController extends Notifier<StoriesState> {
           bytes,
           title: story.name,
           start: from,
-          unitStarts: story.unitStarts,
+          unitStarts: withEnd(story.unitStarts, end),
           releaseFocus: false,
         );
       } on Exception catch (error) {
@@ -346,6 +347,22 @@ class StoriesController extends Notifier<StoriesState> {
     _over.complete(null);
     _over = Completer();
     return ++_run;
+  }
+
+  /// 故事講完了，只剩後面的安靜。
+  bool get _toldAll {
+    final end = _end;
+    return _sounding &&
+        end != null &&
+        ref.read(storyPlayerProvider).position >= end;
+  }
+
+  /// 在安靜的時候停下或換一段：算聽過了。
+  void _noteToldAll() {
+    final story = state.current;
+    if (story == null || !_toldAll) return;
+    _sounding = false;
+    reportLater({story.id: _now});
   }
 
   /// 換一段：從頭播。
@@ -433,6 +450,7 @@ class StoriesController extends Notifier<StoriesState> {
   Future<void> stop({bool releaseFocus = true}) async {
     _cancelFetch();
     if (state.current == null) return;
+    _noteToldAll();
     _endRun();
     _resumeAt = null;
     state = state.copyWith(current: null, paused: false);
@@ -451,8 +469,7 @@ class StoriesController extends Notifier<StoriesState> {
     final story = state.current;
     if (story == null || _resumeAt != null) return;
     final player = ref.read(storyPlayerProvider);
-    final end = _end;
-    if (_sounding && end != null && player.position >= end) {
+    if (_toldAll) {
       _told = true;
       unawaited(player.stop(releaseFocus: false));
       return;

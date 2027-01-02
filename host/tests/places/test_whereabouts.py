@@ -160,3 +160,31 @@ async def test_a_slow_map_does_not_hold_up_the_story(tmp_path):
     found, _ = finder(tmp_path, [STATION], [200], delay=5)
 
     assert await found.of(SCHOOL) == Whereabouts("在台北的南邊", ())
+
+
+async def test_an_empty_reply_from_an_overloaded_map_is_asked_again(tmp_path):
+    found, asked = finder(tmp_path)
+    await found.of(SCHOOL)
+    before = len(asked)
+
+    await found.of(SCHOOL)
+
+    assert len(asked) > before
+
+
+async def test_a_walking_service_that_never_answers_leaves_what_is_close(tmp_path):
+    near = node("碧潭風景區", 24.9590, 121.5415, tourism="attraction", wikidata="Q9")
+    limits = []
+
+    async def answer(request):
+        if "routed-foot" in str(request.url):
+            limits.append(request.extensions["timeout"]["read"])
+            raise httpx2.ReadTimeout("no answer")
+        return httpx2.Response(200, json={"elements": [near]})
+
+    http = RetryingHttp(httpx2.AsyncClient(transport=httpx2.MockTransport(answer)))
+
+    where = await WhereaboutsFinder(http, JsonCache(tmp_path, 3600)).of(SCHOOL)
+
+    assert where.landmarks == ("在碧潭風景區附近",)
+    assert limits == [3.0]  # 比全部的時限短，才輪得到退路

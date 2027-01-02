@@ -15,6 +15,7 @@ from buddy_host.narration.freshness import only_for_now, says_just_now
 from buddy_host.narration.links import StoryLink
 from buddy_host.narration.naming import names_the_place, spoken_name
 from buddy_host.places.whereabouts import CITY_SIDE_RE, Whereabouts
+from buddy_host.speech.text_prep import numbers_to_chinese
 
 logger = logging.getLogger(__name__)
 
@@ -27,14 +28,19 @@ INTRO_STYLES = (
 )
 _MAX_CHARS = {NEAR: 60, FAR: 80}  # 提示要求 45、60 字；超過太多的多半已經在講故事
 _NEAR_WRONG_RE = re.compile(
-    r"[左右]|[前後]面|[前後]方|對面|公尺|公里|分鐘|(?:我們|你|就在|這)的?(?:旁邊|身邊)"
+    r"[左右][手邊側前後轉]|[前後]面|[前後]方|對面|公尺|公里|分鐘|(?:我們|你|就在|這)的?(?:旁邊|身邊)"
 )
 _FAR_WRONG_RE = re.compile(
-    r"旁邊|身邊|這裡|這附近|這邊|這一帶|眼前|[左右]手|[前後]面|[前後]方|對面|公尺|公里|我們(?:現在|正|來到)"
+    r"旁邊|身邊|這裡|這附近|這邊|這一帶|眼前|[左右]手|[前後]面|[前後]方|後頭|對面|斜對|隔壁"
+    r"|隔[^，。]{0,3}街|公尺|公里|我們(?:現在|正|來到)|(?:走|路|車|程)[^，。]{0,8}(?:小時|鐘頭)"
 )
 _MINUTES_RE = re.compile(r"(?:大概|大約|差不多|約|走路|走)?([一二兩三四五六七八九十幾]+)分鐘")
-_FROM_RE = re.compile(r"[離從](?P<a>[^，。走]{2,12}?)(?:走|不遠|很近|大概|一?[^，。]{0,3}分鐘)")
-_AROUND_RE = re.compile(r"(?P<a>[^，。在]{2,12})(?:附近|隔壁)")
+_FROM_RE = re.compile(
+    r"(?:離(?!開)|從(?![前此小來沒]))(?P<a>[^，。走]{2,12}?)(?:走|不遠|很近|大概|一?[^，。]{0,3}分鐘)"
+)
+_AROUND_RE = re.compile(r"(?P<a>[^，。在]{2,12})附近")
+_CLOSE_RE = re.compile(r"附近|走路(?:幾|大概五)分鐘")
+_NOT_THE_NAME_RE = re.compile(r"捷運|輕軌|高鐵|車站|站$|(?:吊橋|大橋|老街|風景區|徒步區)$")
 _LANDMARK_RE = re.compile(r"^[離在](.+?)(?:走路|附近)")
 
 
@@ -105,28 +111,33 @@ def _problem(
         return "只有現在說才對"
     if not (names(line) if names else names_the_place(line, name)):
         return "沒說是哪裡"
+    # 地名裡也有方向與地標的字（左營舊城、新店國小）：先拿掉再比
+    line = numbers_to_chinese(line.replace(spoken_name(name), ""))
     if (_NEAR_WRONG_RE if which == NEAR else _FAR_WRONG_RE).search(line):
         return "說了方向或遠近"
-    if which == NEAR:
-        return None
-    # 地名裡也有地標的字（新店國小、新店站）：先拿掉再比
-    return _wrong_place(line.replace(spoken_name(name), ""), whereabouts)
+    return None if which == NEAR else _wrong_place(line, whereabouts)
 
 
 def _wrong_place(line: str, whereabouts: Whereabouts) -> str | None:
     line = line.replace("臺", "台")
+    here = CITY_SIDE_RE.search(whereabouts.city)
     for city, side in CITY_SIDE_RE.findall(line):
-        if f"{city}{side}" not in whereabouts.city.replace("的", ""):
+        # 在東南邊，說「南邊」也對；反過來不行
+        if here is None or city != here[1] or not set(side) <= set(here[2]):
             return "城市的方位不對"
     marks = [
         (found[1], text) for text in whereabouts.landmarks if (found := _LANDMARK_RE.match(text))
     ]
-    for mentioned in [*_FROM_RE.finditer(line), *_AROUND_RE.finditer(line)]:
-        if not any(_shares_a_name(mentioned["a"], mark) for mark, _ in marks):
-            return "地標不是查到的"
-    if _AROUND_RE.search(line) and not any("附近" in text for _, text in marks):
-        return "沒有那麼近"
-    named = [text for mark, text in marks if _shares_a_name(line, mark)]
+    named = {text for mark, text in marks if _shares_a_name(line, mark)}
+    for pattern in (_FROM_RE, _AROUND_RE):
+        for mentioned in pattern.finditer(line):
+            a = mentioned["a"]
+            meant = {text for mark, text in marks if _shares_a_name(a, mark) or a in mark}
+            if not meant:
+                return "地標不是查到的"
+            if pattern is _AROUND_RE and not any(_CLOSE_RE.search(text) for text in meant):
+                return "沒有那麼近"
+            named |= meant
     for minutes in _MINUTES_RE.findall(line):
         if not any(re.search(rf"(?:大概|走路){minutes}分鐘", text) for text in named):
             return "走路時間不對"
@@ -134,6 +145,6 @@ def _wrong_place(line: str, whereabouts: Whereabouts) -> str | None:
 
 
 def _shares_a_name(said: str, mark: str) -> bool:
-    """「新店捷運站」說的是「捷運新店站」。"""
-    plain = re.sub(r"捷運|輕軌|高鐵|車站|站$", "", mark)
+    """「新店捷運站」說的是「捷運新店站」，「碧潭」說的是「碧潭吊橋」。"""
+    plain = _NOT_THE_NAME_RE.sub("", mark)
     return mark in said or (len(plain) >= 2 and plain in said)

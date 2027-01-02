@@ -386,6 +386,22 @@ void main() {
       expect([for (final b in h.player.bytes) samples(b).length], [14, 14, 8]);
     });
 
+    test('leaving then counts as heard', () async {
+      final h = await recorded();
+      await h.tap('A');
+      h.player.positionNow = const Duration(milliseconds: 1500);
+      await h.stories.stop();
+      await h.settle();
+      expect(h.tourApi.played, ['A-1']);
+
+      await h.tap('B');
+      h.player.positionNow = const Duration(milliseconds: 1500);
+      await h.tap('C');
+      await h.settle();
+      expect(h.tourApi.played, ['A-1', 'B-1']);
+      expect(h.state.current?.place, 'C');
+    });
+
     test(
       'a question then does not repeat the end; the next one follows',
       () async {

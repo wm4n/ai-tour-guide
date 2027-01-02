@@ -52,7 +52,10 @@ _CITIES = {
     "馬祖": (26.1505, 119.9290),
 }  # fmt: skip
 _SIDES = ("北", "東北", "東", "東南", "南", "西南", "西", "西北")
-CITY_SIDE_RE = re.compile(rf"({'|'.join(_CITIES)})的?(市區|[東西南北]{{1,2}})(?:邊|方|部)?")
+# 「台北南港」「屏東東港」是地名，不是方位
+CITY_SIDE_RE = re.compile(
+    rf"({'|'.join(_CITIES)})[市縣]?的?以?(市區|[東西南北]{{1,2}}(?=[邊方部面側端，。]))"
+)
 _ROUNDED = {5: "五", 10: "十", 15: "十五", 20: "二十", 25: "二十五"}
 _NOT_A_LANDMARK_RE = re.compile(r"墓|靈骨|殯|公路$|國道|快速道路")
 
@@ -167,7 +170,8 @@ class WhereaboutsFinder:
             elements = await fetch_elements(
                 self._http, query, OVERPASS_URLS[::-1], site_timeout_s=SITE_TIMEOUT_S
             )
-            self._cache.set(query, elements)
+            if elements:  # 過載的站會回空的結果：下次再問
+                self._cache.set(query, elements)
         return elements
 
     async def _described(self, place: Candidate, marks: list[Landmark]) -> tuple[str, ...]:
@@ -187,7 +191,11 @@ class WhereaboutsFinder:
         saved = self._cache.get(url)
         if saved is None:
             response = await self._http.request(
-                "GET", url, params={"sources": "0", "annotations": "duration"}, backoff=()
+                "GET",
+                url,
+                params={"sources": "0", "annotations": "duration"},
+                backoff=(),
+                timeout=SITE_TIMEOUT_S,
             )
             response.raise_for_status()
             saved = response.json()["durations"][0][1:]

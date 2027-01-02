@@ -164,7 +164,7 @@ def build_script_request(
     parts.append(f"這一段的最後一句：{closing}")
     if recent_lines:
         parts.append(
-            "這趟最近幾段是這樣開頭和收尾的，這次的句型和收法都要不一樣：\n"
+            "這趟最近幾段是這樣開頭和收尾的，這次的句型要不一樣：\n"
             + "\n".join(f"- 開頭：{first}　收尾：{last}" for first, last in recent_lines)
         )
     if ctx.told_before:

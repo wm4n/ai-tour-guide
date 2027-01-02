@@ -2296,3 +2296,13 @@ async def test_raising_the_limit_while_a_story_is_being_made_is_not_lost(tmp_pat
     assert session.stopped_reason is None
     assert {event.name for event in session.narrations_after(0)} == {"甲", "乙"}
     assert journey.llm_calls == 2
+
+
+async def test_the_kept_answer_belongs_to_the_version_that_is_told(tmp_path):
+    first = "這個視頻很有名。\n\n那口井後來封了，原因沒幾個人知道。\n補充：井是颱風封的。"
+    second = "這個影片很有名。\n\n門口那盞燈從來不關，理由很特別。\n補充：燈是老闆娘點的。"
+    preparer, _ = make(tmp_path, [osm("霞海城隍廟", 100)], llm=ScriptedLlm(first, second))
+
+    [made] = await preparer.prepare(HERE)
+
+    assert "那盞燈" in made.script and made.extra == "燈是老闆娘點的。"

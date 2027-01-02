@@ -162,7 +162,7 @@ def build_script_request(
     parts += today_and_here(ctx.traveler, None if about_area else ctx.district)
     if opening:
         parts.append(f"這一段的開頭：{opening}")
-    parts.append(f"這一段的最後一句：{closing}")
+    parts.append(f"這一段的最後一句：{closing}不要用「對了」開頭，每一段都這樣會聽膩。")
     if recent_lines:
         parts.append(
             "這趟最近幾段是這樣開頭和收尾的，這次的句型要不一樣：\n"

@@ -64,7 +64,7 @@ def describe_intros(
     if whereabouts.landmarks:
         text += (
             "地標只挑一個，挑外地人最可能聽過的，走路時間照寫；"
-            "都不有名，就只說在哪個城市的哪一邊。\n"
+            "都不有名，就用最近的車站；連車站都沒有，才只說在哪個城市的哪一邊。\n"
         )
     text += (
         f"兩句都要講出{spoken_name(name)}，用當地人會叫的名字。這次的說法：{style}\n"

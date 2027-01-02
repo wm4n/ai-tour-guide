@@ -677,7 +677,7 @@ class QaController extends Notifier<QaState> {
       Future<void>.delayed(ref.read(qaPollIntervalProvider));
 
   /// 這一題打斷了哪一段：清單上的故事優先（它先打斷了介紹）。
-  ({String id, Duration at})? get _interrupted =>
+  InterruptedAt? get _interrupted =>
       ref.read(storiesProvider.notifier).interrupted ??
       ref.read(tourProvider.notifier).interruptedNarration;
 

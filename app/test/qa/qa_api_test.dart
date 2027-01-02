@@ -84,6 +84,7 @@ void main() {
     const interrupted = (
       id: 'wiki:迪化街',
       at: Duration(seconds: 12, milliseconds: 500),
+      after: '@near',
     );
 
     await api.ask(

@@ -47,6 +47,10 @@ class PositionFix {
 
 /// 銜接句：剛聽完 [after] 那個地方的 [version] 那一份稿子時，先說這一句再開始講。
 class NarrationLink {
+  /// 不是接在某一段之後，而是這一段自己的開場：人還在附近時說的，與交代大概在哪裡的。
+  static const near = '@near';
+  static const far = '@far';
+
   const NarrationLink({
     required this.after,
     required this.version,
@@ -69,6 +73,10 @@ class NarrationLink {
   @override
   int get hashCode => Object.hash(after, version, audioSeconds);
 }
+
+/// 被問題打斷的介紹，與答完會從哪裡接著播；主機藉此知道他聽到哪裡。[after]：故事前面先說了哪一句
+/// （[NarrationLink.after]），沒有是 null。
+typedef InterruptedAt = ({String id, Duration at, String? after});
 
 /// 主機通知「這一段準備好了」。
 class NarrationInfo {

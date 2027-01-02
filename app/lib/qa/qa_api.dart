@@ -49,9 +49,6 @@ class AnswerPoll {
   final double? firstSegmentSeconds;
 }
 
-/// 被這個問題打斷的介紹，與答完會從哪裡接著播；主機藉此知道他聽到哪裡。
-typedef InterruptedAt = ({String id, Duration at});
-
 abstract class QaApi {
   /// 送出問題，回傳答案的 id。[more]＝「再多說一點」。
   Future<String> ask(
@@ -210,6 +207,7 @@ class HttpQaApi implements QaApi {
     if (interrupted != null) ...{
       'interrupted_id': interrupted.id,
       'interrupted_seconds': interrupted.at.inMilliseconds / 1000,
+      'interrupted_after': ?interrupted.after,
     },
   };
 

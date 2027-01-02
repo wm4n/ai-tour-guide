@@ -16,13 +16,14 @@ NarrationInfo info(
   int seq = 1,
   List<String> after = const [],
   List<double> unitStarts = const [],
+  double north = 0,
   String? voice,
   String? version = 'v1',
 }) => NarrationInfo(
   seq: seq,
   id: id,
   name: '景點$id',
-  lat: placeLat,
+  lat: placeLat + north / 111195,
   lon: placeLon,
   audioSeconds: 1,
   unitStarts: unitStarts,
@@ -35,7 +36,7 @@ NarrationInfo info(
 );
 
 void main() {
-  Future<Harness> near({Duration? linkWait}) async {
+  Future<Harness> atThePlace({Duration? linkWait}) async {
     final h = await makeHarness(linkWait: linkWait);
     h.location.first = nearFix();
     h.api.audio.addAll({
@@ -72,7 +73,7 @@ void main() {
   const story = [2, 2, 2, 2];
 
   test('right after the story it follows, the link is said first', () async {
-    final h = await near();
+    final h = await atThePlace();
     await hear(h, 'A');
 
     h.api.queue([
@@ -87,7 +88,7 @@ void main() {
   });
 
   test('without having heard that story, there is no link', () async {
-    final h = await near();
+    final h = await atThePlace();
     h.api.queue([
       info('B', after: ['A']),
     ]);
@@ -100,7 +101,7 @@ void main() {
   for (final version in ['v2', null]) {
     test('a story told from another angle ($version) is not what the link is '
         'about', () async {
-      final h = await near(linkWait: const Duration(hours: 1));
+      final h = await atThePlace(linkWait: const Duration(hours: 1));
       h.api.linkGate = Completer<void>(); // 用不到，也就不必等它
       await hear(h, 'A', version: version);
       await h.tick(after: const Duration(minutes: 4));
@@ -114,7 +115,7 @@ void main() {
   }
 
   test('a story dropped halfway for a new voice was not heard', () async {
-    final h = await near();
+    final h = await atThePlace();
     h.api.queue([info('A', voice: 'old')], voice: 'old');
     await h.tick();
     h.tour.beginQuestion();
@@ -134,7 +135,7 @@ void main() {
   });
 
   test('a story that was cut off was not heard', () async {
-    final h = await near();
+    final h = await atThePlace();
     h.api.queue([info('A')]);
     await h.tick();
     h.player.abandon();
@@ -151,7 +152,7 @@ void main() {
 
   for (final (minutes, expected) in [(29, withLink), (31, story)]) {
     test('$minutes minutes later', () async {
-      final h = await near();
+      final h = await atThePlace();
       await hear(h, 'A');
       await h.tick(after: Duration(minutes: minutes));
       h.api.queue([
@@ -164,7 +165,7 @@ void main() {
   }
 
   test('of several, the one heard last is followed', () async {
-    final h = await near();
+    final h = await atThePlace();
     await hear(h, 'C');
     await h.tick(after: const Duration(minutes: 4));
     await hear(h, 'A', seq: 2);
@@ -179,7 +180,7 @@ void main() {
   });
 
   test('a new trip starts without anything heard', () async {
-    final h = await near();
+    final h = await atThePlace();
     await hear(h, 'A');
     await h.tour.end();
     await h.tour.start();
@@ -192,7 +193,7 @@ void main() {
   });
 
   test('a link that cannot be fetched does not hold up the story', () async {
-    final h = await near();
+    final h = await atThePlace();
     h.api.linkError = TourApiException('gone', statusCode: 404);
     await hear(h, 'A');
     h.api.queue([
@@ -205,7 +206,7 @@ void main() {
   });
 
   test('a link that is slow is not waited for any longer', () async {
-    final h = await near(linkWait: const Duration(milliseconds: 1));
+    final h = await atThePlace(linkWait: const Duration(milliseconds: 1));
     h.api.linkGate = Completer<void>();
     await hear(h, 'A');
     await h.tick(after: const Duration(minutes: 4));
@@ -219,7 +220,7 @@ void main() {
   });
 
   test('a story whose predecessor was not heard does not wait', () async {
-    final h = await near(linkWait: const Duration(hours: 1));
+    final h = await atThePlace(linkWait: const Duration(hours: 1));
     h.api.linkGate = Completer<void>();
     h.api.queue([
       info('B', after: ['A']),
@@ -230,7 +231,7 @@ void main() {
   });
 
   test('a link that is not a proper wav is left out', () async {
-    final h = await near();
+    final h = await atThePlace();
     h.api.audio['B<A'] = wav([5], rate: 8);
     await hear(h, 'A');
     h.api.queue([
@@ -245,7 +246,7 @@ void main() {
   test(
     'the story republished with the same link is not fetched again',
     () async {
-      final h = await near();
+      final h = await atThePlace();
       await hear(h, 'A');
       h.api.queue([
         info('B', seq: 2, after: ['A']),
@@ -267,7 +268,7 @@ void main() {
 
   group('a question after the last word', () {
     Future<Harness> heardAll(Duration position) async {
-      final h = await near();
+      final h = await atThePlace();
       h.api.queue([
         info('B', unitStarts: [0.0, 0.5]),
       ]); // 1 秒，之後是安靜
@@ -302,7 +303,7 @@ void main() {
 
   group('a question', () {
     Future<Harness> askedAt(Duration position) async {
-      final h = await near();
+      final h = await atThePlace();
       await hear(h, 'A');
       h.api.queue([
         info('B', seq: 2, after: ['A'], unitStarts: [0.0, 0.5]),
@@ -322,6 +323,7 @@ void main() {
       expect(h.tour.interruptedNarration, (
         id: 'B',
         at: const Duration(milliseconds: 500),
+        after: 'A',
       ));
       h.tour.endQuestion();
       await h.settle();
@@ -333,15 +335,123 @@ void main() {
     test('during the link starts over with the link', () async {
       final h = await askedAt(const Duration(milliseconds: 600));
 
-      expect(h.tour.interruptedNarration, (id: 'B', at: Duration.zero));
+      expect(h.tour.interruptedNarration, (
+        id: 'B',
+        at: Duration.zero,
+        after: 'A',
+      ));
       h.tour.endQuestion();
       await h.settle();
       expect(h.player.starts.last, Duration.zero);
     });
   });
 
+  group('openings', () {
+    const near = NarrationLink.near, far = NarrationLink.far;
+    const gap = [0, 0, 0];
+
+    Future<Harness> ready() async {
+      final h = await atThePlace();
+      h.api.audio.addAll({
+        'B<$near': wav([7]),
+        'B<$far': wav([8]),
+        'D': wav([4]),
+        'D<$near': wav([9]),
+        'D<$far': wav([10]),
+      });
+      return h;
+    }
+
+    Future<void> play(Harness h, NarrationInfo info) async {
+      h.api.queue([info]);
+      await h.tick();
+      await h.tick(after: const Duration(minutes: 4));
+    }
+
+    test('the first story of the trip says where this is, the next one '
+        'only that it is nearby', () async {
+      final h = await ready();
+      await play(h, info('B', after: [near, far]));
+      expect(lastPlayed(h), [8, ...gap, ...story]);
+      expect(h.log.of('play_start').last['after'], far);
+      h.player.finish();
+      await h.settle();
+
+      await play(h, info('D', seq: 2, after: [near, far]));
+      expect(lastPlayed(h), [9, ...gap, 4]);
+    });
+
+    test(
+      'far from where it last said so, it says where this is again',
+      () async {
+        final h = await ready();
+        await play(h, info('B', after: [near, far]));
+        h.player.finish();
+        await h.settle();
+
+        h.location.controller.add(farFix(-6000));
+        await h.settle();
+        await play(h, info('D', seq: 2, after: [near, far], north: 6000));
+        expect(lastPlayed(h), [10, ...gap, 4]);
+      },
+    );
+
+    test('a link to what he just heard goes first', () async {
+      final h = await ready();
+      await hear(h, 'A');
+      await play(h, info('B', seq: 2, after: [near, far, 'A']));
+
+      expect(lastPlayed(h), withLink);
+    });
+
+    test('the one that is there is used when the other is missing', () async {
+      final h = await ready();
+      await play(h, info('B', after: [near]));
+
+      expect(lastPlayed(h), [7, ...gap, ...story]);
+    });
+
+    test(
+      'the one it needs now is fetched first and not waited for too long',
+      () async {
+        final h = await atThePlace(linkWait: const Duration(milliseconds: 1));
+        h.api.linkGate = Completer<void>();
+        h.api.queue([
+          info('B', after: [near, far]),
+        ]);
+        await h.tick();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(h.api.downloads, ['B', 'B<$far']);
+        expect(lastPlayed(h), story);
+      },
+    );
+
+    test('the host hears which opening a question came after', () async {
+      final h = await ready();
+      await play(h, info('B', after: [near, far]));
+      h.player.positionNow = const Duration(milliseconds: 1300);
+      h.tour.beginQuestion();
+      await h.settle();
+
+      expect(h.tour.interruptedNarration?.after, far);
+    });
+
+    test('a new trip says where it is again', () async {
+      final h = await ready();
+      await play(h, info('B', after: [near, far]));
+      h.player.finish();
+      await h.settle();
+      await h.tour.end();
+      await h.tour.start();
+      await play(h, info('D', after: [near, far]));
+
+      expect(lastPlayed(h), [10, ...gap, 4]);
+    });
+  });
+
   test('after the app was closed the story simply starts', () async {
-    final killed = await near();
+    final killed = await atThePlace();
     await hear(killed, 'A');
     final h = await relaunch(killed);
     h.location.first = nearFix();

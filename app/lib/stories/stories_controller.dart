@@ -12,6 +12,7 @@ import '../audio/remote_controls.dart';
 import '../diagnostics/app_log.dart';
 import '../host/host_connection.dart';
 import '../host/host_http.dart';
+import '../tour/playback_policy.dart';
 import '../tour/resume_point.dart';
 import '../tour/tour_controller.dart';
 import '../voice/voice_controller.dart';
@@ -155,10 +156,10 @@ class StoriesController extends Notifier<StoriesState> {
   bool get _asking => _questions > 0;
 
   /// 正在播、被問題打斷的故事與接著播的地方：發問時告訴主機他聽到哪裡。
-  ({String id, Duration at})? get interrupted {
+  InterruptedAt? get interrupted {
     final story = state.current, at = _resumeAt;
     if (story == null || at == null || !_begun) return null;
-    return (id: story.id, at: at);
+    return (id: story.id, at: at, after: null); // 開場就在錄音裡
   }
 
   /// 補送聽完的回報，並重讀清單。

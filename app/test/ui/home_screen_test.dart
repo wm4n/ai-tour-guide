@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:buddy_tour/audio/audio_interruptions.dart';
@@ -7,6 +8,7 @@ import 'package:buddy_tour/audio/phrase_player.dart';
 import 'package:buddy_tour/qa/photo_source.dart';
 import 'package:buddy_tour/qa/qa_api.dart';
 import 'package:buddy_tour/qa/qa_controller.dart';
+import 'package:buddy_tour/qa/recommended_places.dart';
 import 'package:buddy_tour/tour/location_permission.dart';
 import 'package:buddy_tour/tour/location_source.dart';
 import 'package:buddy_tour/tour/playback_policy.dart';
@@ -24,6 +26,7 @@ import 'package:buddy_tour/ui/companion/companion_mood.dart';
 import 'package:buddy_tour/ui/companion/companion_portrait.dart';
 import 'package:buddy_tour/ui/companion/companion_view.dart';
 import 'package:buddy_tour/ui/home_screen.dart';
+import 'package:buddy_tour/ui/places_card.dart';
 import 'package:buddy_tour/ui/theme.dart';
 import 'package:buddy_tour/usage/claude_api.dart';
 import 'package:buddy_tour/usage/claude_controller.dart';
@@ -71,6 +74,8 @@ late FakeAppLog log;
 late AudioInterruptions interruptions;
 late List<List<File>> shared;
 Object? shareError;
+late List<Uri> opened;
+Object? openError;
 
 Future<void> pumpHome(
   WidgetTester tester,
@@ -108,6 +113,8 @@ Future<void> pumpHome(
   interruptions = AudioInterruptions();
   shared = [];
   shareError = null;
+  opened = [];
+  openError = null;
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -134,6 +141,11 @@ Future<void> pumpHome(
         claudeApiProvider.overrideWithValue(claudeApi),
         appLogProvider.overrideWithValue(log),
         audioInterruptionsProvider.overrideWithValue(interruptions),
+        openLinkProvider.overrideWithValue((link) async {
+          if (openError != null) throw openError!;
+          opened.add(link);
+          return true;
+        }),
         shareFilesProvider.overrideWithValue((files, {origin}) async {
           if (shareError != null) throw shareError!;
           shared.add(files);
@@ -204,6 +216,134 @@ void main() {
 
       expect(api.calls, ['end']);
     });
+  });
+
+  group('the places just recommended', () {
+    String saved({String? url}) => jsonEncode(
+      RecommendedPlaces(
+        texts: ['先去巷口麵店吃乾麵。' * 12],
+        places: [
+          AnswerPlace(name: '巷口麵店', url: url ?? 'https://x/1', minutes: 5),
+          const AnswerPlace(name: '河邊咖啡', url: 'https://x/2', told: false),
+        ],
+      ).toJson(),
+    );
+
+    for (final active in [true, false]) {
+      testWidgets('are listed with their source (touring: $active)', (
+        tester,
+      ) async {
+        tester.view.physicalSize = const Size(375, 667);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await pumpHome(
+          tester,
+          ConnectionStatus.connected,
+          stored: {RecommendedPlacesController.key: saved()},
+        );
+        if (active) {
+          await tester.tap(find.byKey(const Key('tour-toggle')));
+          await tester.pumpAndSettle();
+          // 不擋住按住說話
+          expect(find.text('按住說話').hitTestable(), findsOneWidget);
+        }
+
+        expect(find.text('走路約 5 分鐘'), findsOneWidget);
+        expect(find.text('也查到'), findsOneWidget);
+        expect(find.textContaining('先去巷口麵店吃乾麵。'), findsOneWidget);
+        expect(find.text('Google Maps'), findsOneWidget);
+
+        await tester.tap(find.text('巷口麵店'));
+        await tester.pumpAndSettle();
+        expect(opened, [Uri.parse('https://x/1')]);
+
+        await tester.tap(find.byKey(const Key('places-dismiss')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('places-card')), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('stay put when a reminder comes and goes', (tester) async {
+      await pumpHome(
+        tester,
+        ConnectionStatus.connected,
+        stored: {RecommendedPlacesController.key: saved()},
+      );
+      location.first = RawFix(placeLat, placeLon, accuracy: 3000);
+      await tester.tap(find.byKey(const Key('tour-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('location-poor')), findsOneWidget);
+      final before = tester.getCenter(find.text('巷口麵店'));
+
+      location.controller.add(farFix());
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('location-poor')), findsNothing);
+      expect(tester.getCenter(find.text('巷口麵店')), before);
+    });
+
+    testWidgets('always show their source, at the size Google allows', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpHome(
+        tester,
+        ConnectionStatus.connected,
+        stored: {RecommendedPlacesController.key: saved()},
+      );
+      await tester.tap(find.byKey(const Key('tour-toggle')));
+      await tester.pumpAndSettle();
+
+      final source = find.byKey(const Key('google-maps'));
+      expect(source.hitTestable(), findsOneWidget); // 不必捲動
+      final text = tester.widget<Text>(source);
+      expect(text.textScaler!.scale(text.style!.fontSize!), closeTo(16, 0.01));
+    });
+
+    testWidgets('fit with the largest text and a reminder', (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 3.1;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpHome(
+        tester,
+        ConnectionStatus.connected,
+        stored: {RecommendedPlacesController.key: saved()},
+      );
+      location.first = RawFix(placeLat, placeLon, accuracy: 3000);
+      await tester.tap(find.byKey(const Key('tour-toggle')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('location-poor')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('say so when Google Maps does not open', (tester) async {
+      await pumpHome(
+        tester,
+        ConnectionStatus.connected,
+        stored: {RecommendedPlacesController.key: saved()},
+      );
+      openError = Exception('no');
+      await tester.tap(find.text('巷口麵店'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('打不開 Google 地圖'), findsOneWidget);
+    });
+  });
+
+  testWidgets('the settings say where the places come from', (tester) async {
+    await pumpHome(tester, ConnectionStatus.connected);
+    await tester.tap(find.byKey(const Key('open-settings')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Google Maps'), findsOneWidget);
+    expect(find.textContaining('OpenStreetMap'), findsOneWidget);
   });
 
   testWidgets('says when the position is too rough to use', (tester) async {

@@ -5,5 +5,7 @@
   "segments": [],
   "first_segment_seconds": null,
   "searching_web": false,
+  "places": [],
+  "invites_reply": false,
   "reason": "cancelled"
 }

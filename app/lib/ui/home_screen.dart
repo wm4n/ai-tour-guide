@@ -10,6 +10,7 @@ import '../diagnostics/app_log.dart';
 import '../host/host_client.dart';
 import '../host/host_connection.dart';
 import '../qa/qa_controller.dart';
+import '../qa/recommended_places.dart';
 import '../qa/speech_recognizer.dart';
 import '../stories/stories_controller.dart';
 import '../tour/geo.dart';
@@ -24,6 +25,7 @@ import 'companion/companion_view.dart';
 import 'companion/scene.dart';
 import 'panel_colors.dart';
 import 'panel_widgets.dart';
+import 'places_card.dart';
 import 'settings_screen.dart';
 import 'stories_screen.dart';
 
@@ -145,25 +147,43 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                               color: SceneColors.at(sky).text,
                             ),
                           ),
-                          // 旅程中的提醒蓋在人物的衣服上：出現、消失時人物不會跳
                           if (tour.active)
                             Positioned(
+                              top: top + text,
                               left: 0,
                               right: 0,
                               bottom: 0,
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxHeight: math.min(
-                                    screen.maxHeight * 0.2,
-                                    stage.maxHeight - chin - 6, // 不蓋到臉
+                              child: Column(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  // 他要看的，可以蓋到臉。頂端固定：下面的提醒出現、消失時，
+                                  // 店家那幾行不會移動，才不會點錯家
+                                  const Flexible(
+                                    child: Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                      ),
+                                      child: PlacesCard(),
+                                    ),
                                   ),
-                                ),
-                                child: ColoredBox(
-                                  color: PanelColors.background,
-                                  child: SingleChildScrollView(
-                                    child: _Notes(status: status),
+                                  // 旅程中的提醒蓋在人物的衣服上：出現、消失時人物不會跳
+                                  ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxHeight: math.min(
+                                        screen.maxHeight * 0.2,
+                                        stage.maxHeight - chin - 6, // 不蓋到臉
+                                      ),
+                                    ),
+                                    child: ColoredBox(
+                                      color: PanelColors.background,
+                                      child: SingleChildScrollView(
+                                        child: _Notes(status: status),
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                ],
                               ),
                             ),
                         ],
@@ -216,6 +236,10 @@ class _Panel extends ConsumerWidget {
                           claude.failure != null ||
                           _callsNote(claude) != null)
                         const SizedBox(height: 12),
+                      if (ref.watch(recommendedPlacesProvider) != null) ...[
+                        const PlacesCard(),
+                        const SizedBox(height: 12),
+                      ],
                       if (tour.summary != null) ...[
                         TourSummaryCard(summary: tour.summary!),
                         const SizedBox(height: 12),
@@ -329,6 +353,7 @@ class _Headline extends ConsumerWidget {
     if (qa.phase != QaPhase.idle && qa.question != null) {
       return (qa.question!, null);
     }
+    if (qa.awaitingReply) return ('想去哪一家？', '按住說話，幫你看營業時間');
     if (story != null) return _story(stories);
     if (tour.paused) return ('主動介紹已暫停', null);
     final place = tour.nowPlaying;

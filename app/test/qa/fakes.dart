@@ -210,7 +210,13 @@ AnswerPoll poll({
   int segments = 0,
   bool searching = false,
   String? reason,
+  String text = '',
+  List<AnswerPlace> places = const [],
+  bool invitesReply = false,
 }) => AnswerPoll(
+  text: text,
+  places: places,
+  invitesReply: invitesReply,
   status: status,
   segments: [
     for (var i = 0; i < segments; i++)

@@ -10,5 +10,7 @@
   ],
   "first_segment_seconds": 0.5,
   "searching_web": false,
+  "places": [],
+  "invites_reply": false,
   "reason": null
 }

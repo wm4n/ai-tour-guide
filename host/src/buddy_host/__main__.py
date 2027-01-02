@@ -35,9 +35,24 @@ PERSONA = Path(__file__).resolve().parents[2] / "config" / "buddy.md"
 DAY = 24 * 3600
 QA_LATENCY_LOG = "qa-latency.jsonl"
 QA_HISTORY = "qa-history.jsonl"
+GOOGLE_KEY = "google-maps-key"  # 沒有這個檔也能用：找吃的就由 Claude 上網查
 # 閒置連線要比 App 留得久（dart:io HttpClient 閒置 15 秒才關），讓 App 先關。uvicorn 預設 5 秒
 # 正好撞上 App 每 5 秒的輪詢：App 拿剛被主機關掉的連線送出，就會斷線
 KEEP_ALIVE_SECONDS = 30
+
+
+def read_google_key(home: Path) -> str | None:
+    """查店家的金鑰：只在主機，不進設定檔、日誌與 App。"""
+    try:
+        key = (home / GOOGLE_KEY).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as error:
+        logger.warning("讀不到 %s：%s", GOOGLE_KEY, type(error).__name__)
+        return None
+    if key:
+        hide_from_logs(key)
+    return key or None
 
 
 def open_photo_store():
@@ -62,7 +77,9 @@ def build_real_services(allowance: ClaudeAllowance, config: HostConfig, journey:
     from buddy_host.llm.usage_log import UsageLog
     from buddy_host.narration.preparer import AreaPreparer
     from buddy_host.places.cache import JsonCache
+    from buddy_host.places.eateries import EateryFinder
     from buddy_host.places.fetch import RetryingHttp
+    from buddy_host.places.google_allowance import GoogleAllowance
     from buddy_host.places.overpass import OverpassClient
     from buddy_host.places.sights import SightFinder
     from buddy_host.places.whereabouts import WhereaboutsFinder
@@ -101,6 +118,8 @@ def build_real_services(allowance: ClaudeAllowance, config: HostConfig, journey:
         whereabouts=WhereaboutsFinder(http, JsonCache(home / "cache" / "whereabouts", 30 * DAY)),
     )
 
+    google_key = read_google_key(home)
+
     def answerer(quota, journey):
         service = QaService(
             llm,
@@ -114,6 +133,7 @@ def build_real_services(allowance: ClaudeAllowance, config: HostConfig, journey:
             photos=open_photo_store(),
             history=QaHistory(home / QA_HISTORY),
             sights=SightFinder(http, JsonCache(home / "cache" / "sights", DAY)),
+            eateries=EateryFinder(http, google_key, GoogleAllowance(home)) if google_key else None,
         )
         service.purge_expired()
         service.clear_stored_audio()  # 上次執行留下的答案音檔

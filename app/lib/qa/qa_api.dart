@@ -24,6 +24,41 @@ class AnswerSegmentInfo {
   final double audioSeconds;
 }
 
+/// 回答用到的一家店（來自 Google 地圖）：顯示時一定要標示來源、連回店家頁面。
+class AnswerPlace {
+  const AnswerPlace({
+    required this.name,
+    required this.url,
+    this.minutes,
+    this.told = true,
+  });
+
+  factory AnswerPlace.fromJson(Map<String, dynamic> json) => AnswerPlace(
+    name: json['name'] as String,
+    url: json['url'] as String,
+    minutes: json['minutes'] as int?,
+    told: json['told'] as bool,
+  );
+
+  final String name;
+  final String url;
+
+  /// 過去大概幾分鐘；沒查到是 null。
+  final int? minutes;
+
+  /// 回答裡講到了；沒講到的是「也查到」。
+  final bool told;
+
+  AnswerPlace asTold() => AnswerPlace(name: name, url: url, minutes: minutes);
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'url': url,
+    'minutes': minutes,
+    'told': told,
+  };
+}
+
 /// 輪詢一個問題的答案：文字寫完且每段都做完才是 [AnswerStatus.done]。
 class AnswerPoll {
   const AnswerPoll({
@@ -33,6 +68,8 @@ class AnswerPoll {
     this.reason,
     this.text = '',
     this.firstSegmentSeconds,
+    this.places = const [],
+    this.invitesReply = false,
   });
 
   final AnswerStatus status;
@@ -47,6 +84,12 @@ class AnswerPoll {
   final String? reason;
   final String text;
   final double? firstSegmentSeconds;
+
+  /// 回答用到的店家；文字寫完才有。
+  final List<AnswerPlace> places;
+
+  /// 最後問了使用者一句：先安靜一下讓他回話。
+  final bool invitesReply;
 }
 
 abstract class QaApi {
@@ -181,6 +224,12 @@ class HttpQaApi implements QaApi {
         text: json['text'] as String? ?? '',
         firstSegmentSeconds: (json['first_segment_seconds'] as num?)
             ?.toDouble(),
+        // 舊的主機沒有這兩個
+        places: [
+          for (final place in json['places'] as List? ?? const [])
+            AnswerPlace.fromJson(place as Map<String, dynamic>),
+        ],
+        invitesReply: json['invites_reply'] as bool? ?? false,
       );
     } on TypeError {
       throw TourApiException('unexpected answer response');

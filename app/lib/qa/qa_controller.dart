@@ -17,6 +17,7 @@ import '../tour/traveler_state.dart';
 import 'compass_source.dart';
 import 'photo_source.dart';
 import 'qa_api.dart';
+import 'recommended_places.dart';
 import 'speech_recognizer.dart';
 
 final qaApiProvider = Provider<QaApi>((ref) {
@@ -59,6 +60,11 @@ final qaTimeoutProvider = Provider<Duration>(
   (ref) => const Duration(minutes: 2),
 );
 
+/// 推薦完問他對哪一家有興趣：安靜這麼久讓他回話，故事才接著播。
+final qaReplyWaitProvider = Provider<Duration>(
+  (ref) => const Duration(seconds: 12),
+);
+
 enum QaPhase {
   idle,
   listening, // 按住中
@@ -75,6 +81,7 @@ class QaState {
     this.error,
     this.quotaExhausted = false,
     this.mode,
+    this.awaitingReply = false,
   });
 
   final QaPhase phase;
@@ -94,6 +101,9 @@ class QaState {
   /// 最近一次實際採用的辨識方式（本機或線上）。
   final RecognitionMode? mode;
 
+  /// 剛問了他一句，正安靜等他按住說話。
+  final bool awaitingReply;
+
   QaState copyWith({
     QaPhase? phase,
     bool? searchingWeb,
@@ -108,6 +118,7 @@ class QaState {
     error: identical(error, _keep) ? this.error : error as String?,
     quotaExhausted: quotaExhausted ?? this.quotaExhausted,
     mode: identical(mode, _keep) ? this.mode : mode as RecognitionMode?,
+    awaitingReply: awaitingReply,
   );
 }
 
@@ -140,6 +151,7 @@ class QaController extends Notifier<QaState> {
   bool _answerHeard = false; // 這題至少有一段開始播了
   bool _answerLost = false; // 這題有某一段因為連不上而下載不到
   Completer<void>? _audible; // 耳機斷了或通話中：要播的東西等在這裡
+  Timer? _replyWait; // 安靜等他回話；這段時間仍然占著，故事不會接著播
   bool _disposed = false;
 
   @override
@@ -148,6 +160,7 @@ class QaController extends Notifier<QaState> {
     ref.onDispose(() {
       _generation++;
       _disposed = true;
+      _replyWait?.cancel();
     });
     ref.listen(tourProvider, (previous, next) {
       // 旅程結束：還在進行的發問就不用了
@@ -163,6 +176,15 @@ class QaController extends Notifier<QaState> {
         _audible?.complete();
         _audible = null;
       }
+      final goesOn = (previous?.paused ?? false) && !next.paused; // 按了「繼續介紹」
+      if (!next.active || _mustWait(next) || goesOn) _stopWaitingForReply();
+    });
+    // 他從清單點了一段故事來聽，或按了暫停、繼續：不用再等他回話
+    ref.listen(storiesProvider.select((s) => (s.current?.id, s.paused)), (
+      _,
+      story,
+    ) {
+      if (story.$1 != null) _stopWaitingForReply();
     });
     return const QaState();
   }
@@ -188,6 +210,7 @@ class QaController extends Notifier<QaState> {
       state = QaState(error: '出發之後才能發問', mode: state.mode);
       return;
     }
+    _replyWait?.cancel();
     final generation = ++_generation;
     _releaseRequested = false;
     state = QaState(phase: QaPhase.listening, mode: state.mode);
@@ -366,6 +389,7 @@ class QaController extends Notifier<QaState> {
       state = QaState(error: '出發之後才能發問', mode: state.mode);
       return;
     }
+    _replyWait?.cancel();
     final generation = ++_generation;
     state = QaState(phase: QaPhase.photographing, mode: state.mode);
     _log.add('question', {'kind': 'photo'});
@@ -478,6 +502,8 @@ class QaController extends Notifier<QaState> {
     var failures = 0;
     var saidSlow = false;
     var saidWeb = false;
+    var notedPlaces = false;
+    final driving = ref.read(travellingProvider).mode == TravelMode.driving;
 
     while (true) {
       final AnswerPoll poll;
@@ -506,6 +532,14 @@ class QaController extends Notifier<QaState> {
           _queueSegment(generation, id, segment.index);
           state = state.copyWith(phase: QaPhase.answering);
         }
+      }
+      if (!notedPlaces &&
+          (poll.places.isNotEmpty || poll.invitesReply) &&
+          poll.text.isNotEmpty) {
+        notedPlaces = true;
+        ref
+            .read(recommendedPlacesProvider.notifier)
+            .note(poll, driving: driving);
       }
       if (poll.searchingWeb && !state.searchingWeb) {
         state = state.copyWith(searchingWeb: true);
@@ -586,6 +620,7 @@ class QaController extends Notifier<QaState> {
         generation,
         error: failed && reason != 'quota' ? _failureText(reason) : null,
         quotaExhausted: failed && reason == 'quota',
+        invitesReply: !failed && _answerHeard && poll.invitesReply,
       ),
     );
   }
@@ -649,6 +684,7 @@ class QaController extends Notifier<QaState> {
     int generation, {
     String? error,
     bool quotaExhausted = false,
+    bool invitesReply = false,
   }) async {
     if (generation != _generation) return;
     await _audio;
@@ -658,14 +694,28 @@ class QaController extends Notifier<QaState> {
       if (quotaExhausted) 'quota': true,
     });
     unawaited(ref.read(answerPlayerProvider).release());
-    _unhold();
+    final tour = ref.read(tourProvider);
+    final waits = invitesReply && tour.active && !_mustWait(tour);
+    if (!waits) _unhold();
     _session = null;
     _answerId = null;
     state = QaState(
       error: error,
       quotaExhausted: quotaExhausted,
       mode: state.mode,
+      awaitingReply: waits,
     );
+    if (waits) {
+      _replyWait = Timer(ref.read(qaReplyWaitProvider), _stopWaitingForReply);
+    }
+  }
+
+  /// 他沒有要回話，或不適合再等：故事接著播。按住說話不走這裡，會直接接手這次的占用。
+  void _stopWaitingForReply() {
+    _replyWait?.cancel();
+    if (!state.awaitingReply) return;
+    state = QaState(mode: state.mode);
+    _unhold();
   }
 
   // 短句不釋放 focus：後面緊接著是答案，整個答案播完才由答案播放器一次恢復其他 App 的音量

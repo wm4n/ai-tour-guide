@@ -14,6 +14,7 @@ from buddy_host.llm.claude_cli import QuotaExceededError
 from buddy_host.llm.models import LlmResult
 from buddy_host.narration.preparer import DEFAULT_VOICE_KEY, PreparedNarration, ScriptsFailedError
 from buddy_host.places.district import District
+from buddy_host.places.eateries import Eateries, Eatery
 from buddy_host.qa.photos import PhotoStore
 from buddy_host.qa.service import QaService
 
@@ -96,7 +97,9 @@ def persona(tmp_path):
     return path
 
 
-def build_client(tmp_path, wav, persona, llm, preparer=None, token="s3cret", photos=True):
+def build_client(
+    tmp_path, wav, persona, llm, preparer=None, token="s3cret", photos=True, eateries=None
+):
     config = HostConfig(home=tmp_path, token=token)
 
     def factory(quota, journey):
@@ -109,6 +112,7 @@ def build_client(tmp_path, wav, persona, llm, preparer=None, token="s3cret", pho
             quota=quota,
             journey=journey,
             photos=PhotoStore(tmp_path / "photos", max_bytes=2000) if photos else None,
+            eateries=eateries,
         )
 
     app = create_app(config, preparer=preparer or FakePreparer(wav), answerer_factory=factory)
@@ -177,6 +181,8 @@ def test_ask_returns_an_id_and_the_answer_can_be_polled(client, llm):
         "segments": [{"index": 0, "audio_seconds": 2.0}],
         "first_segment_seconds": body["first_segment_seconds"],
         "searching_web": False,
+        "places": [],
+        "invites_reply": False,
         "reason": None,
     }
     assert body["first_segment_seconds"] >= 0
@@ -480,6 +486,26 @@ def test_the_responses_match_the_contract_the_app_is_tested_against(tmp_path, wa
         failed = wait_for_answer(client, answer_id)
         assert cancelled == contract("qa-cancel")
         assert stable(failed) == contract("qa-answer-failed")
+
+
+class TwoEateries:
+    async def find(self, kinds, here, **_):
+        return Eateries(
+            (
+                Eatery("2", "河邊咖啡", "https://maps.google.com/?q=2", "熱門", 25.0, 121.5),
+                Eatery("1", "巷口麵店", "https://maps.google.com/?q=1", "老店", 25.0, 121.5, 5),
+            )
+        )
+
+
+def test_a_recommendation_matches_the_contract_too(tmp_path, wav, persona):
+    expected = contract("qa-answer-places")
+    llm = FakeLlm([expected["text"]])
+    with build_client(tmp_path, wav, persona, llm, eateries=TwoEateries()) as client:
+        asked = client.post("/v1/qa/ask", json={**BODY, "question": "附近有什麼好吃的"}).json()
+        done = stable(wait_for_answer(client, asked["id"]))
+        done["segments"] = expected["segments"]  # 切幾段不是這裡要看的
+        assert done == expected
 
 
 def test_an_answer_resumes_narrations_that_were_waiting_for_a_retry(tmp_path, wav, persona, llm):

@@ -1,0 +1,29 @@
+{
+  "id": "a1b2c3d4e5f6",
+  "status": "done",
+  "text": "先去巷口麵店吃乾麵，走路五分鐘。你對哪一家有興趣？",
+  "segments": [
+    {
+      "index": 0,
+      "audio_seconds": 2.0
+    }
+  ],
+  "first_segment_seconds": 0.5,
+  "searching_web": true,
+  "places": [
+    {
+      "name": "巷口麵店",
+      "url": "https://maps.google.com/?q=1",
+      "minutes": 5,
+      "told": true
+    },
+    {
+      "name": "河邊咖啡",
+      "url": "https://maps.google.com/?q=2",
+      "minutes": null,
+      "told": false
+    }
+  ],
+  "invites_reply": true,
+  "reason": null
+}

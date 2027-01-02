@@ -26,6 +26,11 @@ from buddy_host.qa.asking import about_something_in_sight
         "你知道這棟嗎",
         "這是哪裡",
         "這座山叫什麼",
+        "這家店最有名的是什麼",
+        "旁邊這間是什麼神社",
+        "旁邊這間是什麼事務所",
+        "你講一下旁邊這棟是什麼",
+        "你介紹一下這棟",
     ],
 )
 def test_questions_about_what_is_in_front_of_him(question):

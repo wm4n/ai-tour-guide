@@ -65,12 +65,13 @@ def test_lanes_and_street_furniture_do_not_crowd_out_the_building_he_means():
     street = [node(f"停車場{i}", i + 1, amenity="parking") for i in range(9)]
     exits = [node(f"出口{i}", i + 1, railway="subway_entrance") for i in range(9)]
     temple = node("太平宮", 60, amenity="place_of_worship")
+    station = node("捷運新店站", 40, railway="station", public_transport="station")
     bridge = way("碧潭橋", [(70, -5), (70, 5)], highway="primary", bridge="yes")
 
-    found = names([*lanes, *street, *exits, temple, bridge])
+    found = names([*lanes, *street, *exits, temple, station, bridge])
 
-    assert "太平宮" in found and "碧潭橋" in found
-    assert len(found) == 7
+    assert {"太平宮", "捷運新店站", "碧潭橋"} <= set(found)
+    assert len(found) == 8
 
 
 def test_shops_do_not_crowd_out_the_building_he_means():
@@ -161,6 +162,16 @@ async def test_half_an_answer_is_used_but_not_remembered(tmp_path):
     for _ in range(2):
         assert [s.name for s in await looking.around(LAT, LON)] == ["7-ELEVEN"]
     assert len(asked) == 6  # 每次三站都問過
+
+
+async def test_half_an_answer_is_kept_when_the_other_sites_are_broken(tmp_path):
+    replies = [busy([node("7-ELEVEN", 5, shop="convenience")]), httpx2.Response(504),
+               httpx2.Response(200, text="<html>busy</html>")]  # fmt: skip
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: replies.pop(0)))
+
+    found = await SightFinder(RetryingHttp(client), JsonCache(tmp_path, 3600)).around(LAT, LON)
+
+    assert [s.name for s in found] == ["7-ELEVEN"] and replies == []
 
 
 async def test_the_position_is_sent_no_finer_than_ten_metres(tmp_path):

@@ -146,7 +146,7 @@ def _group(tags: dict[str, str]) -> str:
             return "road"
         if (
             _STREET_AMENITY_RE.search(tags.get("amenity", ""))
-            or "public_transport" in tags
+            or tags.get("public_transport") in {"platform", "stop_position"}
             or tags.get("railway") in {"subway_entrance", "platform", "stop"}
         ):
             return "street"

@@ -15,7 +15,7 @@ from buddy_host.places.cache import JsonCache
 from buddy_host.places.fetch import RetryingHttp
 from buddy_host.places.geo import bearing_deg, haversine_m
 from buddy_host.places.models import Candidate
-from buddy_host.places.overpass import OVERPASS_URLS, fetch_elements
+from buddy_host.places.overpass import OVERPASS_URLS, cached_elements
 
 logger = logging.getLogger(__name__)
 
@@ -164,15 +164,10 @@ class WhereaboutsFinder:
             return Whereabouts(city)
 
     async def _elements(self, query: str) -> list[dict]:
-        elements = self._cache.get(query)
-        if elements is None:
-            # 同時還在查行政區：從另一頭的站問起，不要擠在同一站
-            elements = await fetch_elements(
-                self._http, query, OVERPASS_URLS[::-1], site_timeout_s=SITE_TIMEOUT_S
-            )
-            if elements:  # 過載的站會回空的結果：下次再問
-                self._cache.set(query, elements)
-        return elements
+        # 同時還在查行政區：從另一頭的站問起，不要擠在同一站
+        return await cached_elements(
+            self._http, self._cache, query, OVERPASS_URLS[::-1], site_timeout_s=SITE_TIMEOUT_S
+        )
 
     async def _described(self, place: Candidate, marks: list[Landmark]) -> tuple[str, ...]:
         if not marks:

@@ -90,7 +90,7 @@ class AskContext:
     photo: PhotoInput | None = None  # 拍照提問
     district: District | None = None  # 他所在的行政區；查不到是 None
     facing: bool = False  # `location.heading_deg` 是手機對著的方向（指南針），不是行進方向
-    sights: tuple[Sight, ...] = ()  # 他在問眼前的東西：身邊有什麼
+    sights: tuple[Sight, ...] | None = None  # 他可能在問眼前的東西：身邊有什麼；沒在問是 None
 
 
 def _read_only_in(directory: Path) -> str:
@@ -150,8 +150,19 @@ def _nearby_section(ctx: AskContext) -> list[str]:
 
 def _sights_section(ctx: AskContext) -> list[str]:
     """他問的是眼前的東西。地圖說得出身邊有什麼，說不準他看的是哪一個。"""
-    if not ctx.sights:
+    if ctx.sights is None:
         return []
+    driving = ctx.traveler is not None and ctx.traveler.mode is TravelMode.DRIVING
+    ask_photo = "" if ctx.photo or driving else "，並請他對著它拍張照片再問一次"
+    if not ctx.sights:
+        if ctx.photo:
+            return []
+        return [
+            "他可能在問眼前的東西，但地圖上沒查到他身邊有什麼。"
+            "不要把附近有故事的地方直接當成他在問的那一個：種類、方位和距離都對得上才說「可能是」，"
+            f"對不上就說查不到那是什麼{ask_photo}。"
+            "如果他是在問剛聽到的故事或別的事，照平常回答。"
+        ]
     facing = ctx.photo.compass_deg if ctx.photo else ctx.location.heading_deg
     lines = []
     for sight in ctx.sights:
@@ -163,13 +174,13 @@ def _sights_section(ctx: AskContext) -> list[str]:
             direction = describe_direction(sight.bearing_deg - facing)
             where = f"{direction}約 {sight.distance_m:.0f} 公尺"
         lines.append(f"- {sight.name or '（地圖上沒有名字）'}：{where}（{sight.what}）")
-    driving = ctx.traveler is not None and ctx.traveler.mode is TravelMode.DRIVING
-    ask_photo = "" if ctx.photo or driving else "，並請他對著它拍張照片再問一次"
     return [
-        "他在問眼前的東西。地圖上他身邊有這些（距離算到最近的一點）：\n"
+        "他可能在問眼前的東西。地圖上他身邊有這些（距離算到最近的一點）：\n"
         + "\n".join(lines)
-        + "\n從他說的是哪一種東西（樓、橋、河、店）和方位去對。"
-        "四十公尺內只有一個對得上，才肯定地說；不然說「最可能是」哪一個，再講一個怎麼認。"
+        + "\n如果他是在問剛聽到的故事或別的事，就不要理會這份清單。"
+        "是在問眼前的東西，就從他說的是哪一種東西（樓、橋、河、山、店）和方位去對。"
+        "四十公尺內只有一個對得上，才肯定地說；好幾個都有可能，就說「最可能是」哪一個，再講一個怎麼認；"
+        f"沒有一個對得上，就說地圖上沒查到，不要硬挑一個{ask_photo}。"
         "方向未知時，就說最近的那一個是什麼。"
         "沒有名字的就直說地圖上沒有它的名字，可以說它是什麼樣的房子、"
         f"附近有哪家店{ask_photo}。"

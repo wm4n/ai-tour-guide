@@ -329,3 +329,15 @@ def test_a_driver_is_not_asked_to_take_a_photo():
 
 def test_other_questions_say_nothing_about_what_is_in_sight():
     assert "眼前的東西" not in build().prompt
+
+
+def test_he_may_be_asking_about_the_story_or_something_not_on_the_map():
+    prompt = build(question="這座橋叫什麼", sights=SIGHTS).prompt
+
+    assert "可能在問眼前" in prompt and "不要理會這份清單" in prompt and "不要硬挑" in prompt
+
+
+def test_nothing_on_the_map_is_said_so_he_is_not_told_the_nearest_story_instead():
+    prompt = build(question="這棟是什麼", sights=()).prompt
+
+    assert "沒查到他身邊有什麼" in prompt and "拍張照片" in prompt

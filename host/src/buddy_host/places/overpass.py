@@ -104,26 +104,48 @@ class OverpassClient:
         self._urls = urls
 
     async def nearby(self, box: BBox) -> list[Candidate]:
-        query = build_query(box)
-        elements = self._cache.get(query)
-        if elements is None:
-            elements = await self._fetch(query)
-            self._cache.set(query, elements)
+        elements = await cached_elements(
+            self._http, self._cache, build_query(box), self._urls, keep_empty=True
+        )
         middle = ((box.min_lat + box.max_lat) / 2, (box.min_lon + box.max_lon) / 2)
         return parse_elements(elements, middle)
 
     async def admin_areas(self, lat: float, lon: float) -> list[dict[str, str]]:
         """這個點所在的行政區，每個是一份 OSM 標記。"""
-        query = build_admin_query(lat, lon)
-        elements = self._cache.get(query)
-        if elements is None:
-            elements = await self._fetch(query)
-            if elements:  # 過載的站會回空的結果；陸地上一定有行政區，下次再問
-                self._cache.set(query, elements)
+        # 陸地上一定有行政區：查空的是站有問題
+        elements = await cached_elements(
+            self._http, self._cache, build_admin_query(lat, lon), self._urls
+        )
         return [element["tags"] for element in elements]
 
-    async def _fetch(self, query: str) -> list[dict]:
-        return await fetch_elements(self._http, query, self._urls)
+
+class PartialResultError(httpx2.HTTPError):
+    """每一站都沒查完（忙不過來時回 200、附上 remark 和查到一半的結果）。"""
+
+    def __init__(self, elements: list[dict]):
+        super().__init__("Overpass 沒查完")
+        self.elements = elements
+
+
+async def cached_elements(
+    http: RetryingHttp,
+    cache: JsonCache,
+    query: str,
+    urls: tuple[str, ...] = OVERPASS_URLS,
+    *,
+    keep_empty: bool = False,
+    site_timeout_s: float | None = None,
+) -> list[dict]:
+    """查到一半的先用著、不存，下次再問；空的結果也是，除非 `keep_empty`（過載的站會回空的）。"""
+    elements = cache.get(query)
+    if elements is None:
+        try:
+            elements = await fetch_elements(http, query, urls, site_timeout_s=site_timeout_s)
+        except PartialResultError as error:
+            return error.elements
+        if elements or keep_empty:
+            cache.set(query, elements)
+    return elements
 
 
 async def fetch_elements(
@@ -136,6 +158,7 @@ async def fetch_elements(
     """`site_timeout_s`：一站最多等多久；趕時間的查詢用，不讓一個沒反應的站把時間用完。"""
     last = len(urls) - 1
     limit = {} if site_timeout_s is None else {"timeout": site_timeout_s}
+    partial: list[dict] = []
     for i, url in enumerate(urls):
         try:
             # 最後一站才做完整退避；前面的站失敗就直接換站
@@ -143,8 +166,16 @@ async def fetch_elements(
                 "POST", url, data={"data": query}, backoff=None if i == last else (), **limit
             )
             response.raise_for_status()
-            return response.json().get("elements", [])
+            body = response.json()
+            elements = body.get("elements", [])
+            if "error" not in str(body.get("remark", "")):
+                return elements
+            partial = max(partial, elements, key=len)
+            if i == last:
+                raise PartialResultError(partial)
         except httpx2.HTTPError:
             if i == last:
+                if partial:
+                    raise PartialResultError(partial) from None
                 raise
     raise AssertionError("unreachable")

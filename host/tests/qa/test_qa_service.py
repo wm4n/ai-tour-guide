@@ -1010,3 +1010,16 @@ async def test_when_the_map_cannot_be_reached_he_still_gets_an_answer(persona):
     answer = await ask_and_wait(service, "這棟是什麼")
 
     assert answer.status == "done"
+
+
+@pytest.mark.parametrize(("minutes", "looks"), [(1, False), (10, True)])
+async def test_that_bridge_is_about_the_story_only_right_after_it(persona, minutes, looks):
+    clock, journey, sights = Clock(), JourneyMemory(None), FakeSights()
+    journey.begin(clock.now)
+    journey.record_told(clock.now, "wiki:霞海城隍廟", "霞海城隍廟", "稿子")
+    service, _ = make(persona, sights=sights, clock=clock, journey=journey, wall_clock=clock)
+
+    clock.now += minutes * 60
+    await ask_and_wait(service, "那座橋叫什麼")
+
+    assert bool(sights.calls) is looks

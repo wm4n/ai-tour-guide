@@ -137,8 +137,10 @@ def sights_among(elements: Iterable[dict], lat: float, lon: float) -> tuple[Sigh
             first.setdefault(sight.name or len(first), sight)
     # 有名的先留名額，多的照一般建築排
     famous = list(nearest["known"].items())[LIMITS["known"] :]
-    structures = [*nearest["structure"].items(), *famous]
-    nearest["structure"] = dict(sorted(structures, key=lambda item: item[1].distance_m))
+    for name, sight in famous:
+        nearest["structure"].setdefault(name, sight)
+    structures = sorted(nearest["structure"].items(), key=lambda item: item[1].distance_m)
+    nearest["structure"] = dict(structures)
     kept = [s for group, limit in LIMITS.items() for s in list(nearest[group].values())[:limit]]
     return tuple(sorted(kept, key=lambda sight: (sight.name is None, sight.distance_m)))
 

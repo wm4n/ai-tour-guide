@@ -228,7 +228,13 @@ def test_openings_without_their_labels_are_not_read_out_as_the_ending():
         "附近的學徒也學會了。\n\n他在台北的南邊又開了一間。",  # 沒講出名字
         f"{NEAR_LINE}{'他每天四點起床。' * 12}\n\n{FAR_LINE}",  # 太長，是故事
         "麵店就這樣傳了下來。",
+        "麵店附近的老人家，到現在還叫他麵伯。\n\n他自己搬到麵店東邊，從車站走過來五分鐘。",
+        "這附近的麵店只剩一間。\n\n你在麵店門口搭公車往市區，走的就是以前的河道。",
     ],
 )
 def test_an_ordinary_ending_stays_in_the_story(ending):
     assert without_labels(f"{STORY}\n\n{ending}") == (f"{STORY}\n\n{ending}", {})
+
+
+def test_the_line_drawn_before_unlabelled_openings_is_not_read_out():
+    assert without_labels(f"{STORY}\n\n---\n{NEAR_LINE}\n\n{FAR_LINE}")[0] == STORY

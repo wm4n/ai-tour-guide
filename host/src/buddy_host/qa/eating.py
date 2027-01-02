@@ -189,7 +189,9 @@ def _how_to_recommend(eateries: Sequence[Eatery]) -> str:
     which = "有開的" if 0 < count < len(eateries) else ""
     many = "三家、盡量不同類" if count >= 3 else "兩家" if count == 2 else "那一家"
     recommend = (
-        f"推薦{which}{many}" if count else "這幾家現在過去都沒開：先直說，再挑一兩家說什麼時候開"
+        f"推薦{which}{many}"
+        if count
+        else "這幾家現在過去都沒開：先直說，再挑一兩家，說出什麼時候開"
     )
     return (
         f"這一題回答 150 到 260 字。{recommend}：店名照名單講（可以省掉分店名），"

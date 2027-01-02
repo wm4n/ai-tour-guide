@@ -693,13 +693,15 @@ class AreaPreparer:
         request: LlmRequest,
         min_chars: int,
         earlier: tuple[EarlierStory, ...],
-        names: Callable[[str], bool],
+        names: Callable[[str], bool] | None = None,
     ) -> tuple[str, tuple[StoryLink, ...], dict[str, str]]:
         """寫一份稿子，分出銜接句與另外寫的幾行（`asides`），去掉不該念出來的開頭與結尾。
-        `min_chars`：這份稿子的字數下限。`names`：這一句有沒有講出是哪裡。"""
+        `min_chars`：這份稿子的字數下限。`names`：這一句有沒有講出是哪裡；有請它寫
+        開場才給，用來認出漏寫標記的開場。"""
         story, links = split_links((await self._llm.run(request)).text, earlier)
         story, said = split_asides(story, min_chars=min_chars)
-        story, said = unlabelled_intros(story, said, min_chars=min_chars, names=names)
+        if names:
+            story, said = unlabelled_intros(story, said, min_chars=min_chars, names=names)
         script = without_nagging_end(without_preamble(story))
         if is_skip(script):
             return script, (), {}
@@ -779,7 +781,7 @@ class AreaPreparer:
                 break
             # 銜接句與開場用第一次寫的：重寫只是換用語。鉤子可能跟著換，答案要用同一次的
             revised = request(revise=(script, issues))
-            script, _, again = await self._ask(revised, min_chars, earlier, names)
+            script, _, again = await self._ask(revised, min_chars, earlier)
             if EXTRA in again:
                 said[EXTRA] = again[EXTRA]
             issues = find_issues(script, self._terms)

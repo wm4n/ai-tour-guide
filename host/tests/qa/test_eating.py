@@ -285,6 +285,14 @@ def test_closed_ones_do_not_count_as_places_to_recommend():
         ("附近有什麼好吃的", AT_FOUR),
         ("附近晚餐推薦哪一家", None),
         ("明天早餐附近有什麼好吃的", None),
+        ("六點想吃火鍋，附近有推薦的嗎", None),
+        ("傍晚附近有什麼好吃的", None),
+        ("附近夜市有什麼好吃的", None),
+        ("附近晚上有開的餐廳推薦", None),
+        ("附近半夜還有開的店有什麼好吃的", None),
+        ("附近有現在有開的早餐店嗎", AT_FOUR),
+        ("附近有沒有好吃的中餐廳", AT_FOUR),
+        ("中午沒吃飽，附近有什麼好吃的", AT_FOUR),
     ],
 )
 async def test_whether_it_is_open_now_only_matters_when_he_goes_now(persona, question, now):

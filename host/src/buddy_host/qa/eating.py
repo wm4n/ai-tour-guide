@@ -5,6 +5,7 @@ App 的卡片也照這個順序。
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from buddy_host.places.eateries import Eateries, Eatery
@@ -66,6 +67,12 @@ def names_one_of(found: Eateries, question: str) -> bool:
     return bool(_told(found, question, loosely=False))
 
 
+def not_named(eateries: Sequence[Eatery], question: str) -> tuple[str, ...]:
+    """問題裡沒提到的店；提到一點的也算提到。"""
+    named = _told(Eateries(tuple(eateries)), question, loosely=True)
+    return tuple(eatery.name for eatery in eateries if eatery.id not in named)
+
+
 def _told(found: Eateries, text: str, *, loosely: bool) -> dict[str, int]:
     """講到了哪幾家（id → 在哪裡）。同一個品牌的兩家分店對到同一處時，只算對得最多字的那一家。"""
     said = _plain(text)
@@ -105,9 +112,14 @@ def _ways_to_say(name: str, *, shortest: int) -> list[str]:
         for length in (0, 2, 3, 4):
             short = re.sub(rf"[一-鿿]{{{length}}}{_BRANCH}", "", part)
             ways.add(short if len(short) > 2 else "")
-    ways = {w for w in ways if len(DISH_RE.sub("", _COMMON_RE.sub("", w))) >= shortest}
+    ways = {w for w in ways if _is_distinct(w, shortest)}
     ways |= {w for w in (_plain(name), _plain(bare)) if len(w) > 1 and _COMMON_RE.sub("", w)}
     return sorted(ways, key=len, reverse=True)
+
+
+def _is_distinct(way: str, shortest: int) -> bool:
+    own = DISH_RE.sub("", _COMMON_RE.sub("", way))
+    return len(own) >= (2 if DISH_RE.search(way) else shortest)  # 「老張牛肉麵」夠特別
 
 
 def _plain(text: str) -> str:

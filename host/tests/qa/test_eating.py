@@ -275,6 +275,16 @@ async def test_what_else_is_around_means_around_where_he_is_now(persona, moved, 
     assert len(eateries.calls) == searches
 
 
+async def test_far_from_where_he_heard_it_the_walk_is_no_longer_known(persona):
+    service, llm, _ = food(persona)
+    await ask_and_wait(service, "附近有什麼好吃的")
+    there = TourFix(dataclasses.replace(HERE, lat=HERE.lat + 0.03), TRAVELER)
+
+    await ask_and_wait(service, "第二家幾點開", fix=there)
+
+    assert "「第幾家」" in llm.requests[1].prompt and "走路大概" not in llm.requests[1].prompt
+
+
 async def test_he_is_told_about_another_place_only_when_the_shops_are_there(persona):
     service, llm, eateries = food(persona)
     await ask_and_wait(service, "西門町有什麼好吃的")
@@ -283,3 +293,31 @@ async def test_he_is_told_about_another_place_only_when_the_shops_are_there(pers
 
     assert "不是他現在的地方" not in llm.requests[0].prompt
     assert "他問的是「淡水」，不是他現在的地方" in llm.requests[1].prompt
+
+
+@pytest.mark.parametrize(
+    ("name", "question"),
+    [
+        ("老張牛肉麵", "我想吃老張牛肉麵"),
+        ("老張牛肉麵 Lao Zhang Beef Noodles", "我想吃老張牛肉麵"),
+        ("老張牛肉麵 民生東路店", "我想吃老張牛肉麵"),
+        ("老張牛肉麵｜新店美食推薦", "我想吃老張牛肉麵"),
+        ("阿財鍋貼 Fried Dumplings", "阿財鍋貼有什麼好吃的"),
+        ("春花咖啡 Spring Cafe", "我想喝春花咖啡"),
+    ],
+)
+async def test_picking_one_by_name_is_about_that_one(persona, name, question):
+    service, llm, eateries = food(persona, f"推薦{name}。", found=Eateries((eatery(name),)))
+    await ask_and_wait(service, "附近有什麼好吃的")
+    await ask_and_wait(service, question)
+
+    assert len(eateries.calls) == 1 and "先挑別家" not in llm.requests[1].prompt
+
+
+async def test_the_one_he_picked_by_half_its_name_is_not_avoided(persona):
+    found = Eateries((eatery("小李子清粥小菜"), eatery("紅樓餐廳")))
+    service, llm, _ = food(persona, "小李子或紅樓餐廳。", found=found)
+    await ask_and_wait(service, "附近有什麼好吃的")
+    await ask_and_wait(service, "我想吃小李子")
+
+    assert "紅樓餐廳剛剛推薦過了" in llm.requests[1].prompt

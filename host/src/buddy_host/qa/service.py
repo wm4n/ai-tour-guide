@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import dataclasses
 import logging
 import shutil
 import time
@@ -39,6 +40,7 @@ from buddy_host.qa.eating import (
     EatsAsked,
     in_order_told,
     names_one_of,
+    not_named,
     places_for,
 )
 from buddy_host.qa.food_wish import (
@@ -148,14 +150,17 @@ class _Recommended:
     told: int  # 講到幾家
     here: Location  # 在哪裡推薦的
 
+    def left(self, now: Location) -> bool:
+        moved = haversine_m(now.lat, now.lon, self.here.lat, self.here.lon)
+        return moved > (_STILL_HERE_DRIVING_M if self.found.driving else _STILL_HERE_M)
+
 
 def _asks_on(question: str, wish: FoodWish, lately: _Recommended, here: Location) -> bool:
     """問的還是剛才那幾家，不是要重新找。走遠了的「附近還有什麼」就要重新找。"""
     if about_one_of_them(question):
         return True
     if wants_others(question, wish):
-        moved = haversine_m(here.lat, here.lon, lately.here.lat, lately.here.lon)
-        return moved <= (_STILL_HERE_DRIVING_M if lately.found.driving else _STILL_HERE_M)
+        return not lately.left(here)
     return "附近" not in question and names_one_of(lately.found, question)
 
 
@@ -580,7 +585,13 @@ class QaService:
         lately = self._recommended_lately()
         wish = None if asked.more else looking_for_food(asked.question)
         if wish is None or (lately and _asks_on(asked.question, wish, lately, asked.fix.location)):
-            return EatsAsked(lately.found, fresh=False) if lately else None
+            if lately is None:
+                return None
+            found = lately.found
+            if lately.left(asked.fix.location):  # 走遠了，要走多久已經不對
+                here_now = (dataclasses.replace(e, minutes=None) for e in found.eateries)
+                found = dataclasses.replace(found, eateries=tuple(here_now))
+            return EatsAsked(found, fresh=False)
         here = district.name.replace("臺", "台") if district else ""
         place = wish.town if wish.town and wish.town.replace("臺", "台") not in here else None
         found = None
@@ -607,7 +618,7 @@ class QaService:
             fresh=True,
             online=wish.online,
             town=place if found and found.elsewhere else None,
-            told_before=tuple(eatery.name for eatery in told),
+            told_before=not_named(told, asked.question),
         )
 
     def _recommended_lately(self) -> "_Recommended | None":

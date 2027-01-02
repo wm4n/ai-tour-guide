@@ -98,7 +98,7 @@ def _town(question: str) -> str | None:
     """行政區的名稱最可靠，後面接什麼都認；其他的（碧潭、西門町）要接在「附近」這類的字前面才算。"""
     for after in _MAYBE_AFTER_A_PLACE_RE.finditer(question):
         place = _BEFORE_A_PLACE_RE.sub("", question[: after.start()])
-        if is_district(place):
+        if is_district(place) and place not in _ANYWHERE:  # 台南有個山上區
             return place
     for after in _AFTER_A_PLACE_RE.finditer(question):
         place = _BEFORE_A_PLACE_RE.sub("", question[: after.start()])
